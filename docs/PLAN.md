@@ -168,7 +168,7 @@ Every desired-state change goes through review, so the model never changes the b
 
 ## 8. Proposed repo layout
 
-This repository is that new home.
+Planned layout for this repository:
 
 ```
 blueprint/
