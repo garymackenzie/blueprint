@@ -1,6 +1,6 @@
 # Blueprint
 
-AI-assisted desired-state management for large fleets of edge Kubernetes clusters.
+AI-assisted desired-state management for large fleets of edge infrastructure — firmware, OS, Kubernetes, CNI, operators and workloads.
 
 Each edge cluster runs a Blueprint Agent (an MCP server reached over an agent-initiated tunnel).
 The Blueprint Hub keeps a copy of every cluster's observed state, detects drift from a layered
