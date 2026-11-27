@@ -23,3 +23,7 @@ make help     # list targets
 make check    # format check, lint, tests + coverage, vulnerability scan, build
 make build    # static binaries in ./bin/<os>-<arch>
 ```
+
+## Licence
+
+Proprietary, all rights reserved. See [LICENSE](LICENSE).

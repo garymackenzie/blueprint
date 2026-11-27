@@ -1,5 +1,7 @@
 # Contributing to Blueprint
 
+Blueprint is proprietary (see [LICENSE](LICENSE)). Contributions are by invitation only, and the copyright holder owns everything contributed.
+
 ## Workflow
 
 1. Pick an issue (start with the current phase epic's sub-issues). Comment to claim it.
