@@ -7,4 +7,4 @@ The Blueprint Hub keeps a copy of every cluster's observed state, detects drift 
 desired-state baseline, and uses a model to plan remediation — gated by policy, human approval,
 and staged rollouts. Operators can also change the desired state in natural language.
 
-Status: planning. See [docs/PLAN.md](docs/PLAN.md).
+Status: planning. See [docs/PLAN.md](docs/PLAN.md) and the diagrams in [docs/architecture.html](docs/architecture.html).
