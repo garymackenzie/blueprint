@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# End-to-end test of the agent image + Helm chart in an existing kind cluster:
+# build, load, install with an identity, wait for Ready, then check /metrics
+# reports the right identity and a resident memory figure under budget.
+#
+# Usage: scripts/e2e-agent.sh [kind-cluster-name]   (default: blueprint-ci)
+set -euo pipefail
+
+cluster="${1:-blueprint-ci}"
+ns="blueprint-system"
+image="bp-agent:e2e"
+kind="${KIND:-kind}"
+budget_bytes=$((50 * 1024 * 1024))
+
+echo "--- building ${image}"
+docker build --build-arg BINARY=bp-agent -t "${image}" .
+"${kind}" load docker-image "${image}" --name "${cluster}"
+
+echo "--- installing the agent chart into ${ns}"
+helm upgrade --install bp-agent deploy/helm/agent --namespace "${ns}" --create-namespace \
+  --set image.repository=bp-agent --set image.tag=e2e --set image.pullPolicy=Never \
+  --set identity.fleet=ci --set identity.site=kind --set identity.cluster="${cluster}" \
+  --wait --timeout 180s
+kubectl -n "${ns}" rollout status deploy/bp-agent-blueprint-agent --timeout=120s
+
+echo "--- checking RBAC: the agent must NOT be able to read Secrets"
+sa="system:serviceaccount:${ns}:bp-agent-blueprint-agent"
+if [[ "$(kubectl auth can-i get secrets --all-namespaces --as "${sa}")" != "no" ]]; then
+  echo "agent service account can read Secrets" >&2
+  exit 1
+fi
+[[ "$(kubectl auth can-i list pods --all-namespaces --as "${sa}")" == "yes" ]]
+[[ "$(kubectl auth can-i delete pods --all-namespaces --as "${sa}")" == "no" ]]
+
+echo "--- checking /metrics"
+kubectl -n "${ns}" port-forward deploy/bp-agent-blueprint-agent 19090:9090 >/dev/null 2>&1 &
+pf=$!
+trap 'kill "${pf}" 2>/dev/null || true' EXIT
+for _ in $(seq 1 30); do
+  if metrics="$(curl -fsS localhost:19090/metrics 2>/dev/null)"; then
+    grep -q "bp_agent_info{mode=\"cluster\".*fleet=\"ci\",site=\"kind\",cluster=\"${cluster}\"" <<<"${metrics}"
+    rss="$(awk '/^process_resident_memory_bytes /{printf "%d", $2}' <<<"${metrics}")"
+    echo "agent RSS: $((rss / 1024 / 1024)) MiB (budget 50 MiB)"
+    if (( rss <= 0 || rss > budget_bytes )); then
+      echo "agent RSS ${rss} outside budget" >&2
+      exit 1
+    fi
+    echo "--- agent e2e passed"
+    exit 0
+  fi
+  sleep 1
+done
+echo "agent metrics never became reachable" >&2
+kubectl -n "${ns}" logs deploy/bp-agent-blueprint-agent --tail=50 >&2 || true
+exit 1

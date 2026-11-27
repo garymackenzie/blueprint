@@ -1,0 +1,103 @@
+package config
+
+import (
+	"errors"
+	"testing"
+
+	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+)
+
+const (
+	node    = agentv1.AgentMode_AGENT_MODE_NODE
+	cluster = agentv1.AgentMode_AGENT_MODE_CLUSTER
+)
+
+func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+
+func host(name string) func() (string, error) { return func() (string, error) { return name, nil } }
+
+func TestLoadNodeDefaults(t *testing.T) {
+	t.Parallel()
+	c, err := Load(node, nil, env(map[string]string{"BP_FLEET": "retail", "BP_SITE": "store-0042"}), host("Edge-Node-1.store.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Identity.GetNode() != "edge-node-1" {
+		t.Errorf("node should default to lower-cased short hostname, got %q", c.Identity.GetNode())
+	}
+	if c.HTTPAddr != "127.0.0.1:9090" {
+		t.Errorf("node agent should bind metrics to loopback by default, got %q", c.HTTPAddr)
+	}
+	if c.Identity.GetCluster() != "" {
+		t.Errorf("cluster should be optional for a node agent, got %q", c.Identity.GetCluster())
+	}
+	if c.LogRate != 5 || c.LogBurst != 50 || c.LogLevel != "info" || c.LogFormat != "json" {
+		t.Errorf("unexpected defaults: %+v", c)
+	}
+}
+
+func TestLoadClusterFlagsBeatEnv(t *testing.T) {
+	t.Parallel()
+	e := env(map[string]string{"BP_FLEET": "retail", "BP_SITE": "store-0042", "BP_CLUSTER": "from-env", "BP_HTTP_ADDR": ":7000"})
+	c, err := Load(cluster, []string{"--cluster", "edge-1", "--hub-url", "wss://hub.example/tunnel"}, e, host("ignored"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Identity.GetCluster() != "edge-1" || c.HTTPAddr != ":7000" || c.HubURL != "wss://hub.example/tunnel" {
+		t.Fatalf("unexpected config: %+v identity=%v", c, c.Identity)
+	}
+	if c.Identity.GetNode() != "" {
+		t.Fatalf("cluster agent must not have a node: %q", c.Identity.GetNode())
+	}
+}
+
+func TestLoadErrors(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{"BP_FLEET": "retail", "BP_SITE": "store-0042", "BP_CLUSTER": "edge-1"}
+	with := func(k, v string) map[string]string {
+		m := map[string]string{}
+		for kk, vv := range base {
+			m[kk] = vv
+		}
+		m[k] = v
+		return m
+	}
+	badHost := func() (string, error) { return "", errors.New("no hostname") }
+
+	tests := []struct {
+		name string
+		mode agentv1.AgentMode
+		args []string
+		env  map[string]string
+		host func() (string, error)
+	}{
+		{name: "unknown mode", mode: agentv1.AgentMode_AGENT_MODE_UNSPECIFIED, env: base, host: host("n")},
+		{name: "missing fleet", mode: cluster, env: with("BP_FLEET", ""), host: host("n")},
+		{name: "cluster agent missing cluster", mode: cluster, env: with("BP_CLUSTER", ""), host: host("n")},
+		{name: "invalid site label", mode: cluster, env: with("BP_SITE", "Store_42"), host: host("n")},
+		{name: "hostname not a label", mode: node, env: base, host: host("bad_host")},
+		{name: "hostname unavailable", mode: node, env: base, host: badHost},
+		{name: "node flag on cluster agent", mode: cluster, args: []string{"--node", "x"}, env: base, host: host("n")},
+		{name: "stray argument", mode: cluster, args: []string{"extra"}, env: base, host: host("n")},
+		{name: "empty http addr", mode: cluster, args: []string{"--http-addr", ""}, env: base, host: host("n")},
+		{name: "zero log rate", mode: cluster, args: []string{"--log-rate", "0"}, env: base, host: host("n")},
+		{name: "zero burst", mode: cluster, args: []string{"--log-burst", "0"}, env: base, host: host("n")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := Load(tt.mode, tt.args, env(tt.env), tt.host); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("err = %v, want ErrInvalid", err)
+			}
+		})
+	}
+}
+
+func TestExplicitNodeSkipsHostname(t *testing.T) {
+	t.Parallel()
+	failing := func() (string, error) { return "", errors.New("must not be called") }
+	c, err := Load(node, []string{"--node", "node-a"}, env(map[string]string{"BP_FLEET": "f", "BP_SITE": "s"}), failing)
+	if err != nil || c.Identity.GetNode() != "node-a" {
+		t.Fatalf("got %v, %v", c.Identity, err)
+	}
+}

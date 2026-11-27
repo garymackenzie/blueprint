@@ -105,10 +105,16 @@ dev-logs: ## Follow dev stack logs
 helm-lint: ## Lint and render the Helm charts
 	helm lint deploy/helm/hub --set database.url=postgres://lint@localhost/lint
 	helm template hub deploy/helm/hub --set database.existingSecret=lint >/dev/null
+	helm lint deploy/helm/agent --set identity.fleet=f --set identity.site=s --set identity.cluster=c
+	helm template agent deploy/helm/agent --set identity.fleet=f --set identity.site=s --set identity.cluster=c >/dev/null
 
 .PHONY: e2e-hub
 e2e-hub: ## Deploy hub image + chart into kind cluster 'blueprint-ci' and check readiness
 	./scripts/e2e-hub.sh
+
+.PHONY: e2e-agent
+e2e-agent: ## Deploy agent image + chart into kind cluster 'blueprint-ci'; check RBAC, identity, RSS budget
+	./scripts/e2e-agent.sh
 
 .PHONY: check-fast
 check-fast: fmt-check lint test ## Quick gate (used by the Claude Stop hook)

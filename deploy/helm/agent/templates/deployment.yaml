@@ -1,0 +1,94 @@
+{{- $id := .Values.identity }}
+{{- if or (not $id.fleet) (not $id.site) (not $id.cluster) }}
+{{- fail "identity.fleet, identity.site and identity.cluster are required" }}
+{{- end }}
+{{- if ne .Values.rbac.profile "read-only" }}
+{{- fail (printf "unknown rbac.profile %q (only read-only is available)" .Values.rbac.profile) }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agent.fullname" . }}
+  labels:
+    {{- include "agent.labels" . | nindent 4 }}
+spec:
+  # One active agent per cluster; leader election for HA arrives with the relay (#22).
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "agent.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "agent.labels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "agent.fullname" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["cluster"]
+          env:
+            - name: BP_FLEET
+              value: {{ $id.fleet | quote }}
+            - name: BP_SITE
+              value: {{ $id.site | quote }}
+            - name: BP_CLUSTER
+              value: {{ $id.cluster | quote }}
+            - name: BP_HUB_URL
+              value: {{ .Values.hubURL | quote }}
+            - name: BP_HTTP_ADDR
+              value: ":{{ .Values.metricsPort }}"
+            - name: BP_LOG_LEVEL
+              value: {{ .Values.log.level | quote }}
+            - name: BP_LOG_FORMAT
+              value: {{ .Values.log.format | quote }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.metricsPort }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

@@ -9,6 +9,9 @@ internal/hub/config                    90
 internal/hub/server                    90
 internal/hub/store                     80     db
 internal/hub/app                       70     db
+internal/agent/config                  90
+internal/agent/metrics                 85
+internal/agent/app                     80
 pkg/desired                            85
 internal/hub/drift                     90
 internal/hub/fingerprint               90
