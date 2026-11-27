@@ -1,0 +1,8 @@
+.git
+bin
+dist
+docs
+*.md
+!go.mod
+.claude
+.github

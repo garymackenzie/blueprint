@@ -22,6 +22,7 @@ Design: `docs/PLAN.md` · Diagrams: `docs/architecture.html` · Decisions: `docs
 make help          # list targets
 make build         # static binaries into ./bin (CGO_ENABLED=0)
 make test          # go test -race ./...
+make test-integration  # tests tagged `integration` against the current kubeconfig (kind in CI)
 make cover         # tests + per-package coverage thresholds (scripts/coverage-thresholds.txt)
 make lint          # golangci-lint (config: .golangci.yml)
 make vuln          # govulncheck

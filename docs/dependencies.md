@@ -26,4 +26,12 @@ Adding a dependency means adding a row here, with a justification, in the same P
 
 ## Tools (not linked into binaries)
 
-`golangci-lint` v2, `govulncheck`, `buf`, `kind`, `k3d`, `gotestsum` (optional).
+| Tool | Pinned version | Where pinned |
+|---|---|---|
+| Go | 1.27.4 | `go.mod` (CI reads it via `setup-go`), `Dockerfile` |
+| `golangci-lint` | v2.15.0 | `.github/workflows/ci.yml` |
+| `govulncheck` | v1.10.0 | `Makefile` (`GOVULNCHECK_VERSION`) |
+| `kind` | v0.33.0 | `.github/workflows/ci.yml` |
+| Container base | `gcr.io/distroless/static-debian12:nonroot` | `Dockerfile` |
+
+Later: `buf` (#14), `k3d` (#17), `gotestsum` (optional). The local tools must be built with the same Go version as `go.mod`, or `golangci-lint` and `govulncheck` refuse to analyse the code.
