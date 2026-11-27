@@ -2,7 +2,7 @@
 
 > AI-assisted desired-state management for large fleets of edge infrastructure: firmware, OS, Kubernetes, network plugin (CNI), operators and workloads.
 
-Status: draft v0.2 · 2026-11-26 (now includes the answers to the six open questions in v0.1)
+Status: draft v0.3 · 2026-11-27 (v0.2 added the answers to the six open questions in v0.1; v0.3 adds firmware hardware, approval levels and supported OSes)
 
 ---
 
@@ -32,12 +32,15 @@ Every edge site runs **Blueprint Agents**. They keep a connection back to the **
 
 | # | Question | Decision | Effect on the design |
 |---|---|---|---|
-| 1 | State scope | **Everything:** firmware (as far as possible), OS, Kubernetes, CNI, operators, workloads at the container level | Two-part agent (node + cluster); layered remediation (§3.6) |
-| 2 | Relation to existing tools | **Standalone replacement**, works alongside other tools without depending on them | Applies changes directly; detects and respects other controllers; does day-0 bootstrap (§3.7) |
-| 3 | Autonomy | **Low risk runs automatically; disruptive changes need approval**; labels override per group, site or cluster | Code scores disruption; approval labels; a hard floor no label can bypass (§3.4) |
-| 4 | Model and connectivity | **Anthropic API by default, OpenAI-compatible as an option.** Sites connect only to the hub, sometimes only occasionally; only the hub has internet access | Provider interface (§4.1); hub serves all artifacts; plans that can run offline (§3.8) |
-| 5 | Scale | **20k clusters at launch**; growing further is a day-2 goal | Site relays, NATS from phase 1, everything keyed by fleet/cluster ID, federation later (§3.9) |
-| 6 | Agent footprint | **≤ 50 MiB RSS, ≤ 50 millicores**, comfortable on Raspberry Pi-class hardware | arm64 first, lean caches, few SD-card writes (§3.10) |
+| 1 | State scope | **Everything:** firmware (as far as possible), OS, Kubernetes, CNI, operators, workloads at the container level | Two-part agent (node + cluster); layered remediation (§3.5) |
+| 2 | Relation to existing tools | **Standalone replacement**, works alongside other tools without depending on them | Applies changes directly; detects and respects other controllers (§3.3); does day-0 bootstrap (§3.6) |
+| 3 | Autonomy | **Low risk runs automatically; disruptive changes need approval**; labels override per group, site or cluster | Code scores risk; approval labels; refined by decision 8 (§3.4) |
+| 4 | Model and connectivity | **Anthropic API by default, OpenAI-compatible as an option.** Sites connect only to the hub, sometimes only occasionally; only the hub has internet access | Provider interface (§4.1); hub serves all artifacts; plans that can run offline (§3.7) |
+| 5 | Scale | **20k clusters at launch**; growing further is a day-2 goal | Site relays, NATS from phase 1, everything keyed by fleet/cluster ID, federation later (§3.8) |
+| 6 | Agent footprint | **≤ 50 MiB RSS, ≤ 50 millicores**, comfortable on Raspberry Pi-class hardware | arm64 first, lean caches, few SD-card writes (§3.9) |
+| 7 | First firmware targets | **HPE and Dell servers with a Redfish BMC** (iLO 5/6, iDRAC 9/10) | Redfish driver first; fwupd and rpi-eeprom come later (§3.1) |
+| 8 | Approval granularity | **Four levels: never, rarely, usually, always ask**; `never` may bypass everything, including destructive steps | Four risk classes, each approval level set by threshold (§3.4) |
+| 9 | Host OS support | **Day 1: SLES 16.1 and SLE Micro.** Day 2/3: Ubuntu, RHEL clones | OS driver interface; rollback ability affects risk class (§3.1) |
 
 ---
 
@@ -50,7 +53,7 @@ Every edge site runs **Blueprint Agents**. They keep a connection back to the **
                        │  ├─ Observed-State Store  Postgres, split by cluster                                 │
                        │  ├─ Drift Engine          deterministic diff → DriftReport + fingerprint             │
                        │  ├─ Planner               model provider interface (Anthropic | OpenAI-compatible)   │
-                       │  ├─ Policy Engine         OPA/Rego: disruption scoring, approval labels, hard floor  │
+                       │  ├─ Policy Engine         OPA/Rego: risk classes, approval levels, windows        │
                        │  ├─ Rollout Orchestrator  waves, canaries, circuit breaker, maintenance windows      │
                        │  ├─ Change Assistant      natural language → desired-state change request            │
                        │  ├─ Artifact Service      registry mirror, RPM repos, firmware cache, Helm charts    │
@@ -75,13 +78,18 @@ Both parts are built from **one Go codebase** into a single static binary with t
 
 **Node agent** (`bp-agent node`): a systemd service on every host, outside Kubernetes, so it keeps working when Kubernetes is down.
 - *Observes:* firmware, OS release and transactional-update snapshot, installed packages, kernel and boot command line, sysctl, systemd units, files under `/etc` that are under management, disks, NICs, container runtime and the Kubernetes binaries (RKE2/K3s version and config).
-- *Firmware sources* (whatever is available):
-  - in-band `fwupd`/LVFS;
-  - `rpi-eeprom-update` on Raspberry Pi;
-  - vendor tools;
-  - out-of-band Redfish to the BMC, which needs a network path to the BMC and credentials.
-- *Tools:* `transactional_update(pkgs)`, `set_sysctl`, `set_kernel_args`, `manage_unit`, `write_managed_file`, `firmware_update(component, version)`, `reboot(window)`, `snapshot_rollback(id)`, `install_k8s(distro, version, config)`.
-- SLE Micro's transactional updates make OS changes atomic, and each one creates a snapshot to roll back to.
+- *Firmware: Redfish driver first, for HPE (iLO 5/6) and Dell (iDRAC 9/10):*
+  - Inventory comes from `UpdateService/FirmwareInventory`, covering BIOS, BMC, NIC, storage controller, drives, CPLD and power supplies. BIOS settings that matter for policy (Secure Boot, virtualisation, power profile) come from `Systems/…/Bios`.
+  - **How the agent reaches the BMC.** The preferred path is the BMC's **Redfish Host Interface** from the host it sits in (iLO's virtual NIC, iDRAC's USB NIC), so no separate management network is needed. If that's turned off, the site relay reaches the BMC over the local management network. The hub never connects to a BMC directly.
+  - Updates use `SimpleUpdate` or a multipart push of the vendor package (HPE SPP components, Dell DUPs) from the hub's firmware cache, pre-loaded to the site in advance. The agent then tracks the Redfish task, stages the update for the next reboot where the vendor supports it, and checks the new inventory afterwards.
+  - Vendor quirks live behind a small `FirmwareDriver` interface, with HPE and Dell implementations sharing the common Redfish code.
+  - Later: `fwupd`/LVFS, `rpi-eeprom-update` for Raspberry Pi, and other Redfish vendors (Lenovo XCC, Supermicro).
+- *OS: an `OSDriver` interface* covering packages, config, reboot, snapshot and rollback:
+  - **Day 1, `sle-micro`:** `transactional-update`. Atomic and snapshot-based; rollback is reliable.
+  - **Day 1, `sles16`** (SLES 16.1): zypper with snapper pre/post snapshots on btrfs. Rollback works when the root filesystem is btrfs with snapper; otherwise the driver reports that it can't roll back.
+  - **Day 2/3:** `ubuntu` (apt) and `rhel-like` (dnf, for Rocky, Alma and Oracle). Rollback is weaker: package downgrade, or LVM/btrfs snapshots where they exist.
+  - Each driver reports `can_rollback`. A step without a reliable rollback moves **up one risk class** (§3.4).
+- *Tools:* `os_apply(packages, config)`, `set_sysctl`, `set_kernel_args`, `manage_unit`, `write_managed_file`, `snapshot_rollback(id)`, `firmware_inventory`, `firmware_update(component, version, stage)`, `bios_set(attributes)`, `reboot(window)`, `install_k8s(distro, version, config)`.
 
 **Cluster agent** (`bp-agent cluster`): a Deployment in `blueprint-system`, with RBAC limited to a chosen profile.
 - *Observes:* Kubernetes version and components; CNI (type, version, config, health); CSI and storage (for example Longhorn volumes and replicas); operators (Helm releases, custom resource definitions and custom resources, OLM subscriptions); workloads down to container level (image digest, resources, restarts, readiness, security context).
@@ -129,21 +137,29 @@ Each such resource is in one of two states:
 
 ### 3.4 Autonomy and approval
 
-**Disruption scoring.** Code scores each plan step from what it does; the model's own risk label is only shown for context.
+**Risk classes.** Code scores each plan step from what it does; the model's own risk label is only shown for context. A plan's class is that of its riskiest step.
 
 | Class | Examples |
 |---|---|
-| `low` | Restore a config value, label or annotation; recreate a deleted resource nothing depends on; scale up |
-| `disruptive` | Restart pods, cordon or drain, reboot, upgrade the CNI or Kubernetes, update firmware, OS update that needs a reboot, change storage replicas |
-| `destructive` (hard floor) | Delete a PV or PVC or its data, wipe a disk, decommission a node or cluster |
+| `low` | Restore a config value, label or annotation; recreate a deleted resource nothing depends on; scale up; refresh firmware inventory |
+| `moderate` | Rolling restart of a replicated workload; scale down; operator or Helm minor upgrade; sysctl or config change that needs a service restart |
+| `disruptive` | Cordon/drain; node reboot; OS update that needs a reboot; Kubernetes or CNI upgrade; firmware or BIOS update; storage replica change; restarting a workload with only one replica |
+| `destructive` | Delete a PV or PVC or its data; wipe a disk; decommission a node or cluster |
 
-**Approval labels** can be set on a group, site or cluster; the most specific label wins:
-- `blueprint.io/approval: auto-low-risk` (the default): `low` runs automatically, `disruptive` needs approval.
-- `blueprint.io/approval: never`: `low` and `disruptive` both run automatically (for lab or test).
-- `blueprint.io/approval: always`: every step needs approval.
-- **Hard floor:** `destructive` always needs approval, whatever the label says.
+A step whose driver reports `can_rollback = false` moves up one class (for example, a `moderate` step becomes `disruptive`).
 
-**Maintenance windows** (`blueprint.io/maintenance-window`) limit when approved disruptive steps can run.
+**Approval levels** are set with the label `blueprint.io/approval` on a group, site or cluster; the most specific label wins. Each level asks for approval at or above a risk threshold:
+
+| Level | `low` | `moderate` | `disruptive` | `destructive` | Typical use |
+|---|---|---|---|---|---|
+| `always` | ask | ask | ask | ask | Change-frozen or regulated sites |
+| `usually` (**default**) | auto | ask | ask | ask | Production |
+| `rarely` | auto | auto | ask | ask | Mature production, non-critical sites |
+| `never` | auto | auto | auto | auto | Lab, test, throwaway |
+
+- Setting `never` on any scope needs the **admin** role and is recorded in the audit log, because it lets destructive steps run with nobody approving.
+- **Maintenance windows** (`blueprint.io/maintenance-window`) still limit when `disruptive` and `destructive` steps can run, even when no approval is needed.
+- Rollout waves and the circuit breaker (§4.2) apply at every level. `never` skips the people, not the safety checks.
 
 ### 3.5 Layered remediation
 
@@ -264,10 +280,12 @@ DriftReport (per layer) ─▶ fingerprint ─▶ plan cache hit? ─yes─▶ r
 | **3 · AI planning (propose only)** (4 wks) | Provider interface + both adapters, planner, plan cache, disruption scoring, policy/labels, review UI | Planner test suite ≥ 90% acceptable on the Anthropic adapter; local adapter's result measured |
 | **4 · Execute & verify** (5 wks) | Signed envelopes, write tools (Kubernetes + OS), layered remediation, waves, maintenance windows, circuit breaker, audit | Low-risk drift fixed automatically end to end; disruptive steps wait for approval; a failing canary stops the rollout |
 | **5 · Connectivity & artifacts** (4 wks) | Artifact Service and mirrors, pre-staging, offline-executable plans, local re-application | A site cut off from the internet and connected only occasionally converges using artifacts from the hub only |
-| **6 · Firmware** (4 wks) | fwupd, rpi-eeprom and Redfish collectors and tools, firmware baselines per hardware model | Firmware drift detected; an approved update rolls out in waves on lab hardware |
+| **6 · Firmware** (4 wks) | Redfish `FirmwareDriver` for HPE iLO 5/6 and Dell iDRAC 9/10, Host Interface + relay access, firmware cache (SPP/DUP), BIOS attribute baselines per hardware model | Firmware and BIOS drift detected on HPE and Dell lab servers; an approved update stages, reboots in its window, and is verified in waves |
 | **7 · Day-0 bootstrap** (4 wks) | Provisioner, enrolment-driven install of RKE2/K3s, cluster agent installing itself | A bare SLE Micro host joins and converges to a full desired state with no manual steps |
 | **8 · Natural-language changes** (3 wks) | Change Assistant, change requests, sample dry-runs | Typical changes made from one prompt |
 | **9 · Scale & hardening** (ongoing) | 20k sites / 100k agents load test, hub HA, Batch triage, pen test | 20k simulated sites; p99 drift detection < 60 s after a change |
+| **Day 2 · More OSes** | `ubuntu` and `rhel-like` OS drivers | Same OS-layer drift scenarios pass on Ubuntu LTS and Rocky/Alma |
+| **Day 2 · More firmware** | fwupd/LVFS, rpi-eeprom, Lenovo XCC, Supermicro | Firmware drift detected and fixed on each |
 | **Day 2 · Federation** | Regional hubs + global control plane | > 20k sites across several hubs with one view |
 
 ---
@@ -314,6 +332,4 @@ blueprint/
 
 ## 9. Still open
 
-1. **Which hardware models come first** for firmware support (Dell, HPE, Lenovo, Supermicro, Raspberry Pi)? This sets the order of work in phase 6.
-2. **Lab use of the hard floor:** should `blueprint.io/approval: never` be able to skip the destructive hard floor on lab clusters?
-3. **Non-SLE operating systems:** is SLE Micro the only host OS supported, or are Ubuntu Core, Talos and others needed?
+None blocking. Decisions 1–9 are recorded in §2. Questions that come up during phase 0 and phase 1 will be added here.
