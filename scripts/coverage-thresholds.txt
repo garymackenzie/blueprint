@@ -1,9 +1,14 @@
 # Minimum statement coverage per package (percent). Packages listed here are enforced
 # once they exist; entries for packages not yet written are ignored.
 # Never lower a threshold to make CI pass (see CLAUDE.md).
-# <import path relative to module>   <min %>
+# <import path relative to module>   <min %>   [db = needs Postgres integration tests]
 internal/version                       90
 internal/protocol                      90
+internal/logging                       90
+internal/hub/config                    90
+internal/hub/server                    90
+internal/hub/store                     80     db
+internal/hub/app                       70     db
 pkg/desired                            85
 internal/hub/drift                     90
 internal/hub/fingerprint               90

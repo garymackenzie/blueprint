@@ -7,6 +7,8 @@ Adding a dependency means adding a row here, with a justification, in the same P
 | Go standard library (`log/slog`, `net/http`, `crypto/*`, `encoding/json`, `testing`) | all | Default choice |
 | `golang.org/x/sync` (`errgroup`) | all | Structured goroutine lifetimes |
 | `google.golang.org/protobuf` v1.36.12 | agent, hub | Wire protocol types (ADR-0007, #14) |
+| `github.com/jackc/pgx/v5` v5.13.0 | hub | Postgres driver + pool (#15) |
+| `github.com/prometheus/client_golang` v1.25.0 | hub only | Metrics; the agent uses hand-rolled exposition to protect its footprint (#15/#16) |
 | `github.com/google/go-cmp` | tests | Readable diffs in table tests |
 
 ## Pre-approved for upcoming phases (add a row when first used)
@@ -17,13 +19,12 @@ Adding a dependency means adding a row here, with a justification, in the same P
 | `github.com/modelcontextprotocol/go-sdk` | P1 | Official MCP SDK (custom tunnel transport) |
 | `github.com/coder/websocket` | P1 | Small, context-aware WebSocket library |
 | `github.com/nats-io/nats.go` | P1 | JetStream messaging (ADR-0004) |
-| `github.com/jackc/pgx/v5` | P0/P1 | Postgres driver |
 | `github.com/klauspost/compress` (zstd) | P1 | Delta compression, pure Go |
 | `google.golang.org/grpc` | P0/P1 | Public hub API |
 | `github.com/open-policy-agent/opa` (rego) | P2/P3 | Invariants and policy |
 | `github.com/stmcginnis/gofish` | P1/P6 | Redfish client (evaluate first: spike) |
 | `github.com/anthropics/anthropic-sdk-go` | P3 | Default model provider (hub only, never agent) |
-| `helm.sh/helm/v3` | P2/P4 | Chart rendering and releases (hub + cluster agent) |
+| `helm.sh/helm/v4` (library) | P2/P4 | Chart rendering and releases (hub + cluster agent) |
 
 ## Tools (not linked into binaries)
 
@@ -35,6 +36,7 @@ Adding a dependency means adding a row here, with a justification, in the same P
 | `buf` | v1.75.0 | `Makefile` (`BUF_VERSION`) |
 | `protoc-gen-go` | v1.36.12 | `Makefile` (`PROTOC_GEN_GO_VERSION`); must match the `google.golang.org/protobuf` version in `go.mod` |
 | `kind` | v0.33.0 | `.github/workflows/ci.yml` |
+| `helm` (CLI) | v3 or v4 | Runner's preinstalled helm in CI; charts use `apiVersion: v2` (both) |
 | Container base | `gcr.io/distroless/static-debian12:nonroot` | `Dockerfile` |
 
 Later: `k3d` (#17), `gotestsum` (optional). The local tools must be built with the same Go version as `go.mod`, or `golangci-lint` and `govulncheck` refuse to analyse the code.

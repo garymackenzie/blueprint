@@ -1,0 +1,38 @@
+# blueprint-hub Helm chart
+
+Production deployment of the Blueprint hub. For local development use `deploy/compose` instead (`make dev-up`).
+
+## Prerequisites
+
+- Kubernetes 1.29+
+- An external **Postgres 16+** database (managed service or operator-run). The hub runs its schema migrations at start-up.
+- A Secret holding the connection URL:
+
+```bash
+kubectl create secret generic blueprint-db \
+  --from-literal=database-url='postgres://user:pass@host:5432/blueprint?sslmode=require'
+```
+
+## Install
+
+```bash
+helm install hub deploy/helm/hub \
+  --set database.existingSecret=blueprint-db \
+  --set image.tag=sha-<commit>
+```
+
+## Key values
+
+| Value | Default | Notes |
+|---|---|---|
+| `replicaCount` | `2` | Replicas are stateless; migrations are serialised by an advisory lock |
+| `image.tag` | chart `appVersion` | Pin an immutable `sha-<short>` tag in production |
+| `database.existingSecret` | `""` | **Recommended.** Secret containing the Postgres URL |
+| `database.existingSecretKey` | `database-url` | Key in that Secret |
+| `database.url` | `""` | Fallback: chart creates a Secret (avoid real credentials in values files) |
+| `log.level` / `log.format` | `info` / `json` | |
+| `podDisruptionBudget.enabled` | `true` | Only rendered when `replicaCount > 1` |
+
+The hardened defaults are: non-root user 65532, read-only root filesystem, all capabilities dropped, `RuntimeDefault` seccomp, and no service-account token mounted.
+
+NATS (ADR-0004) and ingress/TLS are added to the chart when the hub starts using them (#20, #26).

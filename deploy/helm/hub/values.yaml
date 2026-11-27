@@ -1,0 +1,65 @@
+# Blueprint hub production chart.
+#
+# The hub needs an external Postgres (managed service or an operator-run
+# cluster). Supply its connection URL through a Secret: either name an existing
+# one (recommended) or let the chart create one from database.url.
+
+replicaCount: 2
+
+image:
+  repository: ghcr.io/garymackenzie/blueprint/bp-hub
+  # Defaults to the chart's appVersion. Pin to an immutable sha-<short> tag in production.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+database:
+  # Name of an existing Secret holding the Postgres URL (preferred).
+  existingSecret: ""
+  # Key inside that Secret.
+  existingSecretKey: database-url
+  # Used only when existingSecret is empty: the chart creates a Secret from this.
+  # Avoid committing real credentials to values files.
+  url: ""
+
+log:
+  level: info
+  format: json
+
+shutdownTimeout: 15s
+
+service:
+  type: ClusterIP
+  port: 8080
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "8080"
+  prometheus.io/path: /metrics
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Spread replicas across nodes by default.
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway

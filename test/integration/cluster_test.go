@@ -13,15 +13,16 @@ import (
 	"time"
 )
 
-// requireCluster skips the test when no cluster tooling is available, unless
-// BLUEPRINT_INTEGRATION_REQUIRED=1 (set in CI), in which case it fails instead.
+// requireCluster runs cluster tests only when explicitly asked for with
+// BP_REQUIRE_CLUSTER=1 (set by the CI kind job). Having kubectl installed is not
+// enough: CI runners ship kubectl with no cluster behind it.
 func requireCluster(t *testing.T) {
 	t.Helper()
+	if os.Getenv("BP_REQUIRE_CLUSTER") != "1" {
+		t.Skip("set BP_REQUIRE_CLUSTER=1 with a reachable cluster in the current kubeconfig to run")
+	}
 	if _, err := exec.LookPath("kubectl"); err != nil {
-		if os.Getenv("BLUEPRINT_INTEGRATION_REQUIRED") == "1" {
-			t.Fatalf("kubectl not found but integration tests are required: %v", err)
-		}
-		t.Skip("kubectl not found; skipping integration test")
+		t.Fatalf("BP_REQUIRE_CLUSTER=1 but kubectl not found: %v", err)
 	}
 }
 

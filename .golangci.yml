@@ -51,6 +51,10 @@ linters:
               desc: agents never talk to models (ADR-0003)
             - pkg: github.com/openai/openai-go
               desc: agents never talk to models (ADR-0003)
+            - pkg: github.com/jackc/pgx
+              desc: agents have no database; hub-only dependency
+            - pkg: github.com/prometheus/client_golang
+              desc: too heavy for the agent footprint budget; use hand-rolled exposition
         # ADR-0003: deterministic packages never call a model.
         deterministic-core:
           files:
