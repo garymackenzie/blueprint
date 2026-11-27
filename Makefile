@@ -53,6 +53,10 @@ fmt-check: ## Fail if code is not formatted
 vuln: ## Scan dependencies for known vulnerabilities
 	$(GOVULNCHECK) ./...
 
+.PHONY: proto
+proto: ## Generate Go code from protobuf definitions (buf; definitions land in #14)
+	@if [[ -f api/proto/buf.yaml ]]; then buf generate api/proto; else echo "no protobuf definitions yet (see #14)"; fi
+
 .PHONY: tidy-check
 tidy-check: ## Fail if go.mod/go.sum are not tidy
 	@go mod tidy && git diff --exit-code -- go.mod $(wildcard go.sum)
