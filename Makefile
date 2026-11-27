@@ -11,6 +11,9 @@ BINARIES := bp-agent bp-hub bp
 GOOS     ?= $(shell go env GOOS)
 GOARCH   ?= $(shell go env GOARCH)
 TOOLS    := $(CURDIR)/bin/tools
+# Pinned tool versions (bump deliberately; keep in sync with .github/workflows/ci.yml)
+GOVULNCHECK_VERSION := v1.10.0
+IMAGE_REPO ?= ghcr.io/garymackenzie/blueprint
 GOVULNCHECK := $(shell command -v govulncheck 2>/dev/null || echo $(TOOLS)/govulncheck)
 
 .PHONY: help
@@ -39,7 +42,7 @@ cover: ## Run tests and enforce per-package coverage thresholds
 
 .PHONY: lint
 lint: ## Run golangci-lint
-	golangci-lint run ./...
+	golangci-lint run --build-tags integration ./...
 
 .PHONY: fmt
 fmt: ## Format code (gofumpt + goimports)
@@ -59,11 +62,11 @@ proto: ## Generate Go code from protobuf definitions (buf; definitions land in #
 
 .PHONY: tidy-check
 tidy-check: ## Fail if go.mod/go.sum are not tidy
-	@go mod tidy && git diff --exit-code -- go.mod $(wildcard go.sum)
+	@go mod tidy -diff
 
 .PHONY: tools
 tools: ## Install Go-based dev tools into ./bin/tools
-	GOBIN=$(TOOLS) go install golang.org/x/vuln/cmd/govulncheck@latest
+	GOBIN=$(TOOLS) go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 
 .PHONY: check-fast
 check-fast: fmt-check lint test ## Quick gate (used by the Claude Stop hook)
