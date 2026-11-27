@@ -13,8 +13,12 @@ GOARCH   ?= $(shell go env GOARCH)
 TOOLS    := $(CURDIR)/bin/tools
 # Pinned tool versions (bump deliberately; keep in sync with .github/workflows/ci.yml)
 GOVULNCHECK_VERSION := v1.10.0
+BUF_VERSION := v1.75.0
+PROTOC_GEN_GO_VERSION := v1.36.12
 IMAGE_REPO ?= ghcr.io/garymackenzie/blueprint
 GOVULNCHECK := $(shell command -v govulncheck 2>/dev/null || echo $(TOOLS)/govulncheck)
+BUF := $(shell command -v buf 2>/dev/null || echo $(TOOLS)/buf)
+export PATH := $(TOOLS):$(PATH)
 
 .PHONY: help
 help: ## List targets
@@ -57,8 +61,19 @@ vuln: ## Scan dependencies for known vulnerabilities
 	$(GOVULNCHECK) ./...
 
 .PHONY: proto
-proto: ## Generate Go code from protobuf definitions (buf; definitions land in #14)
-	@if [[ -f api/proto/buf.yaml ]]; then buf generate api/proto; else echo "no protobuf definitions yet (see #14)"; fi
+proto: ## Lint protobuf definitions and regenerate Go code into api/gen
+	cd api/proto && $(BUF) lint && $(BUF) generate
+
+.PHONY: proto-check
+proto-check: proto ## Fail if committed generated code is out of date
+	@git diff --exit-code -- api/gen || { echo "generated code is stale: run make proto and commit"; exit 1; }
+	@untracked="$$(git ls-files --others --exclude-standard -- api/gen)"; if [[ -n "$$untracked" ]]; then echo "$$untracked"; echo "untracked generated files: run make proto and commit"; exit 1; fi
+
+.PHONY: proto-breaking
+proto-breaking: ## Fail on breaking protobuf changes against origin/main (skips if main has no protos yet)
+	@if git cat-file -e origin/main:api/proto/buf.yaml 2>/dev/null; then \
+		$(BUF) breaking api/proto --against '.git#ref=origin/main,subdir=api/proto'; \
+	else echo "origin/main has no protobuf definitions yet; skipping breaking-change check"; fi
 
 .PHONY: tidy-check
 tidy-check: ## Fail if go.mod/go.sum are not tidy
@@ -67,12 +82,14 @@ tidy-check: ## Fail if go.mod/go.sum are not tidy
 .PHONY: tools
 tools: ## Install Go-based dev tools into ./bin/tools
 	GOBIN=$(TOOLS) go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+	GOBIN=$(TOOLS) go install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
+	GOBIN=$(TOOLS) go install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
 
 .PHONY: check-fast
 check-fast: fmt-check lint test ## Quick gate (used by the Claude Stop hook)
 
 .PHONY: check
-check: fmt-check tidy-check lint cover vuln build ## Everything CI runs
+check: fmt-check tidy-check proto-check lint cover vuln build ## Everything CI runs
 
 .PHONY: clean
 clean: ## Remove build output

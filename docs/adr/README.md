@@ -8,5 +8,6 @@
 | [0004](0004-nats-jetstream-for-hub-messaging.md) | Use NATS JetStream for hub-internal messaging from phase 1 | accepted |
 | [0005](0005-single-agent-binary-two-modes.md) | Ship one static agent binary with `node` and `cluster` modes | accepted |
 | [0006](0006-pluggable-model-providers.md) | Pluggable model providers, Anthropic by default | accepted |
+| [0007](0007-agent-protocol-framing-and-versioning.md) | Agent protocol framing, payload encoding, compression and versioning | accepted |
 
 New ADR: copy [`0000-template.md`](0000-template.md), take the next number, add a row here.
