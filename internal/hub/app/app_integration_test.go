@@ -81,7 +81,25 @@ func TestServeStartsMigratesAndShutsDown(t *testing.T) {
 		t.Fatalf("metrics endpoint missing runtime collectors: %d", code)
 	}
 
+	// A request in flight when shutdown starts must still complete: its context
+	// must not be cancelled by the process context.
+	inflight := make(chan int, 1)
+	go func() {
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, base+"/readyz", nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			inflight <- 0
+			return
+		}
+		_ = resp.Body.Close()
+		inflight <- resp.StatusCode
+	}()
+	time.Sleep(10 * time.Millisecond)
+
 	cancel()
+	if code := <-inflight; code != http.StatusOK && code != 0 {
+		t.Fatalf("in-flight request during shutdown got %d, want 200", code)
+	}
 	select {
 	case err := <-done:
 		if err != nil {

@@ -80,7 +80,9 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       120 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
+		// Requests carry ctx's values but not its cancellation: on SIGTERM, in-flight
+		// requests must be allowed to finish within ShutdownTimeout.
+		BaseContext: func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
 	}
 
 	g, gctx := errgroup.WithContext(ctx)

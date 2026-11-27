@@ -21,7 +21,8 @@ else
   echo "note: BP_TEST_DATABASE_URL not set; Postgres-backed packages (marked db) are not enforced"
 fi
 
-go test -race -covermode=atomic -cover "${tags[@]}" ./... | tee "$out"
+# ${tags[@]+...} keeps bash < 4.4 (macOS) happy with an empty array under set -u.
+go test -race -covermode=atomic -cover ${tags[@]+"${tags[@]}"} ./... | tee "$out"
 
 default_min="$(awk '$1=="*"{print $2}' "$thresholds")"
 fail=0
