@@ -28,6 +28,9 @@ make lint          # golangci-lint (config: .golangci.yml)
 make vuln          # govulncheck
 make proto         # buf lint + regenerate api/gen (commit the result)
 make tools         # install pinned govulncheck, buf, protoc-gen-go into ./bin/tools
+make dev-up        # local hub + Postgres + NATS via Docker Compose (dev); prod is deploy/helm/hub
+make helm-lint     # lint and render Helm charts
+make e2e-hub       # hub image + chart in kind (CI runs this)
 make fmt           # gofumpt + goimports via golangci-lint fmt
 make check         # everything CI runs: fmt-check, lint, cover, vuln, build
 make check-fast    # what the Stop hook runs: fmt-check, lint, test
@@ -53,6 +56,7 @@ make check-fast    # what the Stop hook runs: fmt-check, lint, test
 - **Logging:** `log/slog`, structured key/values, no `fmt.Print*` outside `cmd/`. Never log secrets, tokens, certificates or raw manifests containing Secrets.
 - **Concurrency:** every goroutine has an owner and a way to stop (`errgroup`, ctx). No naked `go func()` in library code.
 - **Config:** explicit structs passed in; no package-level mutable globals; no `init()` side effects.
+- **Postgres tests** use the `integration` build tag and `BP_TEST_DATABASE_URL` (each test gets its own schema); packages marked `db` in `scripts/coverage-thresholds.txt` are only enforced when that's set (always in CI).
 - **Tests:** table-driven, `t.Parallel()` where safe, the stdlib `testing` package plus `github.com/google/go-cmp` for diffs. Prefer hand-written fakes over mocking frameworks. Integration tests behind the build tag `integration`.
 - **Naming:** short package names, no `util`/`common`/`helpers` packages; exported identifiers get doc comments.
 - **Dependencies:** only those listed in `docs/dependencies.md`. Adding one requires a line in that file and a justification in the PR.

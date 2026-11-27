@@ -1,0 +1,6 @@
+apiVersion: v2
+name: blueprint-hub
+description: Blueprint hub (production). Expects an external Postgres; see values.yaml.
+type: application
+version: 0.1.0
+appVersion: "main"

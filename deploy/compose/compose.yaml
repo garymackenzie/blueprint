@@ -1,0 +1,57 @@
+# Local development stack: hub + Postgres + NATS.
+#   make dev-up     # build and start
+#   make dev-down   # stop and delete volumes
+# Not for production: use the Helm chart in deploy/helm/hub.
+name: blueprint-dev
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: blueprint
+      POSTGRES_PASSWORD: blueprint-dev
+      POSTGRES_DB: blueprint
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U blueprint -d blueprint"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  nats:
+    # JetStream enabled (ADR-0004). The hub doesn't use NATS yet (#26); it's here
+    # so the dev stack matches the target architecture from the start.
+    image: nats:2-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    ports:
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
+    volumes:
+      - natsdata:/data
+
+  hub:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        BINARY: bp-hub
+    environment:
+      BP_DATABASE_URL: postgres://blueprint:blueprint-dev@postgres:5432/blueprint?sslmode=disable
+      BP_LOG_FORMAT: text
+      BP_LOG_LEVEL: debug
+      # Development only: enables /api with this bearer token.
+      BP_DEV_API_TOKEN: dev-token
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_started
+
+volumes:
+  pgdata:
+  natsdata:

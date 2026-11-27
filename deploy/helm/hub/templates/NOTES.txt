@@ -1,0 +1,12 @@
+Blueprint hub {{ .Values.image.tag | default .Chart.AppVersion }} deployed as {{ include "hub.fullname" . }} ({{ .Values.replicaCount }} replicas).
+
+Check readiness:
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "hub.fullname" . }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "hub.fullname" . }} {{ .Values.service.port }}
+  curl -s localhost:{{ .Values.service.port }}/readyz
+
+Migrations run automatically at start-up; concurrent replicas are serialised by a Postgres advisory lock.
+{{- if not .Values.database.existingSecret }}
+
+WARNING: the database URL was provided via values (database.url). Prefer database.existingSecret in production.
+{{- end }}

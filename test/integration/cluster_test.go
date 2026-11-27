@@ -14,11 +14,11 @@ import (
 )
 
 // requireCluster skips the test when no cluster tooling is available, unless
-// BLUEPRINT_INTEGRATION_REQUIRED=1 (set in CI), in which case it fails instead.
+// BP_REQUIRE_CLUSTER=1 (set in the CI integration job), in which case it fails instead.
 func requireCluster(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("kubectl"); err != nil {
-		if os.Getenv("BLUEPRINT_INTEGRATION_REQUIRED") == "1" {
+		if os.Getenv("BP_REQUIRE_CLUSTER") == "1" {
 			t.Fatalf("kubectl not found but integration tests are required: %v", err)
 		}
 		t.Skip("kubectl not found; skipping integration test")

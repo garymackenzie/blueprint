@@ -85,11 +85,36 @@ tools: ## Install Go-based dev tools into ./bin/tools
 	GOBIN=$(TOOLS) go install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
 	GOBIN=$(TOOLS) go install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
 
+COMPOSE := docker compose -f deploy/compose/compose.yaml
+
+.PHONY: dev-up
+dev-up: ## Start the local dev stack (hub + Postgres + NATS) with Docker Compose
+	$(COMPOSE) up -d --build
+	@echo "hub: http://localhost:8080  (API token: dev-token)"
+	@echo "tests: export BP_TEST_DATABASE_URL='postgres://blueprint:blueprint-dev@127.0.0.1:5432/blueprint?sslmode=disable'"
+
+.PHONY: dev-down
+dev-down: ## Stop the dev stack and delete its volumes
+	$(COMPOSE) down -v
+
+.PHONY: dev-logs
+dev-logs: ## Follow dev stack logs
+	$(COMPOSE) logs -f
+
+.PHONY: helm-lint
+helm-lint: ## Lint and render the Helm charts
+	helm lint deploy/helm/hub --set database.url=postgres://lint@localhost/lint
+	helm template hub deploy/helm/hub --set database.existingSecret=lint >/dev/null
+
+.PHONY: e2e-hub
+e2e-hub: ## Deploy hub image + chart into kind cluster 'blueprint-ci' and check readiness
+	./scripts/e2e-hub.sh
+
 .PHONY: check-fast
 check-fast: fmt-check lint test ## Quick gate (used by the Claude Stop hook)
 
 .PHONY: check
-check: fmt-check tidy-check proto-check lint cover vuln build ## Everything CI runs
+check: fmt-check tidy-check proto-check lint helm-lint cover vuln build ## Everything CI runs
 
 .PHONY: clean
 clean: ## Remove build output

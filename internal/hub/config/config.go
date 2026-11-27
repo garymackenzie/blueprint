@@ -1,0 +1,95 @@
+// Package config loads bp-hub configuration from command-line flags and
+// BP_* environment variables. Precedence: flag, then environment, then default.
+package config
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/url"
+	"time"
+)
+
+// ErrInvalid is returned when configuration is missing or malformed.
+var ErrInvalid = errors.New("invalid configuration")
+
+// Config is the complete bp-hub configuration.
+type Config struct {
+	// HTTPAddr is where the API, health and metrics endpoints listen.
+	HTTPAddr string
+	// DatabaseURL is the Postgres connection string (required).
+	DatabaseURL string
+	// LogLevel is debug, info, warn or error.
+	LogLevel string
+	// LogFormat is json or text.
+	LogFormat string
+	// ShutdownTimeout bounds graceful shutdown.
+	ShutdownTimeout time.Duration
+	// DevAPIToken, when set, enables a static bearer token for /api. Development
+	// only: real authentication arrives with hub RBAC (#27).
+	DevAPIToken string
+}
+
+// Load parses args (without the program name) using getenv for BP_* defaults.
+func Load(args []string, getenv func(string) string) (Config, error) {
+	envOr := func(key, def string) string {
+		if v := getenv(key); v != "" {
+			return v
+		}
+		return def
+	}
+
+	var c Config
+	fs := flag.NewFlagSet("bp-hub", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&c.HTTPAddr, "http-addr", envOr("BP_HTTP_ADDR", ":8080"), "listen address for API, health and metrics [BP_HTTP_ADDR]")
+	fs.StringVar(&c.DatabaseURL, "database-url", envOr("BP_DATABASE_URL", ""), "Postgres connection URL [BP_DATABASE_URL]")
+	fs.StringVar(&c.LogLevel, "log-level", envOr("BP_LOG_LEVEL", "info"), "debug|info|warn|error [BP_LOG_LEVEL]")
+	fs.StringVar(&c.LogFormat, "log-format", envOr("BP_LOG_FORMAT", "json"), "json|text [BP_LOG_FORMAT]")
+	fs.StringVar(&c.DevAPIToken, "dev-api-token", envOr("BP_DEV_API_TOKEN", ""), "static bearer token for /api, development only [BP_DEV_API_TOKEN]")
+
+	shutdown := envOr("BP_SHUTDOWN_TIMEOUT", "15s")
+	fs.StringVar(&shutdown, "shutdown-timeout", shutdown, "graceful shutdown timeout [BP_SHUTDOWN_TIMEOUT]")
+
+	if err := fs.Parse(args); err != nil {
+		return Config{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if fs.NArg() > 0 {
+		return Config{}, fmt.Errorf("%w: unexpected arguments %v", ErrInvalid, fs.Args())
+	}
+
+	d, err := time.ParseDuration(shutdown)
+	if err != nil || d <= 0 {
+		return Config{}, fmt.Errorf("%w: shutdown timeout %q must be a positive duration", ErrInvalid, shutdown)
+	}
+	c.ShutdownTimeout = d
+
+	if err := c.validate(); err != nil {
+		return Config{}, err
+	}
+	return c, nil
+}
+
+func (c Config) validate() error {
+	if c.HTTPAddr == "" {
+		return fmt.Errorf("%w: http address is required", ErrInvalid)
+	}
+	if c.DatabaseURL == "" {
+		return fmt.Errorf("%w: database URL is required (--database-url or BP_DATABASE_URL)", ErrInvalid)
+	}
+	u, err := url.Parse(c.DatabaseURL)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+		return fmt.Errorf("%w: database URL must be a postgres:// URL", ErrInvalid)
+	}
+	return nil
+}
+
+// RedactedDatabaseURL returns DatabaseURL with any password removed, safe to log.
+func (c Config) RedactedDatabaseURL() string {
+	u, err := url.Parse(c.DatabaseURL)
+	if err != nil {
+		return "<unparseable>"
+	}
+	return u.Redacted()
+}
