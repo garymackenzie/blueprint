@@ -26,6 +26,8 @@ make test-integration  # tests tagged `integration` against the current kubeconf
 make cover         # tests + per-package coverage thresholds (scripts/coverage-thresholds.txt)
 make lint          # golangci-lint (config: .golangci.yml)
 make vuln          # govulncheck
+make proto         # buf lint + regenerate api/gen (commit the result)
+make tools         # install pinned govulncheck, buf, protoc-gen-go into ./bin/tools
 make fmt           # gofumpt + goimports via golangci-lint fmt
 make check         # everything CI runs: fmt-check, lint, cover, vuln, build
 make check-fast    # what the Stop hook runs: fmt-check, lint, test

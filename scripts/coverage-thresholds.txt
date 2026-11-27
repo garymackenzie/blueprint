@@ -3,6 +3,7 @@
 # Never lower a threshold to make CI pass (see CLAUDE.md).
 # <import path relative to module>   <min %>
 internal/version                       90
+internal/protocol                      90
 pkg/desired                            85
 internal/hub/drift                     90
 internal/hub/fingerprint               90

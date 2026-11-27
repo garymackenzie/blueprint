@@ -1,0 +1,8 @@
+# Local plugins only (no buf.build remote plugins), so generation works offline.
+# Versions are pinned in the Makefile (PROTOC_GEN_GO_VERSION) and docs/dependencies.md.
+version: v2
+clean: true
+plugins:
+  - local: protoc-gen-go
+    out: ../gen/go
+    opt: paths=source_relative

@@ -1,0 +1,215 @@
+// Blueprint agent⇄hub wire protocol, v1alpha1 (pre-stable: breaking changes allowed until v1).
+//
+// Every WebSocket binary message on an agent tunnel carries exactly one Frame.
+// See api/proto/README.md for compatibility rules and ADR-0002 / ADR-0007 for the design.
+syntax = "proto3";
+
+package blueprint.agent.v1alpha1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1;agentv1alpha1";
+
+// ProtocolID is the string an agent and hub negotiate in Hello/HelloAck, and the
+// WebSocket subprotocol name used for the tunnel: "blueprint.agent.v1alpha1".
+
+// Identity names the logical agent a frame belongs to. Through a site relay many
+// agents share one tunnel, so every frame carries its origin (CLAUDE.md invariant 8).
+message Identity {
+  string fleet = 1;
+  string site = 2;
+  // Empty for a node agent on a host that has not joined a cluster yet (day-0).
+  string cluster = 3;
+  // Empty for the cluster agent.
+  string node = 4;
+}
+
+// AgentMode is which half of the two-part agent is speaking (ADR-0005).
+enum AgentMode {
+  AGENT_MODE_UNSPECIFIED = 0;
+  AGENT_MODE_NODE = 1;
+  AGENT_MODE_CLUSTER = 2;
+}
+
+// Layer is the stack layer a resource belongs to (PLAN §3.5).
+enum Layer {
+  LAYER_UNSPECIFIED = 0;
+  LAYER_FIRMWARE = 1;
+  LAYER_OS = 2;
+  LAYER_KUBERNETES = 3;
+  LAYER_CNI_CSI = 4;
+  LAYER_OPERATORS = 5;
+  LAYER_WORKLOADS = 6;
+}
+
+// Frame is the envelope for every message on the tunnel.
+message Frame {
+  // Per-connection sequence number, starting at 1 and increasing by 1 per frame
+  // in each direction. Used by Ack and Error.ref_seq.
+  uint64 seq = 1;
+  // The logical agent this frame is from (agent→hub) or for (hub→agent).
+  Identity origin = 2;
+
+  reserved 3 to 9;
+
+  oneof body {
+    Hello hello = 10;
+    HelloAck hello_ack = 11;
+    Heartbeat heartbeat = 12;
+    StateSnapshot snapshot = 13;
+    StateDelta delta = 14;
+    ResyncRequest resync = 15;
+    Ack ack = 16;
+    Error error = 17;
+    // MCP JSON-RPC traffic between hub (client) and agent (server).
+    McpMessage mcp = 20;
+    // Signed write instruction from hub to agent. Defined in phase 4.
+    ActionEnvelope action = 30;
+  }
+}
+
+// Hello is the first frame an agent sends on a new tunnel (or for a new
+// relayed agent).
+message Hello {
+  AgentMode mode = 1;
+  // Agent build version, e.g. "v0.3.1".
+  string agent_version = 2;
+  // Protocol IDs the agent speaks, most preferred first, e.g. ["blueprint.agent.v1alpha1"].
+  repeated string protocol_versions = 3;
+  // Optional features, e.g. "mcp", "redfish", "relay".
+  repeated string capabilities = 4;
+  // Set when reconnecting, so the hub can resume from deltas instead of a snapshot.
+  string resume_session_id = 5;
+  // Last state generation the agent believes the hub has acknowledged.
+  uint64 last_generation = 6;
+}
+
+// HelloAck is the hub's reply to Hello.
+message HelloAck {
+  // The protocol ID chosen from Hello.protocol_versions.
+  string protocol_version = 1;
+  string session_id = 2;
+  google.protobuf.Duration heartbeat_interval = 3;
+  google.protobuf.Timestamp server_time = 4;
+  // True when the hub cannot resume and needs a full StateSnapshot.
+  bool snapshot_required = 5;
+}
+
+// Heartbeat proves liveness and lets the hub detect state divergence.
+message Heartbeat {
+  // Hash of the agent's full observed state at `generation`.
+  bytes state_hash = 1;
+  uint64 generation = 2;
+  google.protobuf.Duration uptime = 3;
+  // Footprint telemetry (PLAN §3.9 budget).
+  uint64 rss_bytes = 4;
+  uint32 cpu_millicores = 5;
+}
+
+// ResourceKey identifies one observed object across all layers.
+message ResourceKey {
+  Layer layer = 1;
+  // Kubernetes kind, or a Blueprint kind for non-Kubernetes layers
+  // (e.g. "FirmwareComponent", "Package", "Sysctl").
+  string kind = 2;
+  // Kubernetes apiVersion (group/version); empty for non-Kubernetes layers.
+  string api_version = 3;
+  string namespace = 4;
+  string name = 5;
+}
+
+// Resource is one observed object. Its body is JSON (ADR-0007): Kubernetes
+// objects are JSON-native and non-Kubernetes schemas change often.
+message Resource {
+  ResourceKey key = 1;
+  // Opaque version used to drop stale updates (Kubernetes resourceVersion, or a
+  // content hash for other layers).
+  string resource_version = 2;
+  // JSON-encoded object. Secrets are redacted by the agent before encoding.
+  bytes json = 3;
+}
+
+// StateSnapshot is the agent's full observed state, split into chunks.
+message StateSnapshot {
+  string snapshot_id = 1;
+  uint64 generation = 2;
+  // Zero-based chunk index and total chunk count.
+  uint32 chunk_index = 3;
+  uint32 chunk_count = 4;
+  repeated Resource resources = 5;
+  // Hash of the complete state; set only on the last chunk.
+  bytes state_hash = 6;
+}
+
+// Change is one entry in a StateDelta.
+message Change {
+  // Op is what happened to the resource.
+  enum Op {
+    OP_UNSPECIFIED = 0;
+    OP_UPSERT = 1;
+    OP_DELETE = 2;
+  }
+  Op op = 1;
+  // For OP_DELETE only key and resource_version are required.
+  Resource resource = 2;
+}
+
+// StateDelta moves the observed state from base_generation to generation.
+message StateDelta {
+  uint64 base_generation = 1;
+  uint64 generation = 2;
+  repeated Change changes = 3;
+}
+
+// ResyncRequest asks the agent for a full StateSnapshot.
+message ResyncRequest {
+  // Reason is why the hub wants a resync.
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    REASON_HASH_MISMATCH = 1;
+    REASON_GENERATION_GAP = 2;
+    REASON_HUB_RESTART = 3;
+    REASON_OPERATOR_REQUEST = 4;
+  }
+  Reason reason = 1;
+  // The generation the hub last applied successfully.
+  uint64 hub_generation = 2;
+}
+
+// Ack confirms receipt of all frames up to and including seq.
+message Ack {
+  uint64 seq = 1;
+}
+
+// Error reports a problem with a received frame or the session.
+message Error {
+  // Code classifies the error.
+  enum Code {
+    CODE_UNSPECIFIED = 0;
+    CODE_UNSUPPORTED_PROTOCOL = 1;
+    CODE_UNAUTHENTICATED = 2;
+    CODE_INVALID_FRAME = 3;
+    CODE_GENERATION_GAP = 4;
+    CODE_INTERNAL = 5;
+  }
+  Code code = 1;
+  string message = 2;
+  // Seq of the frame that caused the error, if any.
+  uint64 ref_seq = 3;
+  // True when the sender will close the tunnel after this frame.
+  bool fatal = 4;
+}
+
+// McpMessage carries one MCP JSON-RPC message, unchanged (ADR-0002).
+message McpMessage {
+  // Distinguishes concurrent MCP sessions to the same agent.
+  string stream_id = 1;
+  bytes jsonrpc = 2;
+}
+
+// ActionEnvelope is a hub-signed write instruction (CLAUDE.md invariant 4).
+// Fields are defined in phase 4; numbers 1–15 are reserved for them.
+message ActionEnvelope {
+  reserved 1 to 15;
+}
