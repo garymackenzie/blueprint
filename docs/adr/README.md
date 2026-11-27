@@ -1,0 +1,12 @@
+# Architecture Decision Records
+
+| # | Decision | Status |
+|---|---|---|
+| [0001](0001-record-architecture-decisions.md) | Record architecture decisions as ADRs | accepted |
+| [0002](0002-mcp-over-agent-initiated-tunnel.md) | Run MCP over an agent-initiated mTLS WebSocket tunnel | accepted |
+| [0003](0003-deterministic-drift-model-proposes-only.md) | Detect drift deterministically; the model only proposes | accepted |
+| [0004](0004-nats-jetstream-for-hub-messaging.md) | Use NATS JetStream for hub-internal messaging from phase 1 | accepted |
+| [0005](0005-single-agent-binary-two-modes.md) | Ship one static agent binary with `node` and `cluster` modes | accepted |
+| [0006](0006-pluggable-model-providers.md) | Pluggable model providers, Anthropic by default | accepted |
+
+New ADR: copy [`0000-template.md`](0000-template.md), take the next number, add a row here.

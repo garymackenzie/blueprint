@@ -1,0 +1,137 @@
+# golangci-lint v2 configuration. Strict by design: fix findings, don't silence them.
+# A `//nolint:<linter> // reason` needs a specific linter and an explanation (enforced by nolintlint).
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - contextcheck
+    - copyloopvar
+    - depguard
+    - errcheck
+    - errname
+    - errorlint
+    - exhaustive
+    - forbidigo
+    - gocognit
+    - gocritic
+    - gosec
+    - govet
+    - ineffassign
+    - misspell
+    - nilerr
+    - noctx
+    - nolintlint
+    - revive
+    - sloglint
+    - staticcheck
+    - unconvert
+    - unparam
+    - unused
+    - usestdlibvars
+
+  settings:
+    depguard:
+      rules:
+        # CLAUDE.md invariant 6 / ADR-0005: agents never import hub code or model SDKs.
+        agent-isolation:
+          files:
+            - "**/internal/agent/*.go"
+            - "**/internal/agent/**/*.go"
+            - "**/cmd/bp-agent/*.go"
+          deny:
+            - pkg: github.com/garymackenzie/blueprint/internal/hub
+              desc: agent code must not import hub code (ADR-0005)
+            - pkg: github.com/anthropics/anthropic-sdk-go
+              desc: agents never talk to models (ADR-0003)
+            - pkg: github.com/openai/openai-go
+              desc: agents never talk to models (ADR-0003)
+        # ADR-0003: deterministic packages never call a model.
+        deterministic-core:
+          files:
+            - "**/pkg/desired/*.go"
+            - "**/pkg/desired/**/*.go"
+            - "**/internal/hub/drift/*.go"
+            - "**/internal/hub/drift/**/*.go"
+          deny:
+            - pkg: github.com/anthropics/anthropic-sdk-go
+              desc: drift detection and rendering are deterministic (ADR-0003)
+            - pkg: github.com/openai/openai-go
+              desc: drift detection and rendering are deterministic (ADR-0003)
+            - pkg: github.com/garymackenzie/blueprint/internal/hub/planner
+              desc: drift detection and rendering are deterministic (ADR-0003)
+        banned:
+          files:
+            - "$all"
+          deny:
+            - pkg: io/ioutil
+              desc: deprecated; use io and os
+            - pkg: github.com/pkg/errors
+              desc: use fmt.Errorf with %w and errors.Is/As
+            - pkg: github.com/sirupsen/logrus
+              desc: use log/slog
+            - pkg: go.uber.org/zap
+              desc: use log/slog
+            - pkg: github.com/golang/mock
+              desc: prefer hand-written fakes
+            - pkg: go.uber.org/mock
+              desc: prefer hand-written fakes
+    forbidigo:
+      forbid:
+        - pattern: ^fmt\.Print(f|ln)?$
+          msg: use log/slog (fmt.Print* is only allowed in cmd/)
+        - pattern: ^panic$
+          msg: return an error instead of panicking
+      analyze-types: false
+    gocognit:
+      min-complexity: 25
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+    revive:
+      rules:
+        - name: exported
+        - name: package-comments
+        - name: var-naming
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: receiver-naming
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: unexported-return
+        - name: indent-error-flow
+        - name: errorf
+        - name: blank-imports
+        - name: unused-parameter
+    sloglint:
+      kv-only: true
+      context: scope
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    exhaustive:
+      default-signifies-exhaustive: true
+
+  exclusions:
+    generated: strict
+    rules:
+      - path: ^cmd/
+        linters: [forbidigo]
+      - path: _test\.go
+        linters: [gosec, forbidigo, gocognit, unparam]
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/garymackenzie/blueprint

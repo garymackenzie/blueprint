@@ -1,0 +1,29 @@
+# Approved dependencies
+
+Adding a dependency means adding a row here, with a justification, in the same PR. Prefer the standard library. Reject anything that needs CGO (agents are static binaries), is unmaintained, or adds significant size to `bp-agent`.
+
+| Module | Used by | Why |
+|---|---|---|
+| Go standard library (`log/slog`, `net/http`, `crypto/*`, `encoding/json`, `testing`) | all | Default choice |
+| `golang.org/x/sync` (`errgroup`) | all | Structured goroutine lifetimes |
+| `github.com/google/go-cmp` | tests | Readable diffs in table tests |
+
+## Pre-approved for upcoming phases (add a row when first used)
+
+| Module | Phase | Why |
+|---|---|---|
+| `k8s.io/client-go`, `k8s.io/apimachinery` | P1 | Informers, server-side apply |
+| `github.com/modelcontextprotocol/go-sdk` | P1 | Official MCP SDK (custom tunnel transport) |
+| `github.com/coder/websocket` | P1 | Small, context-aware WebSocket library |
+| `github.com/nats-io/nats.go` | P1 | JetStream messaging (ADR-0004) |
+| `github.com/jackc/pgx/v5` | P0/P1 | Postgres driver |
+| `github.com/klauspost/compress` (zstd) | P1 | Delta compression, pure Go |
+| `google.golang.org/protobuf`, `google.golang.org/grpc` | P0 | Protocol + public API |
+| `github.com/open-policy-agent/opa` (rego) | P2/P3 | Invariants and policy |
+| `github.com/stmcginnis/gofish` | P1/P6 | Redfish client (evaluate first: spike) |
+| `github.com/anthropics/anthropic-sdk-go` | P3 | Default model provider (hub only, never agent) |
+| `helm.sh/helm/v3` | P2/P4 | Chart rendering and releases (hub + cluster agent) |
+
+## Tools (not linked into binaries)
+
+`golangci-lint` v2, `govulncheck`, `buf`, `kind`, `k3d`, `gotestsum` (optional).

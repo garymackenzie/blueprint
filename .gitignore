@@ -1,0 +1,10 @@
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+.DS_Store
+.idea/
+.vscode/
+# Personal Claude Code overrides (project settings in .claude/settings.json are committed)
+.claude/settings.local.json

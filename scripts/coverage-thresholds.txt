@@ -1,0 +1,16 @@
+# Minimum statement coverage per package (percent). Packages listed here are enforced
+# once they exist; entries for packages not yet written are ignored.
+# Never lower a threshold to make CI pass (see CLAUDE.md).
+# <import path relative to module>   <min %>
+internal/version                       90
+pkg/desired                            85
+internal/hub/drift                     90
+internal/hub/fingerprint               90
+internal/hub/policy                    90
+internal/hub/risk                      90
+internal/agent/envelope                90
+internal/agent/policy                  90
+internal/agent/tunnel                  75
+internal/hub/gateway                   75
+# Default for any other package that has tests:
+*                                      60
