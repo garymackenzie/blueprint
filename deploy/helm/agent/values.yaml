@@ -1,0 +1,48 @@
+# Blueprint cluster agent. One per edge cluster, in namespace blueprint-system.
+
+# Identity (required). DNS-1123 labels, see api/proto/README.md.
+identity:
+  fleet: ""
+  site: ""
+  cluster: ""
+
+# Hub tunnel URL (used from #20).
+hubURL: ""
+
+image:
+  repository: ghcr.io/garymackenzie/blueprint/bp-agent
+  # Defaults to the chart's appVersion. Pin an immutable sha-<short> tag in production.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+log:
+  level: info
+  format: json
+
+# RBAC profile. Only "read-only" exists today (P1 observes; writes arrive in P4
+# with signed envelopes and their own profile). Secrets are deliberately not
+# readable: Kubernetes RBAC can't exclude a resource from "*", so rules list
+# resources explicitly.
+rbac:
+  profile: read-only
+
+metricsPort: 9090
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "9090"
+  prometheus.io/path: /metrics
+
+# Footprint budget (PLAN §3.9): 50 MiB / 50m at steady state.
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 96Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

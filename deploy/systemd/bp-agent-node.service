@@ -1,0 +1,59 @@
+# Blueprint node agent (ADR-0005). Install to /etc/systemd/system/ and put
+# identity in /etc/blueprint/agent.env, e.g.:
+#   BP_FLEET=retail
+#   BP_SITE=store-0042
+#   BP_CLUSTER=edge-1        # optional until the node joins a cluster
+#   BP_HUB_URL=wss://hub.example.com/tunnel
+#
+# This skeleton is read-only and runs unprivileged with a hardened sandbox.
+# OS and firmware management (#24, P4, P6) will need specific privileges
+# (e.g. transactional-update, Redfish Host Interface); those will be added
+# deliberately, one capability at a time, with a security review.
+[Unit]
+Description=Blueprint node agent
+Documentation=https://github.com/garymackenzie/blueprint
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/bp-agent node
+EnvironmentFile=-/etc/blueprint/agent.env
+Restart=always
+RestartSec=5s
+# Logs go to the journal; the agent rate-limits itself, and journald adds a second limit.
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=1000
+
+# Footprint budget (PLAN §3.9): hard ceiling above the 50 MiB target.
+MemoryHigh=64M
+MemoryMax=96M
+CPUQuota=50%
+
+# Sandbox
+DynamicUser=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

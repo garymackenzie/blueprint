@@ -135,12 +135,13 @@ jobs:
         env:
           BP_REQUIRE_CLUSTER: "1"
         run: go test -race -tags integration ./test/...
-      - name: Hub image + Helm chart end-to-end
+      - name: Hub and agent images + Helm charts end-to-end
         env:
           KIND: kind
         run: |
           export PATH="$(go env GOPATH)/bin:$PATH"
           make e2e-hub
+          make e2e-agent
 
   images:
     name: images (${{ matrix.binary }})

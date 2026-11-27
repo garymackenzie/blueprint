@@ -1,0 +1,18 @@
+# blueprint-agent Helm chart
+
+Runs `bp-agent cluster` in an edge cluster. The node agent is a systemd service instead; see `deploy/systemd/bp-agent-node.service`.
+
+```bash
+helm install bp-agent deploy/helm/agent --namespace blueprint-system --create-namespace \
+  --set identity.fleet=retail --set identity.site=store-0042 --set identity.cluster=edge-1 \
+  --set image.tag=sha-<commit>
+```
+
+| Value | Default | Notes |
+|---|---|---|
+| `identity.fleet` / `site` / `cluster` | required | DNS-1123 labels |
+| `hubURL` | `""` | Tunnel URL (used from #20) |
+| `rbac.profile` | `read-only` | Get/list/watch on observed resources; **never Secrets** |
+| `resources` | 10m / 32Mi request, 96Mi limit | Budget is 50 MiB / 50m at steady state |
+
+The hardened defaults are: non-root user 65532, read-only root filesystem, all capabilities dropped and `RuntimeDefault` seccomp. There is one replica; leader election for HA arrives with the relay (#22).

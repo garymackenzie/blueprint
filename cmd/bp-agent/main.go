@@ -1,19 +1,86 @@
-// Command bp-agent is the Blueprint edge agent (node and cluster modes).
-// It is a skeleton until the P0 issues land; see docs/PLAN.md.
+// Command bp-agent is the Blueprint edge agent. It runs in one of two modes
+// (ADR-0005):
+//
+//	bp-agent node     systemd service on every host (firmware, OS, Kubernetes install)
+//	bp-agent cluster  Deployment inside Kubernetes (cluster resources)
 package main
 
 import (
+	"context"
+	"errors"
+	"flag"
 	"fmt"
+	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 
+	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/agent/app"
+	"github.com/garymackenzie/blueprint/internal/agent/config"
+	"github.com/garymackenzie/blueprint/internal/logging"
 	"github.com/garymackenzie/blueprint/internal/version"
 )
 
+const usage = `usage: bp-agent <command> [flags]
+
+commands:
+  node      run the node agent (systemd service on each host)
+  cluster   run the cluster agent (Deployment in Kubernetes)
+  version   print version and exit
+
+Run "bp-agent <command> --help" for flags.`
+
 func main() {
-	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "version") {
-		fmt.Println("bp-agent", version.Get())
-		return
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, usage)
+		return 2
 	}
-	fmt.Fprintln(os.Stderr, "bp-agent: not implemented yet (see docs/PLAN.md)")
-	os.Exit(2)
+
+	var mode agentv1.AgentMode
+	switch args[0] {
+	case "node":
+		mode = agentv1.AgentMode_AGENT_MODE_NODE
+	case "cluster":
+		mode = agentv1.AgentMode_AGENT_MODE_CLUSTER
+	case "version", "--version":
+		fmt.Println("bp-agent", version.Get())
+		return 0
+	case "help", "-h", "--help":
+		fmt.Println(usage)
+		return 0
+	default:
+		fmt.Fprintf(os.Stderr, "bp-agent: unknown command %q\n\n%s\n", args[0], usage)
+		return 2
+	}
+
+	cfg, err := config.Load(mode, args[1:], os.Getenv, os.Hostname)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		fmt.Fprintln(os.Stderr, "bp-agent:", err)
+		return 2
+	}
+
+	base, err := logging.New(os.Stderr, cfg.LogLevel, cfg.LogFormat)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "bp-agent:", err)
+		return 2
+	}
+	// Rate-limit everything below error level to protect SD cards (PLAN §3.9).
+	log := slog.New(logging.RateLimit(base.Handler(), cfg.LogRate, cfg.LogBurst))
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := app.Run(ctx, cfg, log); err != nil {
+		log.Error("bp-agent exited with error", "err", err)
+		return 1
+	}
+	return 0
 }

@@ -31,6 +31,7 @@ make tools         # install pinned govulncheck, buf, protoc-gen-go into ./bin/t
 make dev-up        # local hub + Postgres + NATS via Docker Compose (dev); prod is deploy/helm/hub
 make helm-lint     # lint and render Helm charts
 make e2e-hub       # hub image + chart in kind (CI runs this)
+make e2e-agent     # agent image + chart in kind: RBAC (no Secrets), identity, RSS budget
 make fmt           # gofumpt + goimports via golangci-lint fmt
 make check         # everything CI runs: fmt-check, lint, cover, vuln, build
 make check-fast    # what the Stop hook runs: fmt-check, lint, test

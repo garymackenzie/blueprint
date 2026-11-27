@@ -1,0 +1,100 @@
+// Package app runs a bp-agent in node or cluster mode: health and metrics
+// endpoints now; the tunnel (#20) and state sync (#23, #24) plug in later.
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"golang.org/x/sync/errgroup"
+
+	"github.com/garymackenzie/blueprint/internal/agent/config"
+	"github.com/garymackenzie/blueprint/internal/agent/metrics"
+	"github.com/garymackenzie/blueprint/internal/version"
+)
+
+// shutdownTimeout bounds graceful shutdown. Agents have no long requests.
+const shutdownTimeout = 5 * time.Second
+
+// Run listens on cfg.HTTPAddr and serves until ctx is cancelled.
+func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", cfg.HTTPAddr)
+	if err != nil {
+		return fmt.Errorf("listening on %s: %w", cfg.HTTPAddr, err)
+	}
+	return Serve(ctx, cfg, log, ln)
+}
+
+// Handler returns the agent's HTTP handler: /healthz, /readyz and /metrics.
+func Handler(cfg config.Config) http.Handler {
+	id := cfg.Identity
+	col := metrics.New(metrics.Info{
+		Mode:    modeName(cfg),
+		Version: version.Get().Version,
+		Fleet:   id.GetFleet(),
+		Site:    id.GetSite(),
+		Cluster: id.GetCluster(),
+		Node:    id.GetNode(),
+	})
+	ok := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", ok)
+	// Readiness will depend on the hub tunnel once it exists (#20).
+	mux.HandleFunc("GET /readyz", ok)
+	mux.Handle("GET /metrics", col)
+	return mux
+}
+
+// Serve runs the agent on ln until ctx is cancelled. It takes ownership of ln.
+func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.Listener) error {
+	id := cfg.Identity
+	log.InfoContext(ctx, "starting bp-agent",
+		"mode", modeName(cfg), "version", version.Get().String(), "addr", ln.Addr().String(),
+		"fleet", id.GetFleet(), "site", id.GetSite(), "cluster", id.GetCluster(), "node", id.GetNode())
+	if cfg.HubURL == "" {
+		log.InfoContext(ctx, "no hub URL configured; running without a tunnel (tunnel arrives in #20)")
+	}
+
+	srv := &http.Server{
+		Handler:           Handler(cfg),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
+	}
+
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("http server: %w", err)
+		}
+		return nil
+	})
+	g.Go(func() error {
+		<-gctx.Done()
+		log.InfoContext(ctx, "shutting down")
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+		defer cancel()
+		if err := srv.Shutdown(sctx); err != nil {
+			return fmt.Errorf("graceful shutdown: %w", err)
+		}
+		return nil
+	})
+	return g.Wait()
+}
+
+func modeName(cfg config.Config) string {
+	return strings.ToLower(strings.TrimPrefix(cfg.Mode.String(), "AGENT_MODE_"))
+}
