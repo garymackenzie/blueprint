@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Runs the test suite with coverage and enforces scripts/coverage-thresholds.txt.
+set -euo pipefail
+
+module="$(go list -m)"
+thresholds="$(dirname "$0")/coverage-thresholds.txt"
+out="$(mktemp)"
+trap 'rm -f -- "$out"' EXIT
+
+go test -race -covermode=atomic -cover ./... | tee "$out"
+
+default_min="$(awk '$1=="*"{print $2}' "$thresholds")"
+fail=0
+
+# Packages with tests: compare coverage with their threshold (or the default).
+while read -r status pkg rest; do
+  [[ "$status" == "ok" ]] || continue
+  pct="$(grep -oE 'coverage: [0-9.]+%' <<<"$rest" | grep -oE '[0-9.]+' || true)"
+  [[ -n "$pct" ]] || continue
+  rel="${pkg#"$module"/}"
+  case "$rel" in cmd/*) continue ;; esac
+  min="$(awk -v p="$rel" '$1==p{print $2}' "$thresholds")"
+  min="${min:-$default_min}"
+  if awk -v a="$pct" -v b="$min" 'BEGIN{exit !(a+0 < b+0)}'; then
+    echo "FAIL coverage: $rel ${pct}% < ${min}%"
+    fail=1
+  fi
+done < <(grep -E '^ok ' "$out")
+
+# Enforced packages that exist and contain code but have no tests at all.
+while read -r rel min; do
+  [[ -z "${rel:-}" || "$rel" == \#* || "$rel" == "*" ]] && continue
+  compgen -G "$rel/*.go" >/dev/null || continue
+  compgen -G "$rel/*_test.go" >/dev/null && continue
+  if cat "$rel"/*.go | grep -qvE '^\s*(//.*)?$|^package '; then
+    echo "FAIL coverage: $rel has code but no tests (min ${min}%)"
+    fail=1
+  fi
+done < "$thresholds"
+
+exit "$fail"
