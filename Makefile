@@ -37,7 +37,7 @@ test: ## Run unit tests with the race detector
 	go test -race ./...
 
 .PHONY: test-integration
-test-integration: ## Run integration tests (needs Docker/kind)
+test-integration: ## Run integration tests (Postgres via BP_TEST_DATABASE_URL; cluster tests need BP_REQUIRE_CLUSTER=1)
 	go test -race -tags integration ./...
 
 .PHONY: cover
