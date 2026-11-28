@@ -1,0 +1,303 @@
+package registration
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/csv"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strings"
+	"time"
+
+	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/pki"
+	"github.com/garymackenzie/blueprint/internal/protocol"
+)
+
+// Status of a registration.
+type Status string
+
+// Registration statuses.
+const (
+	StatusPending  Status = "pending"
+	StatusApproved Status = "approved"
+	StatusRejected Status = "rejected"
+	StatusIssued   Status = "issued"
+)
+
+// Sentinel errors returned by the service.
+var (
+	ErrNotFound         = errors.New("registration not found")
+	ErrNotApproved      = errors.New("registration is not approved")
+	ErrRejected         = errors.New("registration was rejected")
+	ErrIdentityMismatch = errors.New("requested identity does not match the assigned identity")
+	ErrBadInventory     = errors.New("invalid inventory file")
+	ErrWrongState       = errors.New("registration is not in the required state")
+	ErrKeyRegistered    = errors.New("key is already registered with a different token")
+	ErrIdentityTaken    = errors.New("identity is already assigned to another machine")
+	ErrAlreadyIssued    = errors.New("certificate already issued: renew or recover instead")
+)
+
+// Registration is a machine's request to join and its outcome.
+type Registration struct {
+	ID             string
+	KeyFingerprint string
+	PublicKey      []byte // PKIX DER
+	Mode           agentv1.AgentMode
+	TokenID        string
+	Facts          Facts
+	Status         Status
+	Reason         string
+	// Identity is a suggestion while pending and authoritative once approved.
+	Identity  *agentv1.Identity
+	DecidedBy string
+	CreatedAt time.Time
+}
+
+// NewRegistration is what the store needs to record a first-time registration.
+type NewRegistration struct {
+	KeyFingerprint string
+	PublicKey      []byte
+	Mode           agentv1.AgentMode
+	Facts          Facts
+}
+
+// DecideFunc applies policy inside the store's transaction.
+type DecideFunc func(tok Token, candidates []InventoryEntry, conflict bool) Decision
+
+// CheckFunc validates the token inside the store's transaction. retry is true
+// when the key already has a registration under this token.
+type CheckFunc func(tok Token, retry bool) error
+
+// Store persists tokens, registrations, inventory and issued agents.
+//
+// Register must be atomic and serialised per key, per token, per hardware
+// serial/MAC and per identity:
+//   - If the key already has a registration: under a different token return
+//     ErrKeyRegistered; otherwise call check(tok, true) and return it unchanged
+//     without consuming a use.
+//   - Otherwise call check(tok, false), gather inventory candidates and
+//     hardware conflicts (same serial or MAC under another non-rejected key),
+//     call decide; if it approves an identity already assigned to another key,
+//     apply HoldTakenIdentity; insert, and count the use.
+//
+// SetDecision acts only on pending registrations (ErrWrongState otherwise),
+// approves only within the registration's fleet (ErrIdentityMismatch) and only
+// an identity not assigned to another key (ErrIdentityTaken).
+//
+// RecordIssued acts only on approved registrations (ErrWrongState) and never
+// rebinds an identity held by another key (ErrIdentityTaken).
+type Store interface {
+	CreateToken(ctx context.Context, t Token, description string) error
+	RevokeToken(ctx context.Context, id string, at time.Time) error
+	Register(ctx context.Context, tokenID string, check CheckFunc, r NewRegistration, decide DecideFunc) (Registration, error)
+	Registration(ctx context.Context, id string) (Registration, error)
+	RegistrationByFingerprint(ctx context.Context, fingerprint string) (Registration, error)
+	ListRegistrations(ctx context.Context, status Status) ([]Registration, error)
+	SetDecision(ctx context.Context, id string, approve bool, identity *agentv1.Identity, by string) (Registration, error)
+	RecordIssued(ctx context.Context, reg Registration, certSerial string, notAfter time.Time) error
+	ImportInventory(ctx context.Context, entries []InventoryEntry) (int, error)
+}
+
+// Service implements registration and first issuance (ADR-0008).
+type Service struct {
+	Store Store
+	CA    *pki.CA
+	// Lab auto-approves registrations not otherwise decided.
+	Lab bool
+	// Validity of issued agent certificates (default pki.AgentValidity).
+	Validity time.Duration
+	Now      func() time.Time
+}
+
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// CreateToken creates a registration token and returns the full token string,
+// shown to the admin exactly once.
+func (s *Service) CreateToken(ctx context.Context, t Token, description string) (string, Token, error) {
+	if !labelRE.MatchString(t.Fleet) || (t.Site != "" && !labelRE.MatchString(t.Site)) {
+		return "", Token{}, fmt.Errorf("%w: fleet and site must be DNS-1123 labels", ErrInvalidFacts)
+	}
+	tok, id, hash, err := NewToken()
+	if err != nil {
+		return "", Token{}, err
+	}
+	t.ID, t.SecretHash, t.Uses = id, hash, 0
+	if err := s.Store.CreateToken(ctx, t, description); err != nil {
+		return "", Token{}, fmt.Errorf("storing token: %w", err)
+	}
+	return tok, t, nil
+}
+
+// RegisterRequest is what a machine sends on first boot.
+type RegisterRequest struct {
+	Token string
+	Mode  agentv1.AgentMode
+	// CSR is a registration CSR (pki.NewRegistrationCSR) proving key possession.
+	CSR   []byte
+	Facts Facts
+}
+
+// Register records a machine's request to join and applies policy. Calling it
+// again with the same key returns the existing registration unchanged.
+func (s *Service) Register(ctx context.Context, req RegisterRequest) (Registration, error) {
+	id, hash, err := ParseToken(req.Token)
+	if err != nil {
+		return Registration{}, ErrTokenInvalid
+	}
+	pub, err := pki.ParseRegistrationCSR(req.CSR)
+	if err != nil {
+		return Registration{}, err
+	}
+	facts, err := req.Facts.Normalize(req.Mode)
+	if err != nil {
+		return Registration{}, err
+	}
+	fp, err := pki.Fingerprint(pub)
+	if err != nil {
+		return Registration{}, err
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return Registration{}, fmt.Errorf("encoding public key: %w", err)
+	}
+	now := s.now()
+	return s.Store.Register(ctx, id,
+		func(t Token, retry bool) error {
+			if retry {
+				return t.VerifySecret(hash)
+			}
+			return t.Check(hash, now)
+		},
+		NewRegistration{KeyFingerprint: fp, PublicKey: der, Mode: req.Mode, Facts: facts},
+		func(t Token, candidates []InventoryEntry, conflict bool) Decision {
+			return Decide(Inputs{Mode: req.Mode, Token: t, Facts: facts, Candidates: candidates, Conflict: conflict, Lab: s.Lab})
+		})
+}
+
+// Status returns the registration for the key that signed csr (a registration
+// CSR), so only the machine holding the key can poll it.
+func (s *Service) Status(ctx context.Context, csr []byte) (Registration, error) {
+	pub, err := pki.ParseRegistrationCSR(csr)
+	if err != nil {
+		return Registration{}, err
+	}
+	fp, err := pki.Fingerprint(pub)
+	if err != nil {
+		return Registration{}, err
+	}
+	return s.Store.RegistrationByFingerprint(ctx, fp)
+}
+
+// Issue signs the first certificate for an approved registration. csr must be
+// an identity CSR for exactly the assigned identity, signed by the registered
+// key. Once issued, certificates come only from renewal or key-pinned recovery,
+// which check revocation and maxOffline.
+func (s *Service) Issue(ctx context.Context, csrDER []byte) ([]*x509.Certificate, error) {
+	csr, id, mode, err := pki.ParseCSR(csrDER)
+	if err != nil {
+		return nil, err
+	}
+	fp, err := pki.Fingerprint(csr.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	reg, err := s.Store.RegistrationByFingerprint(ctx, fp)
+	if err != nil {
+		return nil, err
+	}
+	switch reg.Status {
+	case StatusRejected:
+		return nil, ErrRejected
+	case StatusPending:
+		return nil, ErrNotApproved
+	case StatusIssued:
+		return nil, ErrAlreadyIssued
+	case StatusApproved:
+	}
+	if mode != reg.Mode || IdentityKey(id) != IdentityKey(reg.Identity) {
+		return nil, ErrIdentityMismatch
+	}
+	validity := s.Validity
+	if validity <= 0 {
+		validity = pki.AgentValidity
+	}
+	cert, err := s.CA.IssueAgent(csr, validity, s.now())
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Store.RecordIssued(ctx, reg, cert.SerialNumber.Text(16), cert.NotAfter); err != nil {
+		return nil, fmt.Errorf("recording issued certificate: %w", err)
+	}
+	return s.CA.ChainFor(cert), nil
+}
+
+// Approve assigns an identity to a pending registration. The identity is
+// validated for the registration's mode before anything is stored.
+func (s *Service) Approve(ctx context.Context, id string, identity *agentv1.Identity, by string) (Registration, error) {
+	reg, err := s.Store.Registration(ctx, id)
+	if err != nil {
+		return Registration{}, err
+	}
+	if err := protocol.ValidateIdentity(identity, reg.Mode); err != nil {
+		return Registration{}, err
+	}
+	return s.Store.SetDecision(ctx, id, true, identity, by)
+}
+
+// Reject refuses a pending registration.
+func (s *Service) Reject(ctx context.Context, id, by string) (Registration, error) {
+	return s.Store.SetDecision(ctx, id, false, nil, by)
+}
+
+// ParseInventoryCSV reads a manifest with header
+// serial,mac,fleet,site,cluster,node,site_group (cluster and site_group may be
+// empty; at least one of serial or mac). Every row's identity is validated.
+func ParseInventoryCSV(r io.Reader) ([]InventoryEntry, error) {
+	cr := csv.NewReader(r)
+	cr.TrimLeadingSpace = true
+	header, err := cr.Read()
+	if err != nil {
+		return nil, fmt.Errorf("%w: reading header: %w", ErrBadInventory, err)
+	}
+	want := []string{"serial", "mac", "fleet", "site", "cluster", "node", "site_group"}
+	if strings.Join(header, ",") != strings.Join(want, ",") {
+		return nil, fmt.Errorf("%w: header must be %s", ErrBadInventory, strings.Join(want, ","))
+	}
+	var out []InventoryEntry
+	for line := 2; ; line++ {
+		rec, err := cr.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w: line %d: %w", ErrBadInventory, line, err)
+		}
+		e := InventoryEntry{
+			Serial: strings.ToUpper(strings.TrimSpace(rec[0])), Fleet: rec[2], Site: rec[3],
+			Cluster: rec[4], Node: rec[5], SiteGroup: strings.TrimSpace(rec[6]),
+		}
+		if m := strings.TrimSpace(rec[1]); m != "" {
+			hw, err := net.ParseMAC(m)
+			if err != nil || len(hw) != 6 {
+				return nil, fmt.Errorf("%w: line %d: bad MAC %q", ErrBadInventory, line, m)
+			}
+			e.MAC = hw.String()
+		}
+		if e.Serial == "" && e.MAC == "" {
+			return nil, fmt.Errorf("%w: line %d: serial or mac is required", ErrBadInventory, line)
+		}
+		if err := protocol.ValidateIdentity(e.identity(), agentv1.AgentMode_AGENT_MODE_NODE); err != nil {
+			return nil, fmt.Errorf("%w: line %d: %w", ErrBadInventory, line, err)
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}

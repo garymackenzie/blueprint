@@ -1,0 +1,619 @@
+package registration
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/pki"
+)
+
+// memStore is a hand-written in-memory Store used to test the Service. The
+// Postgres implementation is tested against the same behaviour in
+// internal/hub/store.
+type memStore struct {
+	mu        sync.Mutex
+	tokens    map[string]*Token
+	regs      []*Registration
+	inventory []InventoryEntry
+	issued    map[string]string // registration ID -> cert serial
+	failIssue error
+}
+
+func newMemStore() *memStore {
+	return &memStore{tokens: map[string]*Token{}, issued: map[string]string{}}
+}
+
+func (m *memStore) CreateToken(_ context.Context, t Token, _ string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.tokens[t.ID] = &t
+	return nil
+}
+
+func (m *memStore) RevokeToken(_ context.Context, id string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.tokens[id]
+	if !ok {
+		return ErrNotFound
+	}
+	t.RevokedAt = at
+	return nil
+}
+
+func (m *memStore) identityTaken(id *agentv1.Identity, fp string) bool {
+	for _, r := range m.regs {
+		if r.KeyFingerprint != fp && (r.Status == StatusApproved || r.Status == StatusIssued) && IdentityKey(r.Identity) == IdentityKey(id) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *memStore) Register(_ context.Context, tokenID string, check CheckFunc, nr NewRegistration, decide DecideFunc) (Registration, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.tokens[tokenID]
+	if !ok {
+		return Registration{}, ErrTokenInvalid
+	}
+	for _, r := range m.regs {
+		if r.KeyFingerprint == nr.KeyFingerprint {
+			if r.TokenID != tokenID {
+				return Registration{}, ErrKeyRegistered
+			}
+			if err := check(*t, true); err != nil {
+				return Registration{}, err
+			}
+			return *r, nil
+		}
+	}
+	if err := check(*t, false); err != nil {
+		return Registration{}, err
+	}
+	hw := func(serial string, macs []string) bool {
+		if serial != "" && serial == nr.Facts.Serial {
+			return true
+		}
+		for _, mac := range macs {
+			if slices.Contains(nr.Facts.MACs, mac) {
+				return true
+			}
+		}
+		return false
+	}
+	var cands []InventoryEntry
+	for _, e := range m.inventory {
+		if hw(e.Serial, []string{e.MAC}) {
+			cands = append(cands, e)
+		}
+	}
+	conflict := false
+	for _, r := range m.regs {
+		if r.Status != StatusRejected && hw(r.Facts.Serial, r.Facts.MACs) {
+			conflict = true
+		}
+	}
+	d := decide(*t, cands, conflict)
+	if d.Approved && m.identityTaken(d.Identity, nr.KeyFingerprint) {
+		d = HoldTakenIdentity(d)
+	}
+	status := StatusPending
+	if d.Approved {
+		status = StatusApproved
+	}
+	id := d.Identity
+	if id == nil {
+		id = &agentv1.Identity{Fleet: t.Fleet}
+	}
+	r := &Registration{
+		ID: fmt.Sprintf("r%d", len(m.regs)+1), KeyFingerprint: nr.KeyFingerprint, PublicKey: nr.PublicKey,
+		Mode: nr.Mode, TokenID: t.ID, Facts: nr.Facts, Status: status, Reason: d.Reason, Identity: id,
+	}
+	m.regs = append(m.regs, r)
+	t.Uses++
+	return *r, nil
+}
+
+func (m *memStore) Registration(_ context.Context, id string) (Registration, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.regs {
+		if r.ID == id {
+			return *r, nil
+		}
+	}
+	return Registration{}, ErrNotFound
+}
+
+func (m *memStore) RegistrationByFingerprint(_ context.Context, fp string) (Registration, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.regs {
+		if r.KeyFingerprint == fp {
+			return *r, nil
+		}
+	}
+	return Registration{}, ErrNotFound
+}
+
+func (m *memStore) ListRegistrations(_ context.Context, s Status) ([]Registration, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Registration
+	for _, r := range m.regs {
+		if r.Status == s {
+			out = append(out, *r)
+		}
+	}
+	return out, nil
+}
+
+func (m *memStore) SetDecision(_ context.Context, id string, approve bool, identity *agentv1.Identity, by string) (Registration, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.regs {
+		if r.ID != id {
+			continue
+		}
+		if r.Status != StatusPending {
+			return Registration{}, ErrWrongState
+		}
+		r.DecidedBy = by
+		if !approve {
+			r.Status = StatusRejected
+			return *r, nil
+		}
+		if identity.GetFleet() != r.Identity.GetFleet() {
+			return Registration{}, ErrIdentityMismatch
+		}
+		if m.identityTaken(identity, r.KeyFingerprint) {
+			return Registration{}, ErrIdentityTaken
+		}
+		r.Status, r.Identity = StatusApproved, identity
+		return *r, nil
+	}
+	return Registration{}, ErrNotFound
+}
+
+func (m *memStore) RecordIssued(_ context.Context, reg Registration, serial string, _ time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failIssue != nil {
+		return m.failIssue
+	}
+	for _, r := range m.regs {
+		if r.ID == reg.ID {
+			if r.Status != StatusApproved {
+				return ErrWrongState
+			}
+			r.Status = StatusIssued
+			m.issued[reg.ID] = serial
+			return nil
+		}
+	}
+	return ErrNotFound
+}
+
+func (m *memStore) ImportInventory(_ context.Context, e []InventoryEntry) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.inventory = append(m.inventory, e...)
+	return len(e), nil
+}
+
+func testCA(t *testing.T) *pki.CA {
+	t.Helper()
+	root, err := pki.NewRootCA("test root", pki.RootValidity, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := root.NewIntermediate("test intermediate", pki.IntermediateValidity, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ca
+}
+
+// machine is a booting device: its own key, the shared token and its facts.
+type machine struct {
+	key   *ecdsa.PrivateKey
+	facts Facts
+	mode  agentv1.AgentMode
+}
+
+func newMachine(t *testing.T, facts Facts) machine {
+	t.Helper()
+	k, err := pki.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return machine{key: k, facts: facts, mode: node}
+}
+
+func (m machine) regCSR(t *testing.T) []byte {
+	t.Helper()
+	csr, err := pki.NewRegistrationCSR(m.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return csr
+}
+
+func (m machine) register(ctx context.Context, t *testing.T, s *Service, token string) (Registration, error) {
+	t.Helper()
+	return s.Register(ctx, RegisterRequest{Token: token, Mode: m.mode, CSR: m.regCSR(t), Facts: m.facts})
+}
+
+func (m machine) issue(ctx context.Context, t *testing.T, s *Service, id *agentv1.Identity) ([]*x509.Certificate, error) {
+	t.Helper()
+	csr, err := pki.NewCSR(m.key, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s.Issue(ctx, csr)
+}
+
+func newService(t *testing.T, lab bool) (*Service, *memStore) {
+	t.Helper()
+	st := newMemStore()
+	return &Service{Store: st, CA: testCA(t), Lab: lab, Now: func() time.Time { return now }}, st
+}
+
+func TestServiceLabFlowOneImageManyMachines(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, st := newService(t, true)
+	token, tok, err := s.CreateToken(ctx, Token{Fleet: "lab", Site: "bench"}, "image v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok.ID == "" || len(tok.SecretHash) != 32 || strings.Contains(token, string(tok.SecretHash)) {
+		t.Fatalf("unexpected token record %+v", tok)
+	}
+
+	// The same token on three machines yields three distinct identities.
+	seen := map[string]bool{}
+	for i := range 3 {
+		m := newMachine(t, Facts{Hostname: fmt.Sprintf("pi-%d", i), MACs: []string{fmt.Sprintf("dc:a6:32:00:00:0%d", i)}})
+		reg, err := m.register(ctx, t, s, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reg.Status != StatusApproved {
+			t.Fatalf("lab registration status %s (%s)", reg.Status, reg.Reason)
+		}
+		chain, err := m.issue(ctx, t, s, reg.Identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(chain) < 2 {
+			t.Fatalf("chain length %d, want leaf + intermediate", len(chain))
+		}
+		id := reg.Identity.String()
+		if seen[id] {
+			t.Fatalf("identity %s issued twice", id)
+		}
+		seen[id] = true
+
+		// A second first-issue is refused: renewal and recovery check revocation.
+		if _, err = m.issue(ctx, t, s, reg.Identity); !errors.Is(err, ErrAlreadyIssued) {
+			t.Fatalf("re-issue: %v, want ErrAlreadyIssued", err)
+		}
+		// Retrying registration with the same key returns it unchanged.
+		again, err := m.register(ctx, t, s, token)
+		if err != nil || again.ID != reg.ID {
+			t.Fatalf("retry = %v, %v; want same registration", again.ID, err)
+		}
+	}
+	if st.tokens[tok.ID].Uses != 3 {
+		t.Fatalf("token uses = %d, want 3 (retries must not count)", st.tokens[tok.ID].Uses)
+	}
+}
+
+func TestServiceProductionQueueAndApproval(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _ := newService(t, false)
+	token, _, err := s.CreateToken(ctx, Token{Fleet: "retail"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newMachine(t, Facts{Serial: "czj1", Hostname: "pos-01"})
+	reg, err := m.register(ctx, t, s, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reg.Status != StatusPending {
+		t.Fatalf("status %s, want pending", reg.Status)
+	}
+
+	// Only the key holder can poll.
+	if got, statusErr := s.Status(ctx, m.regCSR(t)); statusErr != nil || got.ID != reg.ID {
+		t.Fatalf("Status = %v, %v", got.ID, statusErr)
+	}
+	if _, err = s.Status(ctx, newMachine(t, Facts{}).regCSR(t)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stranger Status err = %v, want ErrNotFound", err)
+	}
+
+	// The token alone never yields a certificate in production.
+	want := &agentv1.Identity{Fleet: "retail", Site: "store-0042", Node: "till-1"}
+	if _, err = m.issue(ctx, t, s, want); !errors.Is(err, ErrNotApproved) {
+		t.Fatalf("issue while pending: %v, want ErrNotApproved", err)
+	}
+
+	if _, err = s.Approve(ctx, reg.ID, &agentv1.Identity{Fleet: "other", Site: "s", Node: "n"}, "admin"); !errors.Is(err, ErrIdentityMismatch) {
+		t.Fatalf("approve into another fleet: %v", err)
+	}
+	if _, err = s.Approve(ctx, reg.ID, want, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Approve(ctx, reg.ID, want, "admin"); !errors.Is(err, ErrWrongState) {
+		t.Fatalf("double approve: %v, want ErrWrongState", err)
+	}
+
+	// The CSR must ask for exactly the assigned identity.
+	if _, err = m.issue(ctx, t, s, &agentv1.Identity{Fleet: "retail", Site: "store-0042", Node: "till-2"}); !errors.Is(err, ErrIdentityMismatch) {
+		t.Fatalf("issue for another identity: %v", err)
+	}
+	// Another key cannot collect this registration's certificate.
+	if _, err = newMachine(t, Facts{}).issue(ctx, t, s, want); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("issue with an unregistered key: %v", err)
+	}
+	chain, err := m.issue(ctx, t, s, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := pki.VerifyAgent(chain[0], chain[1:], rootPool(chain), now)
+	if err != nil || id.String() != want.String() {
+		t.Fatalf("VerifyAgent = %v, %v", id, err)
+	}
+}
+
+func rootPool(chain []*x509.Certificate) *x509.CertPool {
+	p := x509.NewCertPool()
+	p.AddCert(chain[len(chain)-1])
+	return p
+}
+
+func TestServiceRejectAndInventory(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, st := newService(t, false)
+	token, tok, err := s.CreateToken(ctx, Token{Fleet: "retail"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := ParseInventoryCSV(strings.NewReader(
+		"serial,mac,fleet,site,cluster,node,site_group\nCZJ1,,retail,store-1,,till-1,eu\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.ImportInventory(ctx, entries); err != nil {
+		t.Fatal(err)
+	}
+
+	good := newMachine(t, Facts{Serial: "czj1"})
+	reg, err := good.register(ctx, t, s, token)
+	if err != nil || reg.Status != StatusApproved || reg.Identity.GetSite() != "store-1" {
+		t.Fatalf("inventory match: %+v, %v", reg, err)
+	}
+
+	// A clone with the same serial but a different key is held and rejected.
+	clone := newMachine(t, Facts{Serial: "CZJ1"})
+	creg, err := clone.register(ctx, t, s, token)
+	if err != nil || creg.Status != StatusPending || !strings.Contains(creg.Reason, "already registered") {
+		t.Fatalf("clone: %+v, %v", creg, err)
+	}
+	if _, err := s.Reject(ctx, creg.ID, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clone.issue(ctx, t, s, reg.Identity); !errors.Is(err, ErrRejected) {
+		t.Fatalf("issue after reject: %v, want ErrRejected", err)
+	}
+
+	// Revoked tokens stop new registrations.
+	if err := st.RevokeToken(ctx, tok.ID, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newMachine(t, Facts{Serial: "X"}).register(ctx, t, s, token); !errors.Is(err, ErrTokenInvalid) {
+		t.Fatalf("revoked token: %v", err)
+	}
+}
+
+func TestServiceRegisterRejectsBadInput(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _ := newService(t, true)
+	token := mustCreateToken(ctx, t, s, Token{Fleet: "lab"})
+	m := newMachine(t, Facts{Serial: "S1"})
+	idCSR, err := pki.NewCSR(m.key, &agentv1.Identity{Fleet: "lab", Site: "a", Node: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name string
+		req  RegisterRequest
+		want error
+	}{
+		{"malformed token", RegisterRequest{Token: "nope", Mode: node, CSR: m.regCSR(t), Facts: m.facts}, ErrTokenInvalid},
+		{"unknown token", RegisterRequest{Token: mustToken(t), Mode: node, CSR: m.regCSR(t), Facts: m.facts}, ErrTokenInvalid},
+		{"wrong secret", RegisterRequest{Token: token[:len(token)-2] + "AA", Mode: node, CSR: m.regCSR(t), Facts: m.facts}, ErrTokenInvalid},
+		{"bad facts", RegisterRequest{Token: token, Mode: node, CSR: m.regCSR(t)}, ErrInvalidFacts},
+	}
+	for _, tt := range tests {
+		if _, err := s.Register(ctx, tt.req); !errors.Is(err, tt.want) {
+			t.Errorf("%s: err = %v, want %v", tt.name, err, tt.want)
+		}
+	}
+	// An identity CSR is not a registration CSR, and garbage is not a CSR.
+	for name, csr := range map[string][]byte{"identity CSR": idCSR, "garbage": []byte("x")} {
+		if _, err := s.Register(ctx, RegisterRequest{Token: token, Mode: node, CSR: csr, Facts: m.facts}); err == nil {
+			t.Errorf("%s accepted for registration", name)
+		}
+		if _, err := s.Status(ctx, csr); err == nil {
+			t.Errorf("%s accepted for status", name)
+		}
+	}
+	if _, err := s.Issue(ctx, []byte("x")); err == nil {
+		t.Error("garbage accepted for issue")
+	}
+	if _, _, err := s.CreateToken(ctx, Token{Fleet: "Bad_Fleet"}, ""); !errors.Is(err, ErrInvalidFacts) {
+		t.Errorf("bad fleet: %v", err)
+	}
+}
+
+func TestServiceIssueRecordFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, st := newService(t, true)
+	token := mustCreateToken(ctx, t, s, Token{Fleet: "lab"})
+	m := newMachine(t, Facts{Serial: "S1"})
+	reg, err := m.register(ctx, t, s, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.failIssue = errors.New("db down")
+	if _, err := m.issue(ctx, t, s, reg.Identity); err == nil {
+		t.Fatal("issue must fail when the certificate can't be recorded")
+	}
+}
+
+func mustToken(t *testing.T) string {
+	t.Helper()
+	tok, _, _, err := NewToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+func TestParseInventoryCSV(t *testing.T) {
+	t.Parallel()
+	got, err := ParseInventoryCSV(strings.NewReader("serial,mac,fleet,site,cluster,node,site_group\n" +
+		" czj1 , AA-BB-CC-DD-EE-01 ,retail,store-1,edge-1,till-1,\n" +
+		",aa:bb:cc:dd:ee:02,retail,store-2,,till-1, eu \n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Serial != "CZJ1" || got[0].MAC != "aa:bb:cc:dd:ee:01" || got[0].Cluster != "edge-1" || got[1].SiteGroup != "eu" {
+		t.Fatalf("parsed %+v", got)
+	}
+
+	const hdr = "serial,mac,fleet,site,cluster,node,site_group\n"
+	for name, in := range map[string]string{
+		"empty":            "",
+		"wrong header":     "serial,mac\n",
+		"short row":        hdr + "a,b\n",
+		"bad mac":          hdr + "S,zz,retail,s,,n,\n",
+		"no serial or mac": hdr + ",,retail,s,,n,\n",
+		"bad identity":     hdr + "S,,retail,Bad_Site,,n,\n",
+	} {
+		if _, err := ParseInventoryCSV(strings.NewReader(in)); !errors.Is(err, ErrBadInventory) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func mustCreateToken(ctx context.Context, t *testing.T, s *Service, tok Token) string {
+	t.Helper()
+	token, _, err := s.CreateToken(ctx, tok, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+func TestServiceRegistrationReviewFixes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("retry works after a single-use token is used up", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newService(t, false)
+		token := mustCreateToken(ctx, t, s, Token{Fleet: "retail", MaxUses: 1})
+		m := newMachine(t, Facts{Serial: "S1"})
+		first, err := m.register(ctx, t, s, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := m.register(ctx, t, s, token)
+		if err != nil || again.ID != first.ID {
+			t.Fatalf("retry = %v, %v", again.ID, err)
+		}
+		// A retry still needs the right secret.
+		bad := token[:len(token)-2] + "AA"
+		if bad == token {
+			bad = token[:len(token)-2] + "BB"
+		}
+		if _, err = m.register(ctx, t, s, bad); !errors.Is(err, ErrTokenInvalid) {
+			t.Fatalf("retry with wrong secret: %v", err)
+		}
+		if _, err = newMachine(t, Facts{Serial: "S2"}).register(ctx, t, s, token); !errors.Is(err, ErrTokenInvalid) {
+			t.Fatalf("new machine on used-up token: %v", err)
+		}
+	})
+
+	t.Run("a key registered under one token can't be reused with another", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newService(t, true)
+		a := mustCreateToken(ctx, t, s, Token{Fleet: "lab"})
+		b := mustCreateToken(ctx, t, s, Token{Fleet: "retail"})
+		m := newMachine(t, Facts{Serial: "S1"})
+		if _, err := m.register(ctx, t, s, a); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.register(ctx, t, s, b); !errors.Is(err, ErrKeyRegistered) {
+			t.Fatalf("err = %v, want ErrKeyRegistered", err)
+		}
+	})
+
+	t.Run("two machines with the same hostname don't share an identity", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newService(t, true)
+		token := mustCreateToken(ctx, t, s, Token{Fleet: "lab", Site: "bench"})
+		first, err := newMachine(t, Facts{Hostname: "edge-pi", MACs: []string{"dc:a6:32:00:00:01"}}).register(ctx, t, s, token)
+		if err != nil || first.Status != StatusApproved {
+			t.Fatalf("first: %+v, %v", first, err)
+		}
+		second, err := newMachine(t, Facts{Hostname: "edge-pi", MACs: []string{"dc:a6:32:00:00:02"}}).register(ctx, t, s, token)
+		if err != nil || second.Status != StatusPending || !strings.Contains(second.Reason, "already assigned") {
+			t.Fatalf("second: %+v, %v", second, err)
+		}
+		if _, err = s.Approve(ctx, second.ID, first.Identity, "admin"); !errors.Is(err, ErrIdentityTaken) {
+			t.Fatalf("approve into a taken identity: %v", err)
+		}
+		if _, err = s.Approve(ctx, second.ID, &agentv1.Identity{Fleet: "lab", Site: "bench", Node: "edge-pi-2"}, "admin"); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("an invalid approval is refused without changing state", func(t *testing.T) {
+		t.Parallel()
+		s, _ := newService(t, false)
+		token := mustCreateToken(ctx, t, s, Token{Fleet: "retail"})
+		reg, err := newMachine(t, Facts{Serial: "S1"}).register(ctx, t, s, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.Approve(ctx, reg.ID, &agentv1.Identity{Fleet: "retail", Node: "Till_1"}, "admin"); err == nil {
+			t.Fatal("invalid identity approved")
+		}
+		if _, err = s.Approve(ctx, reg.ID, &agentv1.Identity{Fleet: "retail", Site: "s1", Node: "till-1"}, "admin"); err != nil {
+			t.Fatalf("corrected approval: %v", err)
+		}
+		if _, err = s.Approve(ctx, "missing", &agentv1.Identity{Fleet: "retail", Site: "s1", Node: "till-1"}, "admin"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("unknown registration: %v", err)
+		}
+	})
+}

@@ -131,6 +131,19 @@ type InventoryEntry struct {
 	Node      string
 }
 
+// IdentityKey is a stable string form of an identity, for comparisons and map
+// keys (proto text output is deliberately unstable).
+func IdentityKey(id *agentv1.Identity) string {
+	return id.GetFleet() + "/" + id.GetSite() + "/" + id.GetCluster() + "/" + id.GetNode()
+}
+
+// HoldTakenIdentity turns an approval into a pending decision because the
+// identity is already assigned to a different key. The store calls it after
+// checking, under lock, that the identity is free.
+func HoldTakenIdentity(d Decision) Decision {
+	return Decision{Identity: d.Identity, Reason: "identity " + IdentityKey(d.Identity) + " is already assigned to another machine: choose a different identity or retire the old machine"}
+}
+
 func (e InventoryEntry) identity() *agentv1.Identity {
 	return &agentv1.Identity{Fleet: e.Fleet, Site: e.Site, Cluster: e.Cluster, Node: e.Node}
 }
@@ -180,7 +193,7 @@ func Decide(in Inputs) Decision {
 			if !inScope(c, in.Token) {
 				continue
 			}
-			matches[c.identity().String()] = c
+			matches[IdentityKey(c.identity())] = c
 		}
 		switch len(matches) {
 		case 1:
