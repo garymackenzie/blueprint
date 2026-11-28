@@ -4,6 +4,7 @@
 # <import path relative to module>   <min %>   [db = needs Postgres integration tests]
 internal/version                       90
 internal/protocol                      90
+internal/pki                           90
 internal/logging                       90
 internal/hub/config                    90
 internal/hub/server                    90

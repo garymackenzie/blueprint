@@ -9,5 +9,6 @@
 | [0005](0005-single-agent-binary-two-modes.md) | Ship one static agent binary with `node` and `cluster` modes | accepted |
 | [0006](0006-pluggable-model-providers.md) | Pluggable model providers, Anthropic by default | accepted |
 | [0007](0007-agent-protocol-framing-and-versioning.md) | Agent protocol framing, payload encoding, compression and versioning | accepted |
+| [0008](0008-agent-identity-and-pki.md) | Agent identity, PKI and enrolment | accepted |
 
 New ADR: copy [`0000-template.md`](0000-template.md), take the next number, add a row here.
