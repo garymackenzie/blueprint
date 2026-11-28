@@ -237,17 +237,17 @@ func (m *memStore) RecordRenewal(_ context.Context, rn Renewal) error {
 	case !a.RevokedAt.IsZero():
 		return ErrAgentRevoked
 	case a.KeyFingerprint != rn.OldFingerprint:
-		return ErrRenewalProof
+		return ErrStaleKey
 	}
 	a.KeyFingerprint, a.PublicKey, a.CertSerial, a.CertNotAfter = rn.NewFingerprint, rn.NewPublicKey, rn.CertSerial, rn.CertNotAfter
 	return nil
 }
 
-func (m *memStore) RevokeAgent(_ context.Context, id *agentv1.Identity, status Status, _ string, at time.Time) error {
+func (m *memStore) RevokeAgent(_ context.Context, id *agentv1.Identity, keyFP string, status Status, _ string, at time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	a, ok := m.agents[IdentityKey(id)]
-	if !ok || !a.RevokedAt.IsZero() {
+	if !ok || !a.RevokedAt.IsZero() || (keyFP != "" && a.KeyFingerprint != keyFP) {
 		return ErrNotFound
 	}
 	a.RevokedAt = at
@@ -793,6 +793,10 @@ func TestServiceRenewAndRecovery(t *testing.T) {
 	if _, err = stolen.renew(ctx); !errors.Is(err, ErrRenewalProof) {
 		t.Fatalf("stale key renewed: %v", err)
 	}
+	// Retirement never touches a key other than the one it verified.
+	if err = st.RevokeAgent(ctx, reg.Identity, m.KeyFingerprintForTest(t), StatusRetired, "", clock); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("retire with a stale key: %v", err)
+	}
 	// Reusing the current key for the "new" one is refused.
 	csr, err := pki.NewCSR(agent.key, reg.Identity)
 	if err != nil {
@@ -804,6 +808,18 @@ func TestServiceRenewAndRecovery(t *testing.T) {
 	}
 	if _, err = s.Renew(ctx, RenewRequest{CSR: csr, Signature: sig}); !errors.Is(err, ErrKeyReuse) {
 		t.Fatalf("same key: %v", err)
+	}
+	// A node agent can't renew into a cluster-agent certificate.
+	clusterKey, err := pki.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clusterCSR, err := pki.NewCSR(clusterKey, &agentv1.Identity{Fleet: "lab", Site: "ship", Cluster: "bridge-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Renew(ctx, RenewRequest{CSR: clusterCSR, Signature: sig}); !errors.Is(err, ErrRenewalProof) {
+		t.Fatalf("other identity/mode: %v", err)
 	}
 	// Signature over a different CSR, wrong identity, unknown identity, garbage.
 	other, err := pki.NewKey()
@@ -899,4 +915,14 @@ func TestServiceRevokeAndReplace(t *testing.T) {
 	if r, regErr := reimaged.register(ctx, t, s, token); regErr != nil || r.Status != StatusPending {
 		t.Fatalf("revoked hardware re-registering should be held: %+v, %v", r, regErr)
 	}
+}
+
+// KeyFingerprintForTest is the fingerprint of the machine's original key.
+func (m machine) KeyFingerprintForTest(t *testing.T) string {
+	t.Helper()
+	fp, err := pki.Fingerprint(m.key.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fp
 }

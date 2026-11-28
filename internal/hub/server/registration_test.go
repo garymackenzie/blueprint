@@ -381,6 +381,8 @@ func TestAgentViewHidesReasonAndPendingIdentity(t *testing.T) {
 		{registration.StatusRejected, false},
 		{registration.StatusApproved, true},
 		{registration.StatusIssued, true},
+		{registration.StatusRevoked, false},
+		{registration.StatusRetired, false},
 	} {
 		f := &fakeRegistrar{reg: registration.Registration{
 			Status: tt.status, Reason: "rejected by alice; identity retail/store-1//till-1 already assigned",
@@ -415,8 +417,11 @@ func TestRenewAndRevokeAgentEndpoints(t *testing.T) {
 	if rec.Code != http.StatusNoContent || f.gotIdent.GetNode() != "bridge-1" || f.gotBy != "dev-token" {
 		t.Fatalf("revoke agent: %d %v", rec.Code, f.gotIdent)
 	}
-	f.err = registration.ErrRenewalProof
-	if rec = call(t, h, http.MethodPost, "/v1/renew", `{"csr":"AQID","signature":"BAU="}`, false); rec.Code != http.StatusForbidden {
-		t.Fatalf("bad proof: %d", rec.Code)
+	for _, e := range []error{registration.ErrRenewalProof, registration.ErrStaleKey} {
+		f.err = e
+		if rec = call(t, h, http.MethodPost, "/v1/renew", `{"csr":"AQID","signature":"BAU="}`, false); rec.Code != http.StatusForbidden ||
+			strings.Contains(rec.Body.String(), "another renewal") {
+			t.Fatalf("%v: %d %s", e, rec.Code, rec.Body)
+		}
 	}
 }

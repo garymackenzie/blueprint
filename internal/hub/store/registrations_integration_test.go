@@ -3,6 +3,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"errors"
@@ -463,7 +464,7 @@ func TestRegistrationsRenewRevokeReplace(t *testing.T) {
 	if err = s.RevokeAgent(ctx, reg.Identity, "alice"); !errors.Is(err, registration.ErrNotFound) {
 		t.Fatalf("double revoke: %v", err)
 	}
-	if err = st.RevokeAgent(ctx, reg.Identity, registration.StatusIssued, "", time.Now()); !errors.Is(err, registration.ErrWrongState) {
+	if err = st.RevokeAgent(ctx, reg.Identity, "", registration.StatusIssued, "", time.Now()); !errors.Is(err, registration.ErrWrongState) {
 		t.Fatalf("bad revocation status: %v", err)
 	}
 	var history int
@@ -517,6 +518,11 @@ func TestRegistrationsRetireAfterMaxOffline(t *testing.T) {
 	if retired, listErr := st.ListRegistrations(ctx, registration.StatusRetired); listErr != nil || len(retired) != 1 {
 		t.Fatalf("retired: %+v, %v", retired, listErr)
 	}
+	var kind, histFP string
+	if err = st.Pool.QueryRow(ctx, `SELECT kind, key_fingerprint FROM agent_revocations`).Scan(&kind, &histFP); err != nil ||
+		kind != "retired" || histFP != reg.KeyFingerprint {
+		t.Fatalf("retirement history: %q %q %v", kind, histFP, err)
+	}
 	// Same hardware, new key: approved automatically into the same identity.
 	back := newDevice(t, registration.Facts{Hostname: "bridge-2", Serial: "SHIP"})
 	again, err := back.register(ctx, s, token)
@@ -525,5 +531,46 @@ func TestRegistrationsRetireAfterMaxOffline(t *testing.T) {
 	}
 	if err = back.issue(ctx, s, again.Identity); err != nil {
 		t.Fatalf("re-issue: %v", err)
+	}
+}
+
+// Agents issued before migration 0003 get their public key backfilled, so
+// they can renew after an upgrade.
+func TestMigration0003BackfillsPublicKeys(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	migs, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Migrate(ctx, pool, migs[:2]); err != nil {
+		t.Fatal(err)
+	}
+	pub := []byte{0x30, 0x01, 0x02}
+	fp := strings.Repeat("b", 64)
+	for _, q := range []string{
+		`INSERT INTO fleets (id) VALUES ('lab')`,
+		`INSERT INTO sites (fleet_id, id) VALUES ('lab', 'bench')`,
+		`INSERT INTO registration_tokens (id, secret_hash, fleet_id) VALUES ('0123456789abcdef', decode(repeat('00', 32), 'hex'), 'lab')`,
+	} {
+		if _, err = pool.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	var regID string
+	if err = pool.QueryRow(ctx, `INSERT INTO registrations (key_fingerprint, public_key, mode, token_id, facts, status, fleet_id, site_id, node_id)
+		VALUES ($1, $2, 'node', '0123456789abcdef', '{}', 'issued', 'lab', 'bench', 'pi-1') RETURNING id::text`, fp, pub).Scan(&regID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `INSERT INTO agents (fleet_id, site_id, node_id, mode, key_fingerprint, registration_id, cert_serial, cert_not_after)
+		VALUES ('lab', 'bench', 'pi-1', 'node', $1, $2::uuid, '01', now())`, fp, regID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Migrate(ctx, pool, migs); err != nil {
+		t.Fatal(err)
+	}
+	a, err := (&Registrations{Pool: pool}).AgentByIdentity(ctx, &agentv1.Identity{Fleet: "lab", Site: "bench", Node: "pi-1"})
+	if err != nil || !bytes.Equal(a.PublicKey, pub) {
+		t.Fatalf("public key not backfilled: %x, %v", a.PublicKey, err)
 	}
 }

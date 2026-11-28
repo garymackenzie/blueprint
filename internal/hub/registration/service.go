@@ -52,7 +52,11 @@ var (
 	ErrAgentRevoked     = errors.New("agent was revoked")
 	ErrOfflineTooLong   = errors.New("agent was offline longer than allowed: register again with a new key")
 	ErrRenewalProof     = errors.New("renewal is not signed by the agent's current key")
-	ErrKeyReuse         = errors.New("renewal needs a new key")
+	// ErrStaleKey (which is also ErrRenewalProof) means the request was signed
+	// by a key that was current but another renewal replaced it first: either
+	// a retry or a copy of the key. Worth an alert.
+	ErrStaleKey = fmt.Errorf("%w: another renewal already replaced the key", ErrRenewalProof)
+	ErrKeyReuse = errors.New("renewal needs a new key")
 )
 
 // Agent is an issued identity bound to one key.
@@ -141,12 +145,13 @@ type Store interface {
 	AgentByIdentity(ctx context.Context, identity *agentv1.Identity) (Agent, error)
 	// RecordRenewal moves an agent to its new key and certificate, only if it
 	// still holds OldFingerprint and isn't revoked (ErrAgentRevoked, or
-	// ErrRenewalProof when another renewal already moved the key on).
+	// ErrStaleKey when another renewal already moved the key on).
 	RecordRenewal(ctx context.Context, r Renewal) error
 	// RevokeAgent revokes the agent holding an identity, records it in the
 	// revocation history, and sets its registration to status (StatusRevoked
-	// or StatusRetired), freeing the identity (ErrNotFound if none).
-	RevokeAgent(ctx context.Context, identity *agentv1.Identity, status Status, reason string, at time.Time) error
+	// or StatusRetired), freeing the identity (ErrNotFound if none). A
+	// non-empty keyFingerprint restricts it to that current key.
+	RevokeAgent(ctx context.Context, identity *agentv1.Identity, keyFingerprint string, status Status, reason string, at time.Time) error
 }
 
 // Service implements registration and first issuance (ADR-0008).
@@ -349,7 +354,7 @@ func (s *Service) Renew(ctx context.Context, req RenewRequest) ([]*x509.Certific
 	now := s.now()
 	if now.After(agent.CertNotAfter.Add(maxOffline)) {
 		reason := "offline beyond max offline (certificate expired " + agent.CertNotAfter.Format(time.RFC3339) + ")"
-		if err = s.Store.RevokeAgent(ctx, agent.Identity, StatusRetired, reason, now); err != nil && !errors.Is(err, ErrNotFound) {
+		if err = s.Store.RevokeAgent(ctx, agent.Identity, agent.KeyFingerprint, StatusRetired, reason, now); err != nil && !errors.Is(err, ErrNotFound) {
 			return nil, fmt.Errorf("retiring agent: %w", err)
 		}
 		return nil, ErrOfflineTooLong
@@ -362,6 +367,9 @@ func (s *Service) Renew(ctx context.Context, req RenewRequest) ([]*x509.Certific
 		Identity: agent.Identity, OldFingerprint: agent.KeyFingerprint, NewFingerprint: newFP, NewPublicKey: newPub,
 		CertSerial: cert.SerialNumber.Text(16), CertNotAfter: cert.NotAfter,
 	}); err != nil {
+		if errors.Is(err, ErrStaleKey) {
+			return nil, fmt.Errorf("%w (identity %s, key %s)", ErrStaleKey, IdentityKey(agent.Identity), agent.KeyFingerprint)
+		}
 		return nil, fmt.Errorf("recording renewed certificate: %w", err)
 	}
 	return s.CA.ChainFor(cert), nil
@@ -370,7 +378,7 @@ func (s *Service) Renew(ctx context.Context, req RenewRequest) ([]*x509.Certific
 // RevokeAgent revokes the agent holding identity: it can no longer renew, and
 // the identity becomes free for a replacement machine to be approved into.
 func (s *Service) RevokeAgent(ctx context.Context, identity *agentv1.Identity, by string) error {
-	return s.Store.RevokeAgent(ctx, identity, StatusRevoked, "revoked by "+by, s.now())
+	return s.Store.RevokeAgent(ctx, identity, "", StatusRevoked, "revoked by "+by, s.now())
 }
 
 // Approve assigns an identity to a pending registration. Empty fields of

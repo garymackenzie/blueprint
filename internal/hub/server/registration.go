@@ -97,6 +97,8 @@ var agentMessages = map[registration.Status]string{
 	registration.StatusApproved: "approved: request a certificate",
 	registration.StatusRejected: "registration was rejected",
 	registration.StatusIssued:   "certificate issued",
+	registration.StatusRevoked:  "agent was revoked: register again with a new key",
+	registration.StatusRetired:  "agent was offline too long: register again with a new key",
 }
 
 func agentView(r registration.Registration) agentRegistrationJSON {
@@ -303,9 +305,9 @@ func (h *regHandlers) renew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	chain, err := h.reg.Renew(r.Context(), registration.RenewRequest{CSR: body.CSR, Signature: body.Signature})
-	if errors.Is(err, registration.ErrRenewalProof) {
-		// A stale key (another renewal won) may mean a copied key: worth a look.
-		h.o.Logger.WarnContext(r.Context(), "renewal refused: not signed by the current key")
+	if errors.Is(err, registration.ErrStaleKey) {
+		// A valid but superseded key: a retry or a copy of the key. Worth a look.
+		h.o.Logger.WarnContext(r.Context(), "renewal with a superseded key: possible copied key", "detail", err.Error())
 	}
 	if err != nil {
 		h.apiError(w, r, err)

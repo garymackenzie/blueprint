@@ -479,11 +479,11 @@ func (r *Registrations) RecordRenewal(ctx context.Context, rn registration.Renew
 	if !cur.RevokedAt.IsZero() {
 		return registration.ErrAgentRevoked
 	}
-	return registration.ErrRenewalProof // the key moved on: another renewal won
+	return registration.ErrStaleKey // the key moved on: another renewal won
 }
 
 // RevokeAgent implements registration.Store.RevokeAgent.
-func (r *Registrations) RevokeAgent(ctx context.Context, id *agentv1.Identity, status registration.Status, reason string, at time.Time) error {
+func (r *Registrations) RevokeAgent(ctx context.Context, id *agentv1.Identity, keyFP string, status registration.Status, reason string, at time.Time) error {
 	if status != registration.StatusRevoked && status != registration.StatusRetired {
 		return fmt.Errorf("%w: revocation status %q", registration.ErrWrongState, status)
 	}
@@ -494,8 +494,9 @@ func (r *Registrations) RevokeAgent(ctx context.Context, id *agentv1.Identity, s
 		)
 		err := tx.QueryRow(ctx, `UPDATE agents SET revoked_at = $5, updated_at = now()
 			WHERE fleet_id = $1 AND site_id = $2 AND cluster_id = $3 AND node_id = $4 AND revoked_at IS NULL
+			  AND ($6 = '' OR key_fingerprint = $6)
 			RETURNING key_fingerprint, cert_serial, registration_id::text`,
-			id.GetFleet(), id.GetSite(), id.GetCluster(), id.GetNode(), at).Scan(&fp, &serial, &regID)
+			id.GetFleet(), id.GetSite(), id.GetCluster(), id.GetNode(), at, keyFP).Scan(&fp, &serial, &regID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return registration.ErrNotFound
 		}

@@ -10,6 +10,11 @@ ALTER TYPE registration_status ADD VALUE IF NOT EXISTS 'retired';
 -- The agent's current public key (PKIX DER): renewal requests must be signed
 -- by it, and each renewal replaces it.
 ALTER TABLE agents ADD COLUMN public_key bytea;
+-- Agents issued before this migration still hold their registration key (keys
+-- were never rotated before renewal existed), so copy it across.
+UPDATE agents a SET public_key = r.public_key
+  FROM registrations r
+ WHERE r.id = a.registration_id AND r.key_fingerprint = a.key_fingerprint AND a.public_key IS NULL;
 
 -- Every revocation and retirement, kept after the identity is reused. The
 -- gateway accepts a certificate only if its key is the identity's current key
