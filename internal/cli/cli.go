@@ -1,0 +1,158 @@
+// Package cli implements bp, the Blueprint operator CLI. cmd/bp is a thin
+// wrapper around Run.
+//
+// Commands talk to the hub's admin API (--hub, --token) except `ca init`,
+// which runs offline on an admin machine.
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/garymackenzie/blueprint/internal/version"
+)
+
+// ErrUsage marks a command-line mistake (exit code 2).
+var ErrUsage = errors.New("usage")
+
+const usage = `bp: the Blueprint operator CLI
+
+Usage:
+  bp [--hub URL] [--token TOKEN] <command> [flags]
+
+Machine registration (ADR-0008):
+  bp ca init --out DIR                      create a root and intermediate CA offline
+  bp token create --fleet F [--site S]      create a registration token for an image
+         [--max-uses N] [--expires-in 720h] [--description TEXT]
+  bp token revoke ID                        stop a token being used
+  bp registrations list [--status pending]  pending|approved|rejected|issued
+  bp registrations approve ID               accept the suggested identity, or set
+         [--site S] [--cluster C] [--node N]  any part of it
+  bp registrations reject ID
+  bp inventory import FILE.csv              header: serial,mac,fleet,site,cluster,node,site_group
+
+Other:
+  bp version
+
+Global flags (or environment):
+  --hub URL      hub address [BP_HUB_URL, default http://localhost:8080]
+  --token TOKEN  admin API token [BP_API_TOKEN]
+`
+
+// env is how commands reach their inputs and outputs.
+type env struct {
+	ctx context.Context
+	out io.Writer
+	hub *client
+	now func() time.Time
+}
+
+// Run executes bp with args (without the program name) and returns the exit
+// code: 0 success, 1 failure, 2 usage error.
+func Run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	err := run(ctx, args, stdout, getenv)
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, flag.ErrHelp):
+		_, _ = io.WriteString(stdout, usage)
+		return 0
+	case errors.Is(err, ErrUsage):
+		_, _ = fmt.Fprintf(stderr, "bp: %v\n\nRun 'bp help' for usage.\n", err)
+		return 2
+	default:
+		_, _ = fmt.Fprintf(stderr, "bp: %v\n", err)
+		return 1
+	}
+}
+
+func run(ctx context.Context, args []string, stdout io.Writer, getenv func(string) string) error {
+	def := func(key, d string) string {
+		if v := getenv(key); v != "" {
+			return v
+		}
+		return d
+	}
+	fs := flag.NewFlagSet("bp", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	hub := fs.String("hub", def("BP_HUB_URL", "http://localhost:8080"), "")
+	token := fs.String("token", def("BP_API_TOKEN", ""), "")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return err
+		}
+		return fmt.Errorf("%w: %w", ErrUsage, err)
+	}
+	rest := fs.Args()
+	if len(rest) == 0 || rest[0] == "help" {
+		return flag.ErrHelp
+	}
+	e := env{ctx: ctx, out: stdout, now: time.Now, hub: &client{base: strings.TrimRight(*hub, "/"), token: *token}}
+
+	cmd, sub := rest[0], ""
+	if len(rest) > 1 {
+		sub = rest[1]
+	}
+	switch {
+	case cmd == "version" || cmd == "--version":
+		_, err := fmt.Fprintln(stdout, "bp", version.Get())
+		return err
+	case cmd == "ca" && sub == "init":
+		return caInit(e, rest[2:])
+	case cmd == "token" && sub == "create":
+		return tokenCreate(e, rest[2:])
+	case cmd == "token" && sub == "revoke":
+		return tokenRevoke(e, rest[2:])
+	case cmd == "registrations" && sub == "list":
+		return registrationsList(e, rest[2:])
+	case cmd == "registrations" && sub == "approve":
+		return registrationsDecide(e, rest[2:], true)
+	case cmd == "registrations" && sub == "reject":
+		return registrationsDecide(e, rest[2:], false)
+	case cmd == "inventory" && sub == "import":
+		return inventoryImport(e, rest[2:])
+	default:
+		return fmt.Errorf("%w: unknown command %q", ErrUsage, strings.TrimSpace(cmd+" "+sub))
+	}
+}
+
+// parse parses a subcommand's flags, allowing flags after positional
+// arguments (bp registrations approve ID --node n), and returns the
+// positional arguments.
+func parse(fs *flag.FlagSet, args []string, positional int) ([]string, error) {
+	fs.SetOutput(io.Discard)
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrUsage, err)
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		pos = append(pos, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+	if len(pos) != positional {
+		return nil, fmt.Errorf("%w: %s expects %d argument(s), got %d", ErrUsage, fs.Name(), positional, len(pos))
+	}
+	return pos, nil
+}
+
+func table(out io.Writer, header string, rows [][]string) error {
+	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+	if _, err := fmt.Fprintln(tw, header); err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if _, err := fmt.Fprintln(tw, strings.Join(r, "\t")); err != nil {
+			return err
+		}
+	}
+	return tw.Flush()
+}

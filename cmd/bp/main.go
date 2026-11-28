@@ -1,19 +1,18 @@
-// Command bp is the Blueprint operator CLI.
-// It is a skeleton until the P0 issues land; see docs/PLAN.md.
+// Command bp is the Blueprint operator CLI. See internal/cli.
 package main
 
 import (
-	"fmt"
+	"context"
 	"os"
+	"os/signal"
+	"syscall"
 
-	"github.com/garymackenzie/blueprint/internal/version"
+	"github.com/garymackenzie/blueprint/internal/cli"
 )
 
 func main() {
-	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "version") {
-		fmt.Println("bp", version.Get())
-		return
-	}
-	fmt.Fprintln(os.Stderr, "bp: not implemented yet (see docs/PLAN.md)")
-	os.Exit(2)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, os.Getenv)
+	stop()
+	os.Exit(code)
 }

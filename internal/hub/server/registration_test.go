@@ -278,6 +278,9 @@ func TestAdminTokenAndDecisions(t *testing.T) {
 	if rec.Code != http.StatusOK || f.gotID != pendingReg.ID || f.gotBy != "dev-token" || f.gotIdent.GetNode() != "till-1" {
 		t.Fatalf("approve: %d id=%q by=%q ident=%v", rec.Code, f.gotID, f.gotBy, f.gotIdent)
 	}
+	if rec = call(t, h, http.MethodPost, "/api/v1/registrations/abc/approve", "", true); rec.Code != http.StatusOK || f.gotIdent.GetFleet() != "" {
+		t.Fatalf("approve with empty body (accept suggestion): %d %v", rec.Code, f.gotIdent)
+	}
 	if rec = call(t, h, http.MethodPost, "/api/v1/registrations/abc/reject", "", true); rec.Code != http.StatusOK || f.gotID != "abc" {
 		t.Fatalf("reject: %d %q", rec.Code, f.gotID)
 	}

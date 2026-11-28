@@ -328,10 +328,13 @@ func (h *regHandlers) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *regHandlers) approve(w http.ResponseWriter, r *http.Request) {
+	// An empty body accepts the registration's suggested identity.
 	var body identityJSON
-	if err := h.decode(w, r, &body); err != nil {
-		h.apiError(w, r, err)
-		return
+	if r.ContentLength != 0 {
+		if err := h.decode(w, r, &body); err != nil {
+			h.apiError(w, r, err)
+			return
+		}
 	}
 	id := &agentv1.Identity{Fleet: body.Fleet, Site: body.Site, Cluster: body.Cluster, Node: body.Node}
 	res, err := h.reg.Approve(r.Context(), r.PathValue("id"), id, principalName(r.Context()))
