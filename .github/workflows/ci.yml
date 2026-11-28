@@ -157,6 +157,9 @@ jobs:
       - name: Check hub, simulator and real agent
         run: |
           curl -fsS localhost:8080/readyz | grep -q '"postgres":"ok"'
+          # Lab registration is on: the hub created its CA in the volume and serves the admin API.
+          curl -fsS -X POST -H 'Authorization: Bearer dev-token' -d '{"fleet":"dev","site":"lab"}' \
+            localhost:8080/api/v1/registration-tokens | grep -q '"token":"bpr_'
           for _ in $(seq 1 30); do curl -fsS localhost:9091/metrics | grep -q '^bp_sim_sites 50' && break; sleep 2; done
           curl -fsS localhost:9091/metrics | grep -E '^bp_sim_(sites|agents)'
           kubectl --context k3d-bp-dev-1 -n blueprint-system rollout status deploy/bp-agent-blueprint-agent --timeout=60s

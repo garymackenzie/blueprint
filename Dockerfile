@@ -21,10 +21,14 @@ RUN test -n "$BINARY" && \
         -X github.com/garymackenzie/blueprint/internal/version.Version=${VERSION} \
         -X github.com/garymackenzie/blueprint/internal/version.Commit=${COMMIT} \
         -X github.com/garymackenzie/blueprint/internal/version.Date=${DATE}" \
-      -o /out/app ./cmd/${BINARY}
+      -o /out/app ./cmd/${BINARY} && \
+    mkdir -p /out/state
 
 # distroless/static: CA certificates, tzdata and a non-root user; no shell, no package manager.
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/app /usr/local/bin/app
+# Writable state directory (e.g. the hub's lab CA), owned by the runtime user so
+# a volume mounted here starts with the right ownership.
+COPY --from=build --chown=65532:65532 /out/state /var/lib/bp-hub
 USER nonroot:nonroot
 ENTRYPOINT ["/usr/local/bin/app"]

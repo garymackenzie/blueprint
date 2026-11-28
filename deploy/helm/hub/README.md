@@ -36,3 +36,15 @@ helm install hub deploy/helm/hub \
 The hardened defaults are: non-root user 65532, read-only root filesystem, all capabilities dropped, `RuntimeDefault` seccomp, and no service-account token mounted.
 
 NATS (ADR-0004) and ingress/TLS are added to the chart when the hub starts using them (#20, #26).
+
+## Agent CA (machine registration)
+
+Registration is off until you give the hub an intermediate CA (ADR-0008):
+
+```bash
+# managed: an intermediate from `bp ca init`; external: one signed by your enterprise CA
+kubectl create secret generic bp-hub-ca --from-file=ca.crt=intermediate.pem --from-file=ca.key=intermediate-key.pem
+helm upgrade --install hub deploy/helm/hub --set ca.mode=managed --set ca.existingSecret=bp-hub-ca ...
+```
+
+`ca.crt` is a PEM bundle: the intermediate first, then any CAs above it (the root may be included; it is never sent to agents). Lab mode, where the hub generates its own CA, is for Docker Compose only (`make dev-up`).

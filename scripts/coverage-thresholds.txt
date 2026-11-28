@@ -9,6 +9,7 @@ internal/logging                       90
 internal/hub/config                    90
 internal/hub/server                    90
 internal/hub/registration              90
+internal/hub/ca                        85
 internal/hub/store                     80     db
 internal/hub/app                       70     db
 internal/agent/config                  90

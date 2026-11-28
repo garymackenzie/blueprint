@@ -1,6 +1,15 @@
 {{- if and (not .Values.database.existingSecret) (not .Values.database.url) }}
 {{- fail "set database.existingSecret (recommended) or database.url" }}
 {{- end }}
+{{- if not (has .Values.ca.mode (list "off" "managed" "external")) }}
+{{- fail "ca.mode must be off, managed or external (lab mode is for Docker Compose only)" }}
+{{- end }}
+{{- if and .Values.autoApprove (eq .Values.ca.mode "off") }}
+{{- fail "autoApprove needs ca.mode managed or external" }}
+{{- end }}
+{{- if and (ne .Values.ca.mode "off") (not .Values.ca.existingSecret) }}
+{{- fail "ca.existingSecret is required when ca.mode is managed or external" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -61,6 +70,22 @@ spec:
                 secretKeyRef:
                   name: {{ include "hub.databaseSecretName" . }}
                   key: {{ if .Values.database.existingSecret }}{{ .Values.database.existingSecretKey }}{{ else }}database-url{{ end }}
+            - name: BP_CA_MODE
+              value: {{ .Values.ca.mode | quote }}
+            {{- if ne .Values.ca.mode "off" }}
+            - name: BP_CA_CERT
+              value: /etc/bp-hub/ca/{{ .Values.ca.certKey }}
+            - name: BP_CA_KEY
+              value: /etc/bp-hub/ca/{{ .Values.ca.keyKey }}
+            {{- end }}
+            - name: BP_AUTO_APPROVE
+              value: {{ .Values.autoApprove | quote }}
+          {{- if ne .Values.ca.mode "off" }}
+          volumeMounts:
+            - name: ca
+              mountPath: /etc/bp-hub/ca
+              readOnly: true
+          {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.service.port }}
@@ -89,6 +114,13 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+      {{- if ne .Values.ca.mode "off" }}
+      volumes:
+        - name: ca
+          secret:
+            secretName: {{ .Values.ca.existingSecret }}
+            defaultMode: 0400
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
