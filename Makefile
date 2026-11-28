@@ -7,7 +7,7 @@ VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev
 COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE     ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS  := -s -w -X $(MODULE)/internal/version.Version=$(VERSION) -X $(MODULE)/internal/version.Commit=$(COMMIT) -X $(MODULE)/internal/version.Date=$(DATE)
-BINARIES := bp-agent bp-hub bp
+BINARIES := bp-agent bp-hub bp bp-sim
 GOOS     ?= $(shell go env GOOS)
 GOARCH   ?= $(shell go env GOARCH)
 TOOLS    := $(CURDIR)/bin/tools
@@ -15,6 +15,7 @@ TOOLS    := $(CURDIR)/bin/tools
 GOVULNCHECK_VERSION := v1.10.0
 BUF_VERSION := v1.75.0
 PROTOC_GEN_GO_VERSION := v1.36.12
+K3D_VERSION := v5.9.0
 IMAGE_REPO ?= ghcr.io/garymackenzie/blueprint
 GOVULNCHECK := $(shell command -v govulncheck 2>/dev/null || echo $(TOOLS)/govulncheck)
 BUF := $(shell command -v buf 2>/dev/null || echo $(TOOLS)/buf)
@@ -85,6 +86,10 @@ tools: ## Install Go-based dev tools into ./bin/tools
 	GOBIN=$(TOOLS) go install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
 	GOBIN=$(TOOLS) go install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
 
+.PHONY: tools-k3d
+tools-k3d: ## Install pinned k3d into ./bin/tools (needed for make dev-fleet)
+	GOBIN=$(TOOLS) go install github.com/k3d-io/k3d/v5@$(K3D_VERSION)
+
 COMPOSE := docker compose -f deploy/compose/compose.yaml
 
 .PHONY: dev-up
@@ -96,6 +101,18 @@ dev-up: ## Start the local dev stack (hub + Postgres + NATS) with Docker Compose
 .PHONY: dev-down
 dev-down: ## Stop the dev stack and delete its volumes
 	$(COMPOSE) down -v
+
+.PHONY: dev-fleet
+dev-fleet: ## Dev fleet: compose stack + REAL k3d clusters with the real agent + bp-sim SITES (default 2+18)
+	./scripts/dev-fleet.sh up
+
+.PHONY: dev-fleet-down
+dev-fleet-down: ## Tear down the dev fleet (k3d clusters + compose stack and volumes)
+	./scripts/dev-fleet.sh down
+
+.PHONY: dev-fleet-status
+dev-fleet-status: ## Show dev fleet endpoints and status
+	./scripts/dev-fleet.sh status
 
 .PHONY: dev-logs
 dev-logs: ## Follow dev stack logs

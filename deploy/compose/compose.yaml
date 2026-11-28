@@ -52,6 +52,25 @@ services:
       nats:
         condition: service_started
 
+  # Simulated sites for the dev fleet (make dev-fleet). Only started with --profile fleet.
+  sim:
+    profiles: ["fleet"]
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        BINARY: bp-sim
+    command: ["--sites", "${SIM_SITES:-18}", "--seed", "${SIM_SEED:-1}"]
+    environment:
+      BP_FLEET: dev
+      BP_LOG_FORMAT: text
+      # The simulator connects to the hub once the tunnel exists (#20).
+      BP_HUB_URL: ws://hub:8080/tunnel
+    ports:
+      - "127.0.0.1:9091:9091"
+    depends_on:
+      - hub
+
 volumes:
   pgdata:
   natsdata:
