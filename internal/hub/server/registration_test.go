@@ -51,6 +51,16 @@ func (f *fakeRegistrar) Issue(_ context.Context, csr []byte) ([]*x509.Certificat
 	return f.chain, f.err
 }
 
+func (f *fakeRegistrar) Renew(_ context.Context, req registration.RenewRequest) ([]*x509.Certificate, error) {
+	f.gotCSR = append(append([]byte{}, req.CSR...), req.Signature...)
+	return f.chain, f.err
+}
+
+func (f *fakeRegistrar) RevokeAgent(_ context.Context, id *agentv1.Identity, by string) error {
+	f.gotIdent, f.gotBy = id, by
+	return f.err
+}
+
 func (f *fakeRegistrar) CreateToken(_ context.Context, t registration.Token, d string) (string, registration.Token, error) {
 	f.gotToken, f.gotDesc = t, d
 	t.ID = "0123456789abcdef"
@@ -173,6 +183,11 @@ func TestRegistrationErrorMapping(t *testing.T) {
 		{protocol.ErrInvalidIdentity, http.StatusBadRequest, true},
 		{registration.ErrNotFound, http.StatusNotFound, false},
 		{registration.ErrRejected, http.StatusForbidden, false},
+		{registration.ErrAgentRevoked, http.StatusForbidden, true}, // caller proved it holds the key
+		{registration.ErrOfflineTooLong, http.StatusForbidden, true},
+		{registration.ErrRenewalProof, http.StatusForbidden, true},
+		{fmt.Errorf("%w: %w", registration.ErrRenewalProof, pki.ErrInvalidCSR), http.StatusForbidden, true},
+		{registration.ErrKeyReuse, http.StatusBadRequest, true},
 		{registration.ErrNotApproved, http.StatusConflict, true},
 		{registration.ErrAlreadyIssued, http.StatusConflict, true},
 		{registration.ErrKeyRegistered, http.StatusConflict, true},
@@ -228,6 +243,7 @@ func TestAdminRoutesRequireAuth(t *testing.T) {
 		{http.MethodPost, "/api/v1/registrations/x/approve"},
 		{http.MethodPost, "/api/v1/registrations/x/reject"},
 		{http.MethodPost, "/api/v1/inventory"},
+		{http.MethodPost, "/api/v1/agents/revoke"},
 	} {
 		if rec := call(t, h, r.method, r.path, `{}`, false); rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s %s without auth: %d", r.method, r.path, rec.Code)
@@ -324,6 +340,8 @@ func TestRegistrationRoutesPropagateErrors(t *testing.T) {
 		{http.MethodPost, "/api/v1/registrations/x/approve", `{"fleet":"x"}`, true, true},
 		{http.MethodPost, "/api/v1/registrations/x/reject", ``, true, false},
 		{http.MethodPost, "/api/v1/inventory", `x`, true, false},
+		{http.MethodPost, "/v1/renew", `{"csr":"AQID"}`, false, true},
+		{http.MethodPost, "/api/v1/agents/revoke", `{"fleet":"x"}`, true, true},
 	}
 	for _, r := range routes {
 		f := &fakeRegistrar{err: registration.ErrNotFound}
@@ -363,6 +381,8 @@ func TestAgentViewHidesReasonAndPendingIdentity(t *testing.T) {
 		{registration.StatusRejected, false},
 		{registration.StatusApproved, true},
 		{registration.StatusIssued, true},
+		{registration.StatusRevoked, false},
+		{registration.StatusRetired, false},
 	} {
 		f := &fakeRegistrar{reg: registration.Registration{
 			Status: tt.status, Reason: "rejected by alice; identity retail/store-1//till-1 already assigned",
@@ -377,6 +397,31 @@ func TestAgentViewHidesReasonAndPendingIdentity(t *testing.T) {
 			if strings.Contains(body, "secret-node") != tt.showIdentity {
 				t.Errorf("%s %s: identity shown=%v, want %v", tt.status, path, !tt.showIdentity, tt.showIdentity)
 			}
+		}
+	}
+}
+
+func TestRenewAndRevokeAgentEndpoints(t *testing.T) {
+	t.Parallel()
+	root, err := pki.NewRootCA("r", time.Hour, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeRegistrar{chain: []*x509.Certificate{root.Cert}}
+	h := regServer(f)
+	rec := call(t, h, http.MethodPost, "/v1/renew", `{"csr":"AQID","signature":"BAU="}`, false)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "BEGIN CERTIFICATE") || !bytes.Equal(f.gotCSR, []byte{1, 2, 3, 4, 5}) {
+		t.Fatalf("renew: %d %s", rec.Code, rec.Body)
+	}
+	rec = call(t, h, http.MethodPost, "/api/v1/agents/revoke", `{"fleet":"lab","site":"ship","node":"bridge-1"}`, true)
+	if rec.Code != http.StatusNoContent || f.gotIdent.GetNode() != "bridge-1" || f.gotBy != "dev-token" {
+		t.Fatalf("revoke agent: %d %v", rec.Code, f.gotIdent)
+	}
+	for _, e := range []error{registration.ErrRenewalProof, registration.ErrStaleKey} {
+		f.err = e
+		if rec = call(t, h, http.MethodPost, "/v1/renew", `{"csr":"AQID","signature":"BAU="}`, false); rec.Code != http.StatusForbidden ||
+			strings.Contains(rec.Body.String(), "another renewal") {
+			t.Fatalf("%v: %d %s", e, rec.Code, rec.Body)
 		}
 	}
 }

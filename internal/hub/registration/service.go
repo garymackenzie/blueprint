@@ -25,7 +25,18 @@ const (
 	StatusApproved Status = "approved"
 	StatusRejected Status = "rejected"
 	StatusIssued   Status = "issued"
+	// StatusRevoked: an admin revoked the agent issued from this registration.
+	// Its identity is free for a replacement; its hardware still counts as
+	// registered, so the same machine needs a human to approve it again.
+	StatusRevoked Status = "revoked"
+	// StatusRetired: the agent stayed offline beyond MaxOffline. Its identity
+	// and hardware are free, so the same machine re-registers normally.
+	StatusRetired Status = "retired"
 )
+
+// DefaultMaxOffline is how long after its certificate expires an agent may
+// still renew with its registered key (ADR-0008: ships can be away for weeks).
+const DefaultMaxOffline = 90 * 24 * time.Hour
 
 // Sentinel errors returned by the service.
 var (
@@ -38,7 +49,37 @@ var (
 	ErrKeyRegistered    = errors.New("key is already registered with a different token")
 	ErrIdentityTaken    = errors.New("identity is already assigned to another machine")
 	ErrAlreadyIssued    = errors.New("certificate already issued: renew or recover instead")
+	ErrAgentRevoked     = errors.New("agent was revoked")
+	ErrOfflineTooLong   = errors.New("agent was offline longer than allowed: register again with a new key")
+	ErrRenewalProof     = errors.New("renewal is not signed by the agent's current key")
+	// ErrStaleKey (which is also ErrRenewalProof) means the request was signed
+	// by a key that was current but another renewal replaced it first: either
+	// a retry or a copy of the key. Worth an alert.
+	ErrStaleKey = fmt.Errorf("%w: another renewal already replaced the key", ErrRenewalProof)
+	ErrKeyReuse = errors.New("renewal needs a new key")
 )
+
+// Agent is an issued identity bound to one key.
+type Agent struct {
+	Identity       *agentv1.Identity
+	Mode           agentv1.AgentMode
+	KeyFingerprint string
+	PublicKey      []byte // PKIX DER of the current key
+	RegistrationID string
+	CertSerial     string
+	CertNotAfter   time.Time
+	RevokedAt      time.Time // zero if not revoked
+}
+
+// Renewal is a renewed certificate replacing an agent's key.
+type Renewal struct {
+	Identity       *agentv1.Identity
+	OldFingerprint string
+	NewFingerprint string
+	NewPublicKey   []byte
+	CertSerial     string
+	CertNotAfter   time.Time
+}
 
 // Registration is a machine's request to join and its outcome.
 type Registration struct {
@@ -99,6 +140,18 @@ type Store interface {
 	SetDecision(ctx context.Context, id string, approve bool, identity *agentv1.Identity, by string) (Registration, error)
 	RecordIssued(ctx context.Context, reg Registration, certSerial string, notAfter time.Time) error
 	ImportInventory(ctx context.Context, entries []InventoryEntry) (int, error)
+
+	// AgentByIdentity returns the agent holding an identity (ErrNotFound).
+	AgentByIdentity(ctx context.Context, identity *agentv1.Identity) (Agent, error)
+	// RecordRenewal moves an agent to its new key and certificate, only if it
+	// still holds OldFingerprint and isn't revoked (ErrAgentRevoked, or
+	// ErrStaleKey when another renewal already moved the key on).
+	RecordRenewal(ctx context.Context, r Renewal) error
+	// RevokeAgent revokes the agent holding an identity, records it in the
+	// revocation history, and sets its registration to status (StatusRevoked
+	// or StatusRetired), freeing the identity (ErrNotFound if none). A
+	// non-empty keyFingerprint restricts it to that current key.
+	RevokeAgent(ctx context.Context, identity *agentv1.Identity, keyFingerprint string, status Status, reason string, at time.Time) error
 }
 
 // Service implements registration and first issuance (ADR-0008).
@@ -109,7 +162,10 @@ type Service struct {
 	Lab bool
 	// Validity of issued agent certificates (default pki.AgentValidity).
 	Validity time.Duration
-	Now      func() time.Time
+	// MaxOffline is how long after expiry a certificate may still be renewed
+	// (default DefaultMaxOffline).
+	MaxOffline time.Duration
+	Now        func() time.Time
 }
 
 func (s *Service) now() time.Time {
@@ -220,16 +276,14 @@ func (s *Service) Issue(ctx context.Context, csrDER []byte) ([]*x509.Certificate
 		return nil, ErrNotApproved
 	case StatusIssued:
 		return nil, ErrAlreadyIssued
+	case StatusRevoked, StatusRetired:
+		return nil, ErrAgentRevoked
 	case StatusApproved:
 	}
 	if mode != reg.Mode || IdentityKey(id) != IdentityKey(reg.Identity) {
 		return nil, ErrIdentityMismatch
 	}
-	validity := s.Validity
-	if validity <= 0 {
-		validity = pki.AgentValidity
-	}
-	cert, err := s.CA.IssueAgent(csr, validity, s.now())
+	cert, err := s.CA.IssueAgent(csr, s.validity(), s.now())
 	if err != nil {
 		return nil, err
 	}
@@ -237,6 +291,94 @@ func (s *Service) Issue(ctx context.Context, csrDER []byte) ([]*x509.Certificate
 		return nil, fmt.Errorf("recording issued certificate: %w", err)
 	}
 	return s.CA.ChainFor(cert), nil
+}
+
+func (s *Service) validity() time.Duration {
+	if s.Validity > 0 {
+		return s.Validity
+	}
+	return pki.AgentValidity
+}
+
+// RenewRequest is an agent asking for a certificate for a new key.
+type RenewRequest struct {
+	// CSR is an identity CSR for exactly the agent's identity, for a new key.
+	CSR []byte
+	// Signature is pki.SignRenewal(currentKey, CSR).
+	Signature []byte
+}
+
+// Renew rotates an agent to a new key with a fresh certificate (ADR-0008). The
+// request must be signed by the agent's current key, so a copied key only
+// works until the real agent next renews. It serves routine renewal and
+// recovery after a long time offline, as long as the agent isn't revoked and
+// its last certificate expired no more than MaxOffline ago; beyond that the
+// agent is retired so the machine can register again.
+func (s *Service) Renew(ctx context.Context, req RenewRequest) ([]*x509.Certificate, error) {
+	csr, id, mode, err := pki.ParseCSR(req.CSR)
+	if err != nil {
+		return nil, err
+	}
+	newFP, err := pki.Fingerprint(csr.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	newPub, err := x509.MarshalPKIXPublicKey(csr.PublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("encoding public key: %w", err)
+	}
+	agent, err := s.Store.AgentByIdentity(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return nil, ErrRenewalProof // same answer as a bad signature: don't reveal which identities exist
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Check the proof first: nothing about the agent is revealed without it.
+	if pki.VerifyRenewal(agent.PublicKey, req.CSR, req.Signature) != nil {
+		return nil, ErrRenewalProof
+	}
+	if !agent.RevokedAt.IsZero() {
+		return nil, ErrAgentRevoked
+	}
+	if mode != agent.Mode {
+		return nil, ErrIdentityMismatch
+	}
+	if newFP == agent.KeyFingerprint {
+		return nil, ErrKeyReuse
+	}
+	maxOffline := s.MaxOffline
+	if maxOffline <= 0 {
+		maxOffline = DefaultMaxOffline
+	}
+	now := s.now()
+	if now.After(agent.CertNotAfter.Add(maxOffline)) {
+		reason := "offline beyond max offline (certificate expired " + agent.CertNotAfter.Format(time.RFC3339) + ")"
+		if err = s.Store.RevokeAgent(ctx, agent.Identity, agent.KeyFingerprint, StatusRetired, reason, now); err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, fmt.Errorf("retiring agent: %w", err)
+		}
+		return nil, ErrOfflineTooLong
+	}
+	cert, err := s.CA.IssueAgent(csr, s.validity(), now)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.Store.RecordRenewal(ctx, Renewal{
+		Identity: agent.Identity, OldFingerprint: agent.KeyFingerprint, NewFingerprint: newFP, NewPublicKey: newPub,
+		CertSerial: cert.SerialNumber.Text(16), CertNotAfter: cert.NotAfter,
+	}); err != nil {
+		if errors.Is(err, ErrStaleKey) {
+			return nil, fmt.Errorf("%w (identity %s, key %s)", ErrStaleKey, IdentityKey(agent.Identity), agent.KeyFingerprint)
+		}
+		return nil, fmt.Errorf("recording renewed certificate: %w", err)
+	}
+	return s.CA.ChainFor(cert), nil
+}
+
+// RevokeAgent revokes the agent holding identity: it can no longer renew, and
+// the identity becomes free for a replacement machine to be approved into.
+func (s *Service) RevokeAgent(ctx context.Context, identity *agentv1.Identity, by string) error {
+	return s.Store.RevokeAgent(ctx, identity, "", StatusRevoked, "revoked by "+by, s.now())
 }
 
 // Approve assigns an identity to a pending registration. Empty fields of
@@ -329,7 +471,7 @@ func (s *Service) RevokeToken(ctx context.Context, id string) error {
 // List returns registrations with a status, oldest first.
 func (s *Service) List(ctx context.Context, status Status) ([]Registration, error) {
 	switch status {
-	case StatusPending, StatusApproved, StatusRejected, StatusIssued:
+	case StatusPending, StatusApproved, StatusRejected, StatusIssued, StatusRevoked, StatusRetired:
 	default:
 		return nil, fmt.Errorf("%w: unknown status %q", ErrWrongState, status)
 	}

@@ -71,18 +71,29 @@ The hub never creates keys or certificates in advance per site or node. A single
 
 ### Renewal and offline recovery
 
-- **Leaf validity is 7 days**, renewed after 50% via `POST /v1/renew` over mTLS, with a **new key every time**.
-- **Recovery by key:** an *expired* certificate is accepted for renewal only if all of these hold:
-  - its chain verifies;
-  - its public key matches the fingerprint the hub recorded;
+- **Leaf validity is 7 days**, renewed after 50% via `POST /v1/renew`, with a **new key every time**.
+- **How a renewal proves who it is:** the agent sends an identity CSR for a *new* key, plus a signature over that CSR made with its *current* key (`pki.SignRenewal`, domain-separated). The hub verifies the signature against the current public key it recorded. This is the same proof of possession mTLS would give, but it works whether the current certificate is valid or long expired, and before the hub's TLS is in place.
+- On success the hub records the **new** key as current, as a compare-and-set on the old key. Of two racing renewals, say the real agent and a copy of its key, exactly one wins. A copied key therefore works only until the real agent next renews; a refused stale-key renewal is logged as a warning.
+- **Recovery by key:** the same request is accepted after the certificate has expired, only if all of these hold:
+  - the signature verifies against the recorded current key;
   - the agent isn't revoked;
   - it expired less than `maxOffline` ago. Default 90 days, configurable per fleet group, e.g. 365 days for ships.
-- Beyond `maxOffline`, the machine registers again (for example with the image's registration token) and must be re-approved. A matching inventory entry approves it automatically.
+- Implementation note: `maxOffline` is a hub-wide setting today (`--max-offline`); per-fleet-group values come with fleet groups.
+- **Beyond `maxOffline`**, the renewal is refused and the hub **retires** the agent: its identity and hardware are freed. The machine registers again with a new key, for example with the image's registration token, and goes through normal approval. A matching inventory entry, or lab mode, approves it automatically into the same identity.
+- An unknown identity gets the same answer as a bad signature, so unauthenticated callers can't probe which identities exist.
 
 ### Revocation
 
-- Revocation is an agent record flag (`revoked_at`).
-- The gateway (#20) checks it during each handshake against an in-memory set kept fresh over NATS.
+- **Admin revocation** (`bp agents revoke`, `POST /api/v1/agents/revoke`) sets the agent's `revoked_at` and marks its registration `revoked`.
+  - The identity becomes free for a replacement machine.
+  - The old hardware stays flagged, so if the same serial or MAC registers again, a human must approve it.
+  - **Retirement** (beyond `maxOffline`) is the same, except that it frees the hardware too.
+- Every revocation and retirement is kept in `agent_revocations` (identity, key, certificate serial, reason, time), even after the identity is reused.
+- **Gateway rule (#20):** a client certificate is accepted only if:
+  - its chain verifies to the Blueprint CA and it hasn't expired;
+  - its public key is the identity's **current** key in `agents`;
+  - that row isn't revoked.
+- Superseded keys (rotated by renewal) and revoked agents' certificates both fail this rule, even while they are still within their 7 days. The gateway keeps the current keys in memory, kept fresh over NATS.
 - There's no CRL or OCSP: short leaf lifetimes keep the revoked set small, and agents never need to reach a revocation endpoint.
 
 ### Storage on the agent

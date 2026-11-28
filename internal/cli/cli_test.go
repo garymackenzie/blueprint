@@ -229,3 +229,18 @@ func TestWriteNewFilesCleansUpOnFailure(t *testing.T) {
 		t.Error("existing file was overwritten")
 	}
 }
+
+func TestAgentsRevoke(t *testing.T) {
+	t.Parallel()
+	hub := &fakeHub{code: http.StatusNoContent}
+	code, out, _ := runBP(t, hub, "agents", "revoke", "--fleet", "lab", "--site", "ship", "--node", "bridge-1")
+	if code != 0 || hub.path != "/api/v1/agents/revoke" || !strings.Contains(hub.body, `"node":"bridge-1"`) || !strings.Contains(out, "fleet=lab site=ship node=bridge-1") {
+		t.Fatalf("revoke: %d %s %q %q", code, hub.path, hub.body, out)
+	}
+	if code, _, _ = runBP(t, hub, "agents", "revoke", "--fleet", "lab", "--site", "ship"); code != 2 {
+		t.Fatalf("missing node/cluster: %d", code)
+	}
+	if code, _, _ = runBP(t, hub, "agents", "revoke", "--fleet", "lab", "--bogus"); code != 2 {
+		t.Fatalf("bad flag: %d", code)
+	}
+}

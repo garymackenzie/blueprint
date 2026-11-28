@@ -37,6 +37,8 @@ Machine registration (ADR-0008):
          [--site S] [--cluster C] [--node N]  any part of it
   bp registrations reject ID
   bp inventory import FILE.csv              header: serial,mac,fleet,site,cluster,node,site_group
+  bp agents revoke --fleet F --site S       stop an agent renewing; frees its identity
+         [--cluster C] [--node N]             for a replacement machine
 
 Other:
   bp version
@@ -116,6 +118,8 @@ func run(ctx context.Context, args []string, stdout io.Writer, getenv func(strin
 		return registrationsDecide(e, rest[2:], true)
 	case cmd == "registrations" && sub == "reject":
 		return registrationsDecide(e, rest[2:], false)
+	case cmd == "agents" && sub == "revoke":
+		return agentsRevoke(e, rest[2:])
 	case cmd == "inventory" && sub == "import":
 		return inventoryImport(e, rest[2:])
 	default:

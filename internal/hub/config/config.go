@@ -37,6 +37,9 @@ type Config struct {
 	CA ca.Config
 	// AutoApprove approves every registration not otherwise decided (lab use).
 	AutoApprove bool
+	// MaxOffline is how long after its certificate expires an agent may still
+	// renew with its key (ADR-0008).
+	MaxOffline time.Duration
 }
 
 // Load parses args (without the program name) using getenv for BP_* defaults.
@@ -64,6 +67,9 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	autoApprove := envOr("BP_AUTO_APPROVE", "false")
 	fs.StringVar(&autoApprove, "auto-approve", autoApprove, "approve every registration automatically, lab only [BP_AUTO_APPROVE]")
 
+	maxOffline := envOr("BP_MAX_OFFLINE", "2160h")
+	fs.StringVar(&maxOffline, "max-offline", maxOffline, "how long after expiry an agent may still renew, e.g. 8760h for ships [BP_MAX_OFFLINE]")
+
 	shutdown := envOr("BP_SHUTDOWN_TIMEOUT", "15s")
 	fs.StringVar(&shutdown, "shutdown-timeout", shutdown, "graceful shutdown timeout [BP_SHUTDOWN_TIMEOUT]")
 
@@ -80,6 +86,9 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	}
 	c.ShutdownTimeout = d
 
+	if c.MaxOffline, err = time.ParseDuration(maxOffline); err != nil || c.MaxOffline <= 0 {
+		return Config{}, fmt.Errorf("%w: max offline %q must be a positive duration such as 2160h", ErrInvalid, maxOffline)
+	}
 	if c.AutoApprove, err = strconv.ParseBool(autoApprove); err != nil {
 		return Config{}, fmt.Errorf("%w: auto-approve %q must be true or false", ErrInvalid, autoApprove)
 	}

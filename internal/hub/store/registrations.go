@@ -170,7 +170,7 @@ func (r *Registrations) registerNew(ctx context.Context, tx pgx.Tx, tok registra
 	}
 	var conflict bool
 	if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM registrations
-		WHERE key_fingerprint <> $1 AND status <> 'rejected'
+		WHERE key_fingerprint <> $1 AND status NOT IN ('rejected', 'retired')
 		  AND (($2 <> '' AND serial = $2) OR macs && $3::macaddr[]))`,
 		nr.KeyFingerprint, nr.Facts.Serial, nr.Facts.MACs).Scan(&conflict); err != nil {
 		return registration.Registration{}, fmt.Errorf("checking for duplicate hardware: %w", err)
@@ -248,7 +248,7 @@ func lockAndCheckIdentity(ctx context.Context, tx pgx.Tx, id *agentv1.Identity, 
 	err := tx.QueryRow(ctx, `SELECT
 		EXISTS (SELECT 1 FROM registrations WHERE key_fingerprint <> $1 AND status IN ('approved', 'issued')
 			AND fleet_id = $2 AND COALESCE(site_id,'') = $3 AND COALESCE(cluster_id,'') = $4 AND COALESCE(node_id,'') = $5)
-		OR EXISTS (SELECT 1 FROM agents WHERE key_fingerprint <> $1
+		OR EXISTS (SELECT 1 FROM agents WHERE key_fingerprint <> $1 AND revoked_at IS NULL
 			AND fleet_id = $2 AND site_id = $3 AND cluster_id = $4 AND node_id = $5)`,
 		fp, id.GetFleet(), id.GetSite(), id.GetCluster(), id.GetNode()).Scan(&taken)
 	if err != nil {
@@ -403,13 +403,15 @@ func (r *Registrations) RecordIssued(ctx context.Context, reg registration.Regis
 		}
 		// Never rebind an identity held by a different key.
 		tag, err = tx.Exec(ctx, `INSERT INTO agents
-			(fleet_id, site_id, cluster_id, node_id, mode, key_fingerprint, registration_id, cert_serial, cert_not_after)
-			VALUES ($1,$2,$3,$4,$5,$6,$7::uuid,$8,$9)
+			(fleet_id, site_id, cluster_id, node_id, mode, key_fingerprint, public_key, registration_id, cert_serial, cert_not_after)
+			VALUES ($1,$2,$3,$4,$5,$6,$10,$7::uuid,$8,$9)
 			ON CONFLICT (fleet_id, site_id, cluster_id, node_id) DO UPDATE SET
+				key_fingerprint = EXCLUDED.key_fingerprint, public_key = EXCLUDED.public_key, mode = EXCLUDED.mode,
 				registration_id = EXCLUDED.registration_id, cert_serial = EXCLUDED.cert_serial,
-				cert_not_after = EXCLUDED.cert_not_after, updated_at = now()
-			WHERE agents.key_fingerprint = EXCLUDED.key_fingerprint`,
-			id.GetFleet(), id.GetSite(), id.GetCluster(), id.GetNode(), modeName(reg.Mode), reg.KeyFingerprint, reg.ID, certSerial, notAfter)
+				cert_not_after = EXCLUDED.cert_not_after, revoked_at = NULL, updated_at = now()
+			WHERE agents.key_fingerprint = EXCLUDED.key_fingerprint OR agents.revoked_at IS NOT NULL`,
+			id.GetFleet(), id.GetSite(), id.GetCluster(), id.GetNode(), modeName(reg.Mode), reg.KeyFingerprint, reg.ID, certSerial, notAfter,
+			reg.PublicKey)
 		if err != nil {
 			return err
 		}
@@ -422,6 +424,99 @@ func (r *Registrations) RecordIssued(ctx context.Context, reg registration.Regis
 		return fmt.Errorf("recording issued identity: %w", err)
 	}
 	return nil
+}
+
+// AgentByIdentity implements registration.Store.AgentByIdentity.
+func (r *Registrations) AgentByIdentity(ctx context.Context, id *agentv1.Identity) (registration.Agent, error) {
+	a := registration.Agent{Identity: &agentv1.Identity{Fleet: id.GetFleet(), Site: id.GetSite(), Cluster: id.GetCluster(), Node: id.GetNode()}}
+	var (
+		mode    string
+		regID   *string
+		revoked *time.Time
+	)
+	err := r.Pool.QueryRow(ctx, `SELECT mode, key_fingerprint, COALESCE(public_key, ''::bytea), registration_id::text,
+		cert_serial, cert_not_after, revoked_at FROM agents
+		WHERE fleet_id = $1 AND site_id = $2 AND cluster_id = $3 AND node_id = $4`,
+		id.GetFleet(), id.GetSite(), id.GetCluster(), id.GetNode()).
+		Scan(&mode, &a.KeyFingerprint, &a.PublicKey, &regID, &a.CertSerial, &a.CertNotAfter, &revoked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return a, registration.ErrNotFound
+	}
+	if err != nil {
+		return a, fmt.Errorf("reading agent: %w", err)
+	}
+	a.Mode = modeFromName(mode)
+	if regID != nil {
+		a.RegistrationID = *regID
+	}
+	if revoked != nil {
+		a.RevokedAt = *revoked
+	}
+	return a, nil
+}
+
+// RecordRenewal implements registration.Store.RecordRenewal. The update is a
+// compare-and-set on the old key, so of two racing renewals (say, the real
+// agent and a copy of its key) exactly one wins and the other's key is dead.
+func (r *Registrations) RecordRenewal(ctx context.Context, rn registration.Renewal) error {
+	id := rn.Identity
+	tag, err := r.Pool.Exec(ctx, `UPDATE agents SET key_fingerprint = $6, public_key = $7, cert_serial = $8,
+		cert_not_after = $9, updated_at = now()
+		WHERE fleet_id = $1 AND site_id = $2 AND cluster_id = $3 AND node_id = $4
+		  AND key_fingerprint = $5 AND revoked_at IS NULL`,
+		id.GetFleet(), id.GetSite(), id.GetCluster(), id.GetNode(), rn.OldFingerprint,
+		rn.NewFingerprint, rn.NewPublicKey, rn.CertSerial, rn.CertNotAfter)
+	if err != nil {
+		return fmt.Errorf("recording renewal: %w", err)
+	}
+	if tag.RowsAffected() == 1 {
+		return nil
+	}
+	cur, err := r.AgentByIdentity(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !cur.RevokedAt.IsZero() {
+		return registration.ErrAgentRevoked
+	}
+	return registration.ErrStaleKey // the key moved on: another renewal won
+}
+
+// RevokeAgent implements registration.Store.RevokeAgent.
+func (r *Registrations) RevokeAgent(ctx context.Context, id *agentv1.Identity, keyFP string, status registration.Status, reason string, at time.Time) error {
+	if status != registration.StatusRevoked && status != registration.StatusRetired {
+		return fmt.Errorf("%w: revocation status %q", registration.ErrWrongState, status)
+	}
+	return pgx.BeginFunc(ctx, r.Pool, func(tx pgx.Tx) error {
+		var (
+			fp, serial string
+			regID      *string
+		)
+		err := tx.QueryRow(ctx, `UPDATE agents SET revoked_at = $5, updated_at = now()
+			WHERE fleet_id = $1 AND site_id = $2 AND cluster_id = $3 AND node_id = $4 AND revoked_at IS NULL
+			  AND ($6 = '' OR key_fingerprint = $6)
+			RETURNING key_fingerprint, cert_serial, registration_id::text`,
+			id.GetFleet(), id.GetSite(), id.GetCluster(), id.GetNode(), at, keyFP).Scan(&fp, &serial, &regID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return registration.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("revoking agent: %w", err)
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO agent_revocations
+			(fleet_id, site_id, cluster_id, node_id, key_fingerprint, cert_serial, registration_id, kind, reason, revoked_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7::uuid,$8,$9,$10)`,
+			id.GetFleet(), id.GetSite(), id.GetCluster(), id.GetNode(), fp, serial, regID, string(status), reason, at); err != nil {
+			return fmt.Errorf("recording revocation: %w", err)
+		}
+		if regID != nil {
+			if _, err = tx.Exec(ctx, `UPDATE registrations SET status = $2::registration_status, reason = $3, updated_at = now()
+				WHERE id = $1::uuid`, *regID, string(status), reason); err != nil {
+				return fmt.Errorf("updating registration: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 // ImportInventory adds manifest entries in one transaction.

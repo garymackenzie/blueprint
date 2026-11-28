@@ -64,7 +64,19 @@ CZJ1234ABC,,retail,store-0042,,till-1,
 ,dc:a6:32:01:02:03,retail,store-0042,edge-1,node-a,
 ```
 
-## 5. Stop
+## 5. Replace or retire a machine
+
+Certificates renew themselves. A machine that was switched off for a while (a ship at sea, say) still renews when it comes back, as long as it was away less than 90 days (`--max-offline` on the hub).
+
+To retire a machine, or to replace a broken one with a new machine of the same name:
+
+```bash
+bp agents revoke --fleet lab --site bench --node pi-01
+```
+
+The old machine can no longer renew. A replacement built from the same image then registers and can be approved into the same name.
+
+## 6. Stop
 
 ```bash
 bp token revoke <token-id>   # stop new machines joining with that token

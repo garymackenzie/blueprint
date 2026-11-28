@@ -3,6 +3,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"errors"
@@ -368,5 +369,208 @@ func TestRegistrationsConcurrentSameIdentity(t *testing.T) {
 	}
 	if len(approved) != 1 {
 		t.Fatalf("%d machines got the same identity, want exactly 1", len(approved))
+	}
+}
+
+// rotate renews with a fresh key signed by cur and returns the new key.
+func rotate(ctx context.Context, t *testing.T, s *registration.Service, cur *ecdsa.PrivateKey, id *agentv1.Identity) (*ecdsa.PrivateKey, error) {
+	t.Helper()
+	next, err := pki.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr, err := pki.NewCSR(next, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := pki.SignRenewal(cur, csr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Renew(ctx, registration.RenewRequest{CSR: csr, Signature: sig})
+	return next, err
+}
+
+func TestRegistrationsRenewRevokeReplace(t *testing.T) {
+	ctx := context.Background()
+	s, st := newRegService(t, true)
+	token, _, err := s.CreateToken(ctx, registration.Token{Fleet: "lab", Site: "ship"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := newDevice(t, registration.Facts{Hostname: "bridge-1", Serial: "OLD"})
+	reg, err := old.register(ctx, s, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = old.issue(ctx, s, reg.Identity); err != nil {
+		t.Fatal(err)
+	}
+	before, err := st.AgentByIdentity(ctx, reg.Identity)
+	if err != nil || len(before.PublicKey) == 0 || before.RegistrationID != reg.ID {
+		t.Fatalf("agent after issue: %+v, %v", before, err)
+	}
+
+	// Renewal rotates the key; the original key is then dead.
+	key, err := rotate(ctx, t, s, old.key, reg.Identity)
+	if err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+	after, err := st.AgentByIdentity(ctx, reg.Identity)
+	if err != nil || after.KeyFingerprint == before.KeyFingerprint || after.CertSerial == before.CertSerial {
+		t.Fatalf("rotation not recorded: %+v, %v", after, err)
+	}
+	if _, err = rotate(ctx, t, s, old.key, reg.Identity); !errors.Is(err, registration.ErrRenewalProof) {
+		t.Fatalf("stale key renewed: %v", err)
+	}
+
+	// Two renewals racing with the same current key: exactly one wins.
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, raceErr := rotate(ctx, t, s, key, reg.Identity)
+			results <- raceErr
+		}()
+	}
+	wins := 0
+	for range 2 {
+		if raceErr := <-results; raceErr == nil {
+			wins++
+		} else if !errors.Is(raceErr, registration.ErrRenewalProof) {
+			t.Fatalf("race loser: %v", raceErr)
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("%d racing renewals won, want 1", wins)
+	}
+	if _, err = st.AgentByIdentity(ctx, &agentv1.Identity{Fleet: "lab", Site: "ship", Node: "nobody"}); !errors.Is(err, registration.ErrNotFound) {
+		t.Fatalf("unknown agent: %v", err)
+	}
+
+	// Revoke: renewal refused, history kept, identity free for new hardware.
+	if err = s.RevokeAgent(ctx, reg.Identity, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	cur, err := st.AgentByIdentity(ctx, reg.Identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.RecordRenewal(ctx, registration.Renewal{
+		Identity: reg.Identity, OldFingerprint: cur.KeyFingerprint,
+		NewFingerprint: strings.Repeat("a", 64), CertSerial: "ff", CertNotAfter: time.Now(),
+	}); !errors.Is(err, registration.ErrAgentRevoked) {
+		t.Fatalf("RecordRenewal on revoked agent: %v", err)
+	}
+	if err = s.RevokeAgent(ctx, reg.Identity, "alice"); !errors.Is(err, registration.ErrNotFound) {
+		t.Fatalf("double revoke: %v", err)
+	}
+	if err = st.RevokeAgent(ctx, reg.Identity, "", registration.StatusIssued, "", time.Now()); !errors.Is(err, registration.ErrWrongState) {
+		t.Fatalf("bad revocation status: %v", err)
+	}
+	var history int
+	if err = st.Pool.QueryRow(ctx, `SELECT count(*) FROM agent_revocations WHERE kind = 'revoked' AND key_fingerprint = $1`,
+		cur.KeyFingerprint).Scan(&history); err != nil || history != 1 {
+		t.Fatalf("revocation history: %d, %v", history, err)
+	}
+	if revoked, listErr := st.ListRegistrations(ctx, registration.StatusRevoked); listErr != nil || len(revoked) != 1 || revoked[0].ID != reg.ID {
+		t.Fatalf("revoked registrations: %+v, %v", revoked, listErr)
+	}
+
+	replacement := newDevice(t, registration.Facts{Hostname: "bridge-1", Serial: "NEW"})
+	rreg, err := replacement.register(ctx, s, token)
+	if err != nil || rreg.Status != registration.StatusApproved || registration.IdentityKey(rreg.Identity) != "lab/ship//bridge-1" {
+		t.Fatalf("replacement registration: %+v, %v", rreg, err)
+	}
+	if err = replacement.issue(ctx, s, rreg.Identity); err != nil {
+		t.Fatalf("replacement issue: %v", err)
+	}
+	if _, err = rotate(ctx, t, s, replacement.key, rreg.Identity); err != nil {
+		t.Fatalf("replacement renew: %v", err)
+	}
+	// The revoked machine's hardware is still flagged.
+	if r, regErr := newDevice(t, registration.Facts{Hostname: "x", Serial: "OLD"}).register(ctx, s, token); regErr != nil || r.Status != registration.StatusPending {
+		t.Fatalf("revoked hardware: %+v, %v", r, regErr)
+	}
+}
+
+func TestRegistrationsRetireAfterMaxOffline(t *testing.T) {
+	ctx := context.Background()
+	s, st := newRegService(t, true)
+	clock := time.Now()
+	s.Now = func() time.Time { return clock }
+	s.MaxOffline = 24 * time.Hour
+	token, _, err := s.CreateToken(ctx, registration.Token{Fleet: "lab", Site: "ship"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ship := newDevice(t, registration.Facts{Hostname: "bridge-2", Serial: "SHIP"})
+	reg, err := ship.register(ctx, s, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ship.issue(ctx, s, reg.Identity); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(pki.AgentValidity + 48*time.Hour) // away too long
+	if _, err = rotate(ctx, t, s, ship.key, reg.Identity); !errors.Is(err, registration.ErrOfflineTooLong) {
+		t.Fatalf("renew beyond maxOffline: %v", err)
+	}
+	if retired, listErr := st.ListRegistrations(ctx, registration.StatusRetired); listErr != nil || len(retired) != 1 {
+		t.Fatalf("retired: %+v, %v", retired, listErr)
+	}
+	var kind, histFP string
+	if err = st.Pool.QueryRow(ctx, `SELECT kind, key_fingerprint FROM agent_revocations`).Scan(&kind, &histFP); err != nil ||
+		kind != "retired" || histFP != reg.KeyFingerprint {
+		t.Fatalf("retirement history: %q %q %v", kind, histFP, err)
+	}
+	// Same hardware, new key: approved automatically into the same identity.
+	back := newDevice(t, registration.Facts{Hostname: "bridge-2", Serial: "SHIP"})
+	again, err := back.register(ctx, s, token)
+	if err != nil || again.Status != registration.StatusApproved || registration.IdentityKey(again.Identity) != registration.IdentityKey(reg.Identity) {
+		t.Fatalf("re-registration: %+v, %v", again, err)
+	}
+	if err = back.issue(ctx, s, again.Identity); err != nil {
+		t.Fatalf("re-issue: %v", err)
+	}
+}
+
+// Agents issued before migration 0003 get their public key backfilled, so
+// they can renew after an upgrade.
+func TestMigration0003BackfillsPublicKeys(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(t)
+	migs, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Migrate(ctx, pool, migs[:2]); err != nil {
+		t.Fatal(err)
+	}
+	pub := []byte{0x30, 0x01, 0x02}
+	fp := strings.Repeat("b", 64)
+	for _, q := range []string{
+		`INSERT INTO fleets (id) VALUES ('lab')`,
+		`INSERT INTO sites (fleet_id, id) VALUES ('lab', 'bench')`,
+		`INSERT INTO registration_tokens (id, secret_hash, fleet_id) VALUES ('0123456789abcdef', decode(repeat('00', 32), 'hex'), 'lab')`,
+	} {
+		if _, err = pool.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	var regID string
+	if err = pool.QueryRow(ctx, `INSERT INTO registrations (key_fingerprint, public_key, mode, token_id, facts, status, fleet_id, site_id, node_id)
+		VALUES ($1, $2, 'node', '0123456789abcdef', '{}', 'issued', 'lab', 'bench', 'pi-1') RETURNING id::text`, fp, pub).Scan(&regID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `INSERT INTO agents (fleet_id, site_id, node_id, mode, key_fingerprint, registration_id, cert_serial, cert_not_after)
+		VALUES ('lab', 'bench', 'pi-1', 'node', $1, $2::uuid, '01', now())`, fp, regID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Migrate(ctx, pool, migs); err != nil {
+		t.Fatal(err)
+	}
+	a, err := (&Registrations{Pool: pool}).AgentByIdentity(ctx, &agentv1.Identity{Fleet: "lab", Site: "bench", Node: "pi-1"})
+	if err != nil || !bytes.Equal(a.PublicKey, pub) {
+		t.Fatalf("public key not backfilled: %x, %v", a.PublicKey, err)
 	}
 }
