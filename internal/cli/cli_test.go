@@ -46,7 +46,7 @@ func runBP(t *testing.T, hub *fakeHub, args ...string) (int, string, string) {
 	t.Helper()
 	srv := httptest.NewServer(hub)
 	t.Cleanup(srv.Close)
-	env := map[string]string{"BP_HUB_URL": srv.URL, "BP_API_TOKEN": "tok"}
+	env := map[string]string{"BP_HUB_API_URL": srv.URL, "BP_API_TOKEN": "tok"}
 	var out, errOut bytes.Buffer
 	code := Run(context.Background(), args, &out, &errOut, func(k string) string { return env[k] })
 	return code, out.String(), errOut.String()
@@ -95,10 +95,15 @@ func TestTokenCreate(t *testing.T) {
 	if sent["fleet"] != "retail" || sent["site"] != "store-1" || sent["max_uses"] != float64(50) || sent["expires_in"] != "720h" {
 		t.Fatalf("body: %v", sent)
 	}
-	for _, want := range []string{"BP_REGISTRATION_TOKEN=bpr_0123456789abcdef.SECRET", "BP_HUB_URL=http://", "2026-12-28", "bp token revoke 0123456789abcdef"} {
+	for _, want := range []string{"BP_REGISTRATION_TOKEN=bpr_0123456789abcdef.SECRET", "BP_HUB_URL=http://127.0.0.1", "2026-12-28", "bp token revoke 0123456789abcdef", "WARNING"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
+	}
+	// With an address other machines can reach, no warning.
+	_, out, _ = runBP(t, hub, "token", "create", "--fleet", "retail", "--agent-hub-url", "https://hub.example.com")
+	if !strings.Contains(out, "BP_HUB_URL=https://hub.example.com") || strings.Contains(out, "WARNING") {
+		t.Errorf("agent hub url: %s", out)
 	}
 }
 
@@ -133,20 +138,20 @@ func TestRegistrationsCommands(t *testing.T) {
 		"facts":{"macs":["aa:bb:cc:dd:ee:ff"]}}]}`}
 	code, out, _ := runBP(t, hub, "registrations", "list")
 	if code != 0 || hub.path != "/api/v1/registrations?status=pending" ||
-		!strings.Contains(out, "retail/store-1/pos-01") || !strings.Contains(out, "aa:bb:cc:dd:ee:ff") || !strings.Contains(out, "1h30m") {
+		!strings.Contains(out, "fleet=retail site=store-1 node=pos-01") || !strings.Contains(out, "aa:bb:cc:dd:ee:ff") || !strings.Contains(out, "1h30m") {
 		t.Fatalf("list: %d %s\n%s", code, hub.path, out)
 	}
 	if code, out, _ = runBP(t, &fakeHub{reply: `{"registrations":[]}`}, "registrations", "list", "--status", "issued"); code != 0 || !strings.Contains(out, "No issued registrations") {
 		t.Fatalf("empty list: %q", out)
 	}
 
-	hub = &fakeHub{reply: `{"id":"r1","identity":{"fleet":"retail","site":"store-1","node":"pos-01"}}`}
+	hub = &fakeHub{reply: `{"id":"r1","mode":"node","identity":{"fleet":"retail","site":"store-1","node":"pos-01"}}`}
 	if code, out, _ = runBP(t, hub, "registrations", "approve", "r1"); code != 0 || hub.path != "/api/v1/registrations/r1/approve" || hub.body != "" ||
-		!strings.Contains(out, "retail/store-1/pos-01") {
+		!strings.Contains(out, "(node agent) as fleet=retail site=store-1 node=pos-01") {
 		t.Fatalf("approve suggestion: %d %q body=%q", code, out, hub.body)
 	}
-	// Flags may follow the ID.
-	if code, _, _ = runBP(t, hub, "registrations", "approve", "r1", "--node", "till-1", "--cluster", "edge"); code != 0 ||
+	// Flags may follow the ID, in either --flag value or --flag=value form.
+	if code, _, _ = runBP(t, hub, "registrations", "approve", "r1", "--node", "till-1", "--cluster=edge"); code != 0 ||
 		!strings.Contains(hub.body, `"node":"till-1"`) || !strings.Contains(hub.body, `"cluster":"edge"`) {
 		t.Fatalf("approve override: %d %q", code, hub.body)
 	}
@@ -202,5 +207,25 @@ func TestCAInitLoadsInHub(t *testing.T) {
 	// Never overwrite an existing CA.
 	if code, _, errOut = runBP(t, &fakeHub{}, "ca", "init", "--out", dir); code != 1 || !strings.Contains(errOut, "refusing to overwrite") {
 		t.Fatalf("second init: %d %q", code, errOut)
+	}
+}
+
+func TestWriteNewFilesCleansUpOnFailure(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "c"), []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := writeNewFiles(dir, []newFile{{"a", []byte("1"), 0o600}, {"b", []byte("2"), 0o600}, {"c", []byte("3"), 0o600}})
+	if err == nil || !strings.Contains(err.Error(), "writing c") {
+		t.Fatalf("err = %v", err)
+	}
+	for _, name := range []string{"a", "b"} {
+		if _, statErr := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(statErr) {
+			t.Errorf("%s left behind after a failed write", name)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "c")); string(b) != "existing" {
+		t.Error("existing file was overwritten")
 	}
 }

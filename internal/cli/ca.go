@@ -36,45 +36,30 @@ func caInit(e env, args []string) error {
 	now := e.now()
 	root, err := pki.NewRootCA(*name+" root CA", pki.RootValidity, now)
 	if err != nil {
-		return err
+		return fmt.Errorf("creating root CA: %w", err)
 	}
 	inter, err := root.NewIntermediate(*name+" intermediate CA", pki.IntermediateValidity, now)
 	if err != nil {
-		return err
+		return fmt.Errorf("creating intermediate CA: %w", err)
 	}
 	rootKey, err := pki.EncodeKeyPEM(root.Signer)
 	if err != nil {
-		return err
+		return fmt.Errorf("encoding root key: %w", err)
 	}
 	interKey, err := pki.EncodeKeyPEM(inter.Signer)
 	if err != nil {
-		return err
+		return fmt.Errorf("encoding intermediate key: %w", err)
 	}
 	if err = os.MkdirAll(*out, 0o700); err != nil {
 		return fmt.Errorf("creating %s: %w", *out, err)
 	}
-	for _, f := range []struct {
-		name string
-		data []byte
-		mode os.FileMode
-	}{
+	if err = writeNewFiles(*out, []newFile{
 		{files[0], pki.EncodeCertsPEM(root.Cert), 0o644},
 		{files[1], rootKey, 0o600},
 		{files[2], pki.EncodeCertsPEM(inter.Cert, root.Cert), 0o644},
 		{files[3], interKey, 0o600},
-	} {
-		// O_EXCL: never overwrite, even if a file appeared since the check above.
-		fh, openErr := os.OpenFile(filepath.Join(*out, f.name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, f.mode)
-		if openErr != nil {
-			return fmt.Errorf("writing %s: %w", f.name, openErr)
-		}
-		_, writeErr := fh.Write(f.data)
-		if closeErr := fh.Close(); writeErr == nil {
-			writeErr = closeErr
-		}
-		if writeErr != nil {
-			return fmt.Errorf("writing %s: %w", f.name, writeErr)
-		}
+	}); err != nil {
+		return err
 	}
 	_, err = fmt.Fprintf(e.out, `Created a Blueprint CA in %[1]s:
 
@@ -92,4 +77,39 @@ Give the intermediate to the hub, for example with Helm:
 The intermediate is valid until %[3]s; renew it with the root before then.
 `, *out, root.Cert.NotAfter.Format("2006-01-02"), inter.Cert.NotAfter.Format("2006-01-02"))
 	return err
+}
+
+type newFile struct {
+	name string
+	data []byte
+	mode os.FileMode
+}
+
+// writeNewFiles creates every file in dir, never overwriting one (O_EXCL). If
+// any write fails, the files already written are removed so a re-run starts
+// clean.
+func writeNewFiles(dir string, files []newFile) error {
+	var written []string
+	fail := func(name string, err error) error {
+		for _, p := range written {
+			_ = os.Remove(p) // best effort: leave nothing half-made behind
+		}
+		return fmt.Errorf("writing %s: %w", name, err)
+	}
+	for _, f := range files {
+		path := filepath.Join(dir, f.name)
+		fh, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, f.mode) //nolint:gosec // operator-chosen output directory
+		if err != nil {
+			return fail(f.name, err)
+		}
+		written = append(written, path)
+		_, err = fh.Write(f.data)
+		if closeErr := fh.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return fail(f.name, err)
+		}
+	}
+	return nil
 }

@@ -30,6 +30,7 @@ Machine registration (ADR-0008):
   bp ca init --out DIR                      create a root and intermediate CA offline
   bp token create --fleet F [--site S]      create a registration token for an image
          [--max-uses N] [--expires-in 720h] [--description TEXT]
+         [--agent-hub-url URL]              hub address machines use (default: --hub)
   bp token revoke ID                        stop a token being used
   bp registrations list [--status pending]  pending|approved|rejected|issued
   bp registrations approve ID               accept the suggested identity, or set
@@ -41,7 +42,7 @@ Other:
   bp version
 
 Global flags (or environment):
-  --hub URL      hub address [BP_HUB_URL, default http://localhost:8080]
+  --hub URL      hub admin API address [BP_HUB_API_URL, default http://localhost:8080]
   --token TOKEN  admin API token [BP_API_TOKEN]
 `
 
@@ -81,7 +82,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, getenv func(strin
 	}
 	fs := flag.NewFlagSet("bp", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	hub := fs.String("hub", def("BP_HUB_URL", "http://localhost:8080"), "")
+	hub := fs.String("hub", def("BP_HUB_API_URL", "http://localhost:8080"), "")
 	token := fs.String("token", def("BP_API_TOKEN", ""), "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

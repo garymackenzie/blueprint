@@ -10,21 +10,25 @@ You need Docker. From the repository:
 
 ```bash
 make dev-up
-make build          # builds ./bin/bp (the CLI) and the other binaries
+make build                                        # builds the CLI and the other binaries
+alias bp="$PWD/bin/$(go env GOOS)-$(go env GOARCH)/bp"
 export BP_API_TOKEN=dev-token
 ```
 
-The hub is now at <http://localhost:8080>. Its lab CA is kept in a Docker volume, so it survives restarts.
+The hub is now at <http://localhost:8080> on this computer only. Its lab CA is kept in a Docker volume, so it survives restarts.
 
 ## 2. Create a registration token
 
 One token can go into an OS image that you install on many machines:
 
 ```bash
-./bin/bp token create --fleet lab --site bench --description "lab image"
+bp token create --fleet lab --site bench --description "lab image" \
+  --agent-hub-url http://192.168.1.10:8080   # this computer's address on your network
 ```
 
 It prints two settings, `BP_HUB_URL` and `BP_REGISTRATION_TOKEN`. Put them in the image (for example in `/etc/blueprint/agent.env`). The token is shown once; treat it like a password.
+
+`--agent-hub-url` is the address the machines use to reach the hub. The dev stack only listens on this computer (`127.0.0.1`), so for real machines on your network, change the hub's `ports` line in `deploy/compose/compose.yaml` to `"8080:8080"` and restart with `make dev-up`.
 
 ## 3. Machines join
 
@@ -41,17 +45,17 @@ In the lab, step 3 is automatic. Two machines with the same hostname, or a clone
 ## 4. See and approve machines
 
 ```bash
-./bin/bp registrations list                     # machines waiting for you
-./bin/bp registrations list --status issued     # machines that have joined
-./bin/bp registrations approve <id>             # accept the suggested name
-./bin/bp registrations approve <id> --node till-1 --site store-7
-./bin/bp registrations reject <id>
+bp registrations list                     # machines waiting for you
+bp registrations list --status issued     # machines that have joined
+bp registrations approve <id>             # accept the suggested name
+bp registrations approve <id> --node till-1 --site store-7
+bp registrations reject <id>
 ```
 
 To have machines named and approved automatically outside a lab, upload an inventory list:
 
 ```bash
-./bin/bp inventory import machines.csv
+bp inventory import machines.csv
 ```
 
 ```csv
@@ -63,6 +67,6 @@ CZJ1234ABC,,retail,store-0042,,till-1,
 ## 5. Stop
 
 ```bash
-./bin/bp token revoke <token-id>   # stop new machines joining with that token
+bp token revoke <token-id>   # stop new machines joining with that token
 make dev-down                      # stop the hub and delete its data, including the lab CA
 ```

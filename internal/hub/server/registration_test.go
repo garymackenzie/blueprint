@@ -281,6 +281,15 @@ func TestAdminTokenAndDecisions(t *testing.T) {
 	if rec = call(t, h, http.MethodPost, "/api/v1/registrations/abc/approve", "", true); rec.Code != http.StatusOK || f.gotIdent.GetFleet() != "" {
 		t.Fatalf("approve with empty body (accept suggestion): %d %v", rec.Code, f.gotIdent)
 	}
+	// A chunked empty body (unknown length) also accepts the suggestion.
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/registrations/abc/approve", io.NopCloser(strings.NewReader("")))
+	req.ContentLength = -1
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	chunked := httptest.NewRecorder()
+	h.ServeHTTP(chunked, req)
+	if chunked.Code != http.StatusOK {
+		t.Fatalf("chunked empty approve: %d %s", chunked.Code, chunked.Body)
+	}
 	if rec = call(t, h, http.MethodPost, "/api/v1/registrations/abc/reject", "", true); rec.Code != http.StatusOK || f.gotID != "abc" {
 		t.Fatalf("reject: %d %q", rec.Code, f.gotID)
 	}

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -85,6 +86,7 @@ func tokenCreate(e env, args []string) error {
 	maxUses := fs.Int("max-uses", 0, "")
 	expires := fs.String("expires-in", "", "")
 	desc := fs.String("description", "", "")
+	agentHub := fs.String("agent-hub-url", "", "")
 	if _, err := parse(fs, args, 0); err != nil {
 		return err
 	}
@@ -101,6 +103,15 @@ func tokenCreate(e env, args []string) error {
 		"expires_in": *expires, "description": *desc,
 	}, &resp); err != nil {
 		return err
+	}
+	machineHub := *agentHub
+	if machineHub == "" {
+		machineHub = e.hub.base
+	}
+	warning := ""
+	if isLoopback(machineHub) {
+		warning = fmt.Sprintf("\nWARNING: %s is this computer only; other machines can't reach it.\n"+
+			"Re-run with --agent-hub-url set to an address they can reach (e.g. http://192.168.1.10:8080).\n", machineHub)
 	}
 	expiry := "never"
 	if resp.ExpiresAt != nil {
@@ -120,7 +131,7 @@ Give every machine built from your image these two settings:
 Each machine then registers and gets its own identity (inventory match,
 approval with 'bp registrations approve', or automatically in a lab).
 Revoke with: bp token revoke %s
-`, resp.ID, expiry, *fleet, resp.Token, e.hub.base, resp.Token, resp.ID)
+%s`, resp.ID, expiry, *fleet, resp.Token, machineHub, resp.Token, resp.ID, warning)
 	return err
 }
 
@@ -143,15 +154,29 @@ type identity struct {
 	Node    string `json:"node,omitempty"`
 }
 
+// String labels each part so node and cluster identities can't be confused,
+// e.g. "fleet=retail site=store-1 node=pos-01".
 func (i identity) String() string {
-	parts := []string{i.Fleet, i.Site}
-	if i.Cluster != "" {
-		parts = append(parts, i.Cluster)
+	parts := []string{"fleet=" + i.Fleet}
+	for _, p := range []struct{ k, v string }{{"site", i.Site}, {"cluster", i.Cluster}, {"node", i.Node}} {
+		if p.v != "" {
+			parts = append(parts, p.k+"="+p.v)
+		}
 	}
-	if i.Node != "" {
-		parts = append(parts, i.Node)
+	return strings.Join(parts, " ")
+}
+
+func isLoopback(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
 	}
-	return strings.Join(parts, "/")
+	host := u.Hostname()
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 type registrationView struct {
@@ -229,7 +254,7 @@ func registrationsDecide(e env, args []string, approve bool) error {
 		return err
 	}
 	if approve {
-		_, err = fmt.Fprintf(e.out, "Approved %s as %s. The machine collects its certificate on its next poll.\n", resp.ID, resp.Identity)
+		_, err = fmt.Fprintf(e.out, "Approved %s (%s agent) as %s. The machine collects its certificate on its next poll.\n", resp.ID, resp.Mode, resp.Identity)
 	} else {
 		_, err = fmt.Fprintf(e.out, "Rejected %s.\n", resp.ID)
 	}
