@@ -617,3 +617,33 @@ func TestServiceRegistrationReviewFixes(t *testing.T) {
 		}
 	})
 }
+
+func TestServiceAdminHelpers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, st := newService(t, false)
+	token, tok, err := s.CreateToken(ctx, Token{Fleet: "retail"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.ImportInventory(ctx, strings.NewReader("serial,mac,fleet,site,cluster,node,site_group\nS1,,retail,s1,,n1,\n"))
+	if err != nil || n != 1 || len(st.inventory) != 1 {
+		t.Fatalf("import = %d, %v", n, err)
+	}
+	if _, err = s.ImportInventory(ctx, strings.NewReader("bad")); !errors.Is(err, ErrBadInventory) {
+		t.Fatalf("bad import: %v", err)
+	}
+	if _, err = newMachine(t, Facts{Serial: "S2"}).register(ctx, t, s, token); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := s.List(ctx, StatusPending)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("list = %v, %v", pending, err)
+	}
+	if _, err = s.List(ctx, "bogus"); !errors.Is(err, ErrWrongState) {
+		t.Fatalf("bogus status: %v", err)
+	}
+	if err = s.RevokeToken(ctx, tok.ID); err != nil || st.tokens[tok.ID].RevokedAt.IsZero() {
+		t.Fatalf("revoke: %v", err)
+	}
+}

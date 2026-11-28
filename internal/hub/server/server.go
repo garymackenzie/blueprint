@@ -1,5 +1,6 @@
 // Package server is the hub's HTTP surface: health, readiness, Prometheus
-// metrics and the /api tree behind an authentication middleware.
+// metrics, machine registration (/v1/register*) and the /api tree behind an
+// authentication middleware.
 package server
 
 import (
@@ -66,6 +67,8 @@ type Options struct {
 	Readiness map[string]ReadinessCheck
 	// ReadyTimeout bounds each readiness check. Defaults to 2s.
 	ReadyTimeout time.Duration
+	// Registrar serves machine registration (ADR-0008). Nil disables the routes.
+	Registrar Registrar
 }
 
 type principalKey struct{}
@@ -115,6 +118,7 @@ func New(o Options) http.Handler {
 	route("GET /api/v1/version", requireAuth(o, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, version.Get())
 	})))
+	registerRegistrationRoutes(o, route)
 
 	return logRequests(o.Logger, mux)
 }

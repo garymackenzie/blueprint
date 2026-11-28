@@ -301,3 +301,28 @@ func ParseInventoryCSV(r io.Reader) ([]InventoryEntry, error) {
 	}
 	return out, nil
 }
+
+// RevokeToken stops a token being used for new registrations.
+func (s *Service) RevokeToken(ctx context.Context, id string) error {
+	return s.Store.RevokeToken(ctx, id, s.now())
+}
+
+// List returns registrations with a status, oldest first.
+func (s *Service) List(ctx context.Context, status Status) ([]Registration, error) {
+	switch status {
+	case StatusPending, StatusApproved, StatusRejected, StatusIssued:
+	default:
+		return nil, fmt.Errorf("%w: unknown status %q", ErrWrongState, status)
+	}
+	return s.Store.ListRegistrations(ctx, status)
+}
+
+// ImportInventory parses and stores a manifest CSV (see ParseInventoryCSV).
+// Nothing is stored unless every row is valid.
+func (s *Service) ImportInventory(ctx context.Context, r io.Reader) (int, error) {
+	entries, err := ParseInventoryCSV(r)
+	if err != nil {
+		return 0, err
+	}
+	return s.Store.ImportInventory(ctx, entries)
+}
