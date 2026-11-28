@@ -36,7 +36,8 @@ Adding a dependency means adding a row here, with a justification, in the same P
 | `buf` | v1.75.0 | `Makefile` (`BUF_VERSION`) |
 | `protoc-gen-go` | v1.36.12 | `Makefile` (`PROTOC_GEN_GO_VERSION`); must match the `google.golang.org/protobuf` version in `go.mod` |
 | `kind` | v0.33.0 | `.github/workflows/ci.yml` |
+| `k3d` | v5.9.0 | `Makefile` (`K3D_VERSION`, `make tools-k3d`); dev fleet only |
 | `helm` (CLI) | v3 or v4 | Runner's preinstalled helm in CI; charts use `apiVersion: v2` (both) |
 | Container base | `gcr.io/distroless/static-debian12:nonroot` | `Dockerfile` |
 
-Later: `k3d` (#17), `gotestsum` (optional). The local tools must be built with the same Go version as `go.mod`, or `golangci-lint` and `govulncheck` refuse to analyse the code.
+Later: `gotestsum` (optional). The local tools must be built with the same Go version as `go.mod`, or `golangci-lint` and `govulncheck` refuse to analyse the code.

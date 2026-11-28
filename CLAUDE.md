@@ -29,6 +29,7 @@ make vuln          # govulncheck
 make proto         # buf lint + regenerate api/gen (commit the result)
 make tools         # install pinned govulncheck, buf, protoc-gen-go into ./bin/tools
 make dev-up        # local hub + Postgres + NATS via Docker Compose (dev); prod is deploy/helm/hub
+make dev-fleet     # dev-up + REAL=2 k3d clusters with the real agent + bp-sim SITES=18 (make dev-fleet-down)
 make helm-lint     # lint and render Helm charts
 make e2e-hub       # hub image + chart in kind (CI runs this)
 make e2e-agent     # agent image + chart in kind: RBAC (no Secrets), identity, RSS budget

@@ -143,6 +143,26 @@ jobs:
           make e2e-hub
           make e2e-agent
 
+  dev-fleet:
+    name: dev fleet (compose + k3d + sim)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make tools-k3d
+      - name: make dev-fleet (1 real cluster + 50 simulated sites)
+        run: make dev-fleet REAL=1 SITES=50
+      - name: Check hub, simulator and real agent
+        run: |
+          curl -fsS localhost:8080/readyz | grep -q '"postgres":"ok"'
+          for _ in $(seq 1 30); do curl -fsS localhost:9091/metrics | grep -q '^bp_sim_sites 50' && break; sleep 2; done
+          curl -fsS localhost:9091/metrics | grep -E '^bp_sim_(sites|agents)'
+          kubectl --context k3d-bp-dev-1 -n blueprint-system rollout status deploy/bp-agent-blueprint-agent --timeout=60s
+      - if: always()
+        run: make dev-fleet-down
+
   images:
     name: images (${{ matrix.binary }})
     runs-on: ubuntu-latest
@@ -152,7 +172,7 @@ jobs:
       packages: write
     strategy:
       matrix:
-        binary: [bp-agent, bp-hub]
+        binary: [bp-agent, bp-hub, bp-sim]
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v3
