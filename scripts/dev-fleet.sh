@@ -6,7 +6,7 @@
 #   scripts/dev-fleet.sh down
 #   scripts/dev-fleet.sh status
 #
-# Needs: docker (with compose), k3d, helm, kubectl. `make tools` installs k3d.
+# Needs: docker (with compose), k3d, helm, kubectl. `make tools-k3d` installs k3d into ./bin/tools (on PATH for make targets).
 set -euo pipefail
 
 REAL="${REAL:-2}"
@@ -18,7 +18,7 @@ prefix="bp-dev"
 need() { command -v "$1" >/dev/null 2>&1 || { echo "dev-fleet: '$1' not found${2:+ ($2)}" >&2; exit 1; }; }
 
 up() {
-  need docker; need helm; need kubectl; need "${K3D}" "run make tools"
+  need docker; need helm; need kubectl; need "${K3D}" "run make tools-k3d"
   echo "--- compose stack (hub, postgres, nats) + bp-sim with ${SITES} sites"
   SIM_SITES="${SITES}" "${compose[@]}" up -d --build
 

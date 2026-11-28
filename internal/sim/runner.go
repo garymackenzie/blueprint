@@ -75,7 +75,8 @@ type Options struct {
 	Tick time.Duration
 	// HeartbeatEvery sends a heartbeat every N ticks per agent. Default 3.
 	HeartbeatEvery int
-	// ChurnPerTick is the fraction of agents that change state each tick. Default 0.05.
+	// ChurnPerTick is the fraction of agents that change state each tick.
+	// Zero means the default (0.05); a negative value disables churn.
 	ChurnPerTick float64
 	// ChunkSize is the number of resources per snapshot chunk. Default 100.
 	ChunkSize int
@@ -90,8 +91,11 @@ func (o *Options) defaults() {
 	if o.HeartbeatEvery < 1 {
 		o.HeartbeatEvery = 3
 	}
-	if o.ChurnPerTick <= 0 {
+	switch {
+	case o.ChurnPerTick == 0:
 		o.ChurnPerTick = 0.05
+	case o.ChurnPerTick < 0:
+		o.ChurnPerTick = 0 // disabled: rng.Float64() is never < 0
 	}
 	if o.ChunkSize < 1 {
 		o.ChunkSize = 100

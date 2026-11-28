@@ -32,7 +32,7 @@ func run(args []string) int {
 	sites := fs.Int("sites", 18, "number of simulated sites")
 	seed := fs.Uint64("seed", 1, "random seed (same seed, same fleet)")
 	tick := fs.Duration("tick", 10*time.Second, "simulation tick")
-	churn := fs.Float64("churn", 0.05, "fraction of agents changing state per tick")
+	churn := fs.Float64("churn", 0.05, "fraction of agents changing state per tick (0 disables)")
 	addr := fs.String("http-addr", envOr("BP_HTTP_ADDR", ":9091"), "metrics listen address [BP_HTTP_ADDR]")
 	hubURL := fs.String("hub-url", envOr("BP_HUB_URL", ""), "hub tunnel URL (used from #20) [BP_HUB_URL]")
 	showVersion := fs.Bool("version", false, "print version and exit")
@@ -60,8 +60,12 @@ func run(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	churnOpt := *churn
+	if churnOpt == 0 {
+		churnOpt = -1 // sim.Options treats 0 as "default"; negative disables churn
+	}
 	runner := sim.NewRunner(sim.NewFleet(*fleet, *sites, *seed), sim.NewCountingSink(),
-		sim.Options{Tick: *tick, ChurnPerTick: *churn, Seed: *seed})
+		sim.Options{Tick: *tick, ChurnPerTick: churnOpt, Seed: *seed})
 	log.Info("starting bp-sim", "version", version.Get().Version, "fleet", *fleet, "sites", *sites,
 		"agents", len(runner.Agents()), "seed", *seed, "tick", *tick)
 	if *hubURL == "" {

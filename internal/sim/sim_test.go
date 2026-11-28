@@ -205,6 +205,33 @@ func TestRunnerConnectStepAndMetrics(t *testing.T) {
 	}
 }
 
+func TestNegativeChurnDisablesDeltas(t *testing.T) {
+	t.Parallel()
+	sink := NewCountingSink()
+	r := NewRunner(NewFleet("dev", 20, 1), sink, Options{ChurnPerTick: -1})
+	for range 5 {
+		if err := r.Step(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := sink.Frames("delta"); got != 0 {
+		t.Fatalf("churn disabled but %d deltas were sent", got)
+	}
+}
+
+func TestTickSkipsNonObjectBody(t *testing.T) {
+	t.Parallel()
+	a := NewFleet("dev", 1, 1).Sites[0].Agents()[0]
+	for _, r := range a.resources {
+		if r.GetKey().GetKind() == "Pod" {
+			r.Json = []byte(`["not","an","object"]`)
+		}
+	}
+	if f := a.Tick(); f != nil {
+		t.Fatalf("expected no delta for a malformed pod, got %v", f)
+	}
+}
+
 func TestRunnerPropagatesSinkErrors(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

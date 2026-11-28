@@ -204,8 +204,10 @@ func (a *Agent) Tick() *agentv1.Frame {
 	}
 	sort.Strings(pods)
 	r := a.resources[pods[a.rng.IntN(len(pods))]]
-	var body map[string]any
-	_ = json.Unmarshal(r.GetJson(), &body)
+	body := map[string]any{}
+	if err := json.Unmarshal(r.GetJson(), &body); err != nil || body == nil {
+		return nil // not a JSON object (can't happen for generated pods); skip rather than corrupt it
+	}
 	restarts, _ := body["restartCount"].(float64)
 	body["restartCount"] = restarts + 1
 	k := r.GetKey()
