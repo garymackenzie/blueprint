@@ -15,6 +15,7 @@ internal/cli                           85
 internal/hub/store                     80     db
 internal/hub/app                       70     db
 internal/agent/config                  90
+internal/agent/identity                80
 internal/agent/metrics                 85
 internal/agent/app                     80
 internal/sim                           85

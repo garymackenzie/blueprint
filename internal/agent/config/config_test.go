@@ -101,3 +101,35 @@ func TestExplicitNodeSkipsHostname(t *testing.T) {
 		t.Fatalf("got %v, %v", c.Identity, err)
 	}
 }
+
+func TestRegistrationSettings(t *testing.T) {
+	t.Parallel()
+	e := env(map[string]string{"BP_HUB_URL": "https://hub.example.com/", "BP_REGISTRATION_TOKEN": "bpr_x", "BP_HUB_CA": "/etc/blueprint/hub-ca.pem"})
+	// With a hub, fleet/site aren't required: the identity comes from registration.
+	c, err := Load(node, nil, e, func() (string, error) { return "", errors.New("no hostname") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.RegistrationToken != "bpr_x" || c.StateDir != "/var/lib/blueprint/identity" || c.HubCAFile != "/etc/blueprint/hub-ca.pem" {
+		t.Fatalf("settings: %+v", c)
+	}
+	for in, want := range map[string]string{
+		"https://hub.example.com/":     "https://hub.example.com",
+		"ws://hub:8080/tunnel":         "http://hub:8080",
+		"wss://hub.example.com/tunnel": "https://hub.example.com",
+		"http://10.0.0.5:8080/bp/":     "http://10.0.0.5:8080/bp",
+	} {
+		got, urlErr := Config{HubURL: in}.RegistrationURL()
+		if urlErr != nil || got != want {
+			t.Errorf("%s -> %q, %v; want %q", in, got, urlErr, want)
+		}
+	}
+	for _, bad := range []string{"ftp://hub", "not a url", ""} {
+		if _, urlErr := (Config{HubURL: bad}).RegistrationURL(); !errors.Is(urlErr, ErrInvalid) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if _, err = Load(node, []string{"--registration-token", "bpr_x"}, env(map[string]string{"BP_FLEET": "f", "BP_SITE": "s"}), host("h")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("token without hub: %v", err)
+	}
+}

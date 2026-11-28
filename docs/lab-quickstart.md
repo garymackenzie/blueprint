@@ -32,15 +32,23 @@ It prints two settings, `BP_HUB_URL` and `BP_REGISTRATION_TOKEN`. Put them in th
 
 ## 3. Machines join
 
+Install `bp-agent` and its systemd unit (`deploy/systemd/bp-agent-node.service`) in the image, and put the two settings in `/etc/blueprint/agent.env`:
+
+```bash
+BP_HUB_URL=http://192.168.1.10:8080
+BP_REGISTRATION_TOKEN=bpr_...
+```
+
 When a machine built from the image boots, its agent:
 
-1. makes its own secret key, which never leaves the machine;
+1. makes its own secret key, which never leaves the machine (`/var/lib/blueprint/identity`, readable only by the agent);
 2. registers with the hub, sending the token and facts about its hardware (serial number, MAC addresses, hostname);
-3. gets its own identity, for example `lab/bench/pi-01`, and a certificate that renews itself.
+3. waits for approval, checking in at most about once a minute;
+4. gets its own identity, for example `lab/bench/pi-01`, and a certificate that it renews itself, with a new key each time.
 
-In the lab, step 3 is automatic. Two machines with the same hostname, or a cloned disk, are held for you to check rather than approved.
+In the lab, step 3 is immediate. Two machines with the same hostname, or a cloned disk, are held for you to check rather than approved. The token is never written to disk on the machine.
 
-> The agent side of registration is being built (#19). Until it lands, steps 3 and 4 show what the hub does.
+If the hub serves HTTPS with its own certificate (`--tls-mode blueprint`), also copy the hub's `root.pem` into the image as `/etc/blueprint/hub-ca.pem` and add `BP_HUB_CA=/etc/blueprint/hub-ca.pem`, so machines know they are talking to the real hub.
 
 ## 4. See and approve machines
 

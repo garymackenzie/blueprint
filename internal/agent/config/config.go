@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
@@ -20,8 +21,17 @@ var ErrInvalid = errors.New("invalid configuration")
 type Config struct {
 	Mode     agentv1.AgentMode
 	Identity *agentv1.Identity
-	// HubURL is where the tunnel will connect (#20). Optional until then.
+	// HubURL is the hub's address for machines (registration now, the tunnel
+	// from #20). A ws(s)://host/tunnel form is accepted for compatibility.
 	HubURL string
+	// RegistrationToken lets a machine with no identity register (ADR-0008).
+	// Never written to disk.
+	RegistrationToken string
+	// StateDir keeps the agent's key and certificate (node agent).
+	StateDir string
+	// HubCAFile, if set, is the only root trusted for the hub's certificate
+	// ("blueprint" TLS mode); otherwise the system roots are used.
+	HubCAFile string
 	// HTTPAddr serves /healthz, /readyz and /metrics.
 	HTTPAddr  string
 	LogLevel  string
@@ -63,7 +73,12 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 	if mode == agentv1.AgentMode_AGENT_MODE_NODE {
 		fs.StringVar(&c.Identity.Node, "node", envOr("BP_NODE", ""), "node name; defaults to the lower-cased hostname [BP_NODE]")
 	}
-	fs.StringVar(&c.HubURL, "hub-url", envOr("BP_HUB_URL", ""), "hub tunnel URL (used from #20) [BP_HUB_URL]")
+	fs.StringVar(&c.HubURL, "hub-url", envOr("BP_HUB_URL", ""), "hub address, e.g. https://hub.example.com [BP_HUB_URL]")
+	fs.StringVar(&c.RegistrationToken, "registration-token", envOr("BP_REGISTRATION_TOKEN", ""), "registration token for first boot [BP_REGISTRATION_TOKEN]")
+	fs.StringVar(&c.HubCAFile, "hub-ca", envOr("BP_HUB_CA", ""), "PEM bundle trusted for the hub certificate, instead of the system roots [BP_HUB_CA]")
+	if mode == agentv1.AgentMode_AGENT_MODE_NODE {
+		fs.StringVar(&c.StateDir, "state-dir", envOr("BP_STATE_DIR", "/var/lib/blueprint/identity"), "where the agent keeps its key and certificate [BP_STATE_DIR]")
+	}
 	fs.StringVar(&c.HTTPAddr, "http-addr", envOr("BP_HTTP_ADDR", defaultAddr), "listen address for health and metrics [BP_HTTP_ADDR]")
 	fs.StringVar(&c.LogLevel, "log-level", envOr("BP_LOG_LEVEL", "info"), "debug|info|warn|error [BP_LOG_LEVEL]")
 	fs.StringVar(&c.LogFormat, "log-format", envOr("BP_LOG_FORMAT", "json"), "json|text [BP_LOG_FORMAT]")
@@ -79,14 +94,21 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 
 	if mode == agentv1.AgentMode_AGENT_MODE_NODE && c.Identity.Node == "" {
 		h, err := hostname()
-		if err != nil {
+		if err != nil && c.HubURL == "" {
 			return Config{}, fmt.Errorf("%w: no --node given and hostname unavailable: %w", ErrInvalid, err)
 		}
-		c.Identity.Node = strings.ToLower(strings.SplitN(h, ".", 2)[0])
+		if err == nil {
+			c.Identity.Node = strings.ToLower(strings.SplitN(h, ".", 2)[0])
+		}
 	}
 
-	if err := protocol.ValidateIdentity(c.Identity, mode); err != nil {
+	// With a hub, the identity comes from registration; the flags are optional
+	// (and only label the agent until it has its certificate).
+	if err := protocol.ValidateIdentity(c.Identity, mode); err != nil && c.HubURL == "" {
 		return Config{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if c.RegistrationToken != "" && c.HubURL == "" {
+		return Config{}, fmt.Errorf("%w: a registration token needs a hub URL", ErrInvalid)
 	}
 	if c.HTTPAddr == "" {
 		return Config{}, fmt.Errorf("%w: http address is required", ErrInvalid)
@@ -95,4 +117,26 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 		return Config{}, fmt.Errorf("%w: log rate and burst must be positive", ErrInvalid)
 	}
 	return c, nil
+}
+
+// RegistrationURL turns HubURL into the base for the registration API:
+// ws:// and wss:// become http:// and https://, and a trailing /tunnel path
+// (the old tunnel-URL form) is dropped.
+func (c Config) RegistrationURL() (string, error) {
+	u, err := url.Parse(c.HubURL)
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("%w: hub URL %q is not a URL", ErrInvalid, c.HubURL)
+	}
+	switch u.Scheme {
+	case "http", "https":
+	case "ws":
+		u.Scheme = "http"
+	case "wss":
+		u.Scheme = "https"
+	default:
+		return "", fmt.Errorf("%w: hub URL must be http(s) or ws(s), got %q", ErrInvalid, u.Scheme)
+	}
+	u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), "/tunnel")
+	u.RawQuery, u.Fragment = "", ""
+	return strings.TrimRight(u.String(), "/"), nil
 }

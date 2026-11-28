@@ -11,15 +11,18 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/agent/identity"
 	"github.com/garymackenzie/blueprint/internal/hub/ca"
 	"github.com/garymackenzie/blueprint/internal/hub/config"
 	"github.com/garymackenzie/blueprint/internal/hub/servertls"
@@ -294,5 +297,126 @@ func TestBlueprintTLS(t *testing.T) {
 	if resp, getErr := plain.Do(req); getErr == nil {
 		_ = resp.Body.Close()
 		t.Fatal("untrusted client accepted the hub certificate")
+	}
+}
+
+// TestAgentIdentityAgainstHub runs the real agent identity client against
+// bp-hub (lab CA, auto-approve, HTTPS from the lab CA): a machine with only the
+// hub address, the hub's root and a registration token gets an identity and
+// renews it with a new key.
+func TestAgentIdentityAgainstHub(t *testing.T) {
+	dbURL := os.Getenv("BP_TEST_DATABASE_URL")
+	if dbURL == "" {
+		if os.Getenv("BP_REQUIRE_POSTGRES") == "1" {
+			t.Fatal("BP_TEST_DATABASE_URL is not set but BP_REQUIRE_POSTGRES=1")
+		}
+		t.Skip("BP_TEST_DATABASE_URL not set")
+	}
+	log, err := logging.New(io.Discard, "info", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caDir := filepath.Join(t.TempDir(), "ca")
+	hubCtx, stopHub := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(hubCtx, config.Config{
+			HTTPAddr: ln.Addr().String(), DatabaseURL: dbURL, ShutdownTimeout: 5 * time.Second, DevAPIToken: "it-token",
+			CA: ca.Config{Mode: ca.ModeLab, Dir: caDir}, AutoApprove: true, MaxOffline: 24 * time.Hour,
+			TLS: servertls.Config{Mode: servertls.ModeBlueprint, Hostnames: []string{"127.0.0.1"}},
+		}, log, ln)
+	}()
+	t.Cleanup(func() {
+		stopHub()
+		if serveErr := <-done; serveErr != nil {
+			t.Errorf("serve: %v", serveErr)
+		}
+	})
+	var rootPEM []byte
+	deadline := time.Now().Add(30 * time.Second)
+	for rootPEM == nil {
+		if b, readErr := os.ReadFile(filepath.Join(caDir, "root.pem")); readErr == nil {
+			rootPEM = b
+		} else if time.Now().After(deadline) {
+			t.Fatal("lab CA never created")
+		} else {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	base := "https://" + ln.Addr().String()
+	client, err := identity.NewClient(base, rootPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.HTTP.Transport.(*http.Transport).DisableKeepAlives = true
+
+	// The admin creates a token (the agent itself never needs an admin token).
+	adminTr := &http.Transport{DisableKeepAlives: true, TLSClientConfig: client.HTTP.Transport.(*http.Transport).TLSClientConfig}
+	admin := &http.Client{Timeout: 10 * time.Second, Transport: adminTr}
+	var tok struct{ Token string }
+	for tok.Token == "" {
+		req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodPost, base+"/api/v1/registration-tokens",
+			strings.NewReader(`{"fleet":"lab","site":"bench"}`))
+		if reqErr != nil {
+			t.Fatal(reqErr)
+		}
+		req.Header.Set("Authorization", "Bearer it-token")
+		if resp, doErr := admin.Do(req); doErr == nil {
+			_ = json.NewDecoder(resp.Body).Decode(&tok)
+			_ = resp.Body.Close()
+		}
+		if tok.Token == "" {
+			if time.Now().After(deadline) {
+				t.Fatal("could not create a token")
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+
+	suffix := make([]byte, 4)
+	if _, err = rand.Read(suffix); err != nil {
+		t.Fatal(err)
+	}
+	host := "pi-" + hex.EncodeToString(suffix)
+	stateDir := filepath.Join(t.TempDir(), "identity")
+	agentCtx, stopAgent := context.WithTimeout(context.Background(), 60*time.Second)
+	defer stopAgent()
+	var states []identity.State
+	m := &identity.Manager{
+		Store: identity.FileStore{Dir: stateDir}, Hub: client, Mode: agentv1.AgentMode_AGENT_MODE_NODE, Token: tok.Token,
+		Facts: func() identity.Facts { return identity.Facts{Hostname: host, Serial: "IT-" + host} },
+		// Pretend half the certificate's life has passed, so it renews at once.
+		Now:     func() time.Time { return time.Now().Add(4 * 24 * time.Hour) },
+		Backoff: identity.Backoff{Min: 50 * time.Millisecond, Max: 200 * time.Millisecond},
+		OnIdentity: func(st identity.State) {
+			states = append(states, st)
+			if len(states) == 2 {
+				stopAgent()
+			}
+		},
+	}
+	if err = m.Run(agentCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("agent identity: %v (got %d certificates)", err, len(states))
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(rootPEM)
+	for i, st := range states {
+		id, _, verr := pki.VerifyAgent(st.Chain[0], st.Chain[1:], roots, time.Now())
+		if verr != nil || id.GetNode() != host || id.GetSite() != "bench" {
+			t.Fatalf("certificate %d: %v %v", i, id, verr)
+		}
+	}
+	if !states[1].Chain[0].PublicKey.(*ecdsa.PublicKey).Equal(states[1].Key.Public()) ||
+		states[0].Chain[0].PublicKey.(*ecdsa.PublicKey).Equal(states[1].Key.Public()) {
+		t.Fatal("renewal did not rotate the key")
+	}
+	saved, err := identity.FileStore{Dir: stateDir}.Load(context.Background())
+	if err != nil || !saved.Chain[0].Equal(states[1].Chain[0]) {
+		t.Fatalf("saved state: %v", err)
 	}
 }

@@ -7,12 +7,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/config"
+	"github.com/garymackenzie/blueprint/internal/agent/identity"
 )
 
 func testConfig() config.Config {
@@ -107,5 +110,93 @@ func TestModeName(t *testing.T) {
 	c.Mode = agentv1.AgentMode_AGENT_MODE_CLUSTER
 	if got := modeName(c); got != "cluster" {
 		t.Fatalf("modeName = %q", got)
+	}
+}
+
+func TestIdentityManagerSetup(t *testing.T) {
+	t.Parallel()
+	log := slog.New(slog.DiscardHandler)
+	cfg := testConfig()
+	if m, err := identityManager(cfg, log); m != nil || err != nil {
+		t.Fatalf("no hub: %v, %v", m, err)
+	}
+	cluster := cfg
+	cluster.Mode, cluster.HubURL = agentv1.AgentMode_AGENT_MODE_CLUSTER, "https://hub"
+	if m, err := identityManager(cluster, log); m != nil || err != nil {
+		t.Fatalf("cluster: %v, %v", m, err)
+	}
+	bad := cfg
+	bad.HubURL = "ftp://hub"
+	if _, err := identityManager(bad, log); err == nil {
+		t.Fatal("bad hub URL accepted")
+	}
+	missingCA := cfg
+	missingCA.HubURL, missingCA.HubCAFile = "https://hub", filepath.Join(t.TempDir(), "nope.pem")
+	if _, err := identityManager(missingCA, log); err == nil {
+		t.Fatal("missing CA file accepted")
+	}
+	badCA := cfg
+	badCA.HubURL, badCA.HubCAFile = "https://hub", filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(badCA.HubCAFile, []byte("not a cert"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := identityManager(badCA, log); err == nil {
+		t.Fatal("bad CA bundle accepted")
+	}
+	ok := cfg
+	ok.HubURL, ok.StateDir, ok.RegistrationToken = "wss://hub.example.com/tunnel", t.TempDir(), "bpr_x"
+	m, err := identityManager(ok, log)
+	if err != nil || m == nil || m.Token != "bpr_x" {
+		t.Fatalf("node with hub: %v, %v", m, err)
+	}
+	_ = m.Facts() // reads the real host: must not panic
+	m.OnIdentity(identity.State{})
+}
+
+// A node agent pointed at a hub but without a token or identity keeps serving.
+func TestServeWithoutTokenKeepsServing(t *testing.T) {
+	t.Parallel()
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig()
+	cfg.HubURL, cfg.StateDir = "http://127.0.0.1:1", t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, cfg, slog.New(slog.DiscardHandler), ln) }()
+	url := "http://" + ln.Addr().String() + "/healthz"
+	served := false
+	for range 50 {
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+		if resp, getErr := http.DefaultClient.Do(req); getErr == nil {
+			_ = resp.Body.Close()
+			served = resp.StatusCode == http.StatusOK
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // the manager has given up by now
+	if !served {
+		t.Fatal("health endpoint not served")
+	}
+	select {
+	case err = <-done:
+		t.Fatalf("agent stopped without a token: %v", err)
+	default:
+	}
+	cancel()
+	if err = <-done; err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	bad := testConfig()
+	bad.HubURL = "ftp://x"
+	ln2, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = Serve(context.Background(), bad, slog.New(slog.DiscardHandler), ln2); err == nil {
+		t.Fatal("bad hub URL accepted by Serve")
 	}
 }

@@ -1,9 +1,9 @@
-# Blueprint node agent (ADR-0005). Install to /etc/systemd/system/ and put
-# identity in /etc/blueprint/agent.env, e.g.:
-#   BP_FLEET=retail
-#   BP_SITE=store-0042
-#   BP_CLUSTER=edge-1        # optional until the node joins a cluster
-#   BP_HUB_URL=wss://hub.example.com/tunnel
+# Blueprint node agent (ADR-0005). Install to /etc/systemd/system/ and put the
+# settings from `bp token create` in /etc/blueprint/agent.env (bake it into the
+# OS image; every machine gets its own identity when it registers, ADR-0008):
+#   BP_HUB_URL=https://hub.example.com
+#   BP_REGISTRATION_TOKEN=bpr_...
+#   BP_HUB_CA=/etc/blueprint/hub-ca.pem   # only for a hub using its own (blueprint) certificate
 #
 # This skeleton is read-only and runs unprivileged with a hardened sandbox.
 # OS and firmware management (#24, P4, P6) will need specific privileges
@@ -17,6 +17,9 @@ Wants=network-online.target
 
 [Service]
 Type=exec
+# The DMI serial is readable by root only: copy it, as root, for the unprivileged
+# agent ("-": fine on boards without DMI, e.g. Raspberry Pi uses the device tree).
+ExecStartPre=-+/bin/sh -c 'cat /sys/class/dmi/id/product_serial > "$RUNTIME_DIRECTORY/dmi-serial"'
 ExecStart=/usr/local/bin/bp-agent node
 EnvironmentFile=-/etc/blueprint/agent.env
 Restart=always
@@ -29,6 +32,13 @@ LogRateLimitBurst=1000
 MemoryHigh=64M
 MemoryMax=96M
 CPUQuota=50%
+
+# Key and certificate live in /var/lib/blueprint/identity (0700, agent only);
+# the registration token is never written to disk.
+StateDirectory=blueprint/identity
+StateDirectoryMode=0700
+RuntimeDirectory=bp-agent
+RuntimeDirectoryMode=0755
 
 # Sandbox
 DynamicUser=yes
@@ -50,7 +60,8 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# AF_NETLINK: listing network interfaces (MAC addresses for registration).
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
