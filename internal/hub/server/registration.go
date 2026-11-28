@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -72,16 +73,25 @@ type csrJSON struct {
 	CSR []byte `json:"csr"`
 }
 
-// agentRegistrationJSON is what a registering machine sees: no other
-// machines' data, and the identity only once it is assigned.
+// agentRegistrationJSON is what a registering machine sees. Its caller is
+// unauthenticated (anyone with a copy of the CSR can ask), so it carries a fixed
+// message per status, never the detailed reason (which can name admins,
+// identities or other hardware), and the identity only once it is assigned.
 type agentRegistrationJSON struct {
 	Status   registration.Status `json:"status"`
-	Reason   string              `json:"reason"`
+	Message  string              `json:"message"`
 	Identity *identityJSON       `json:"identity,omitempty"`
 }
 
+var agentMessages = map[registration.Status]string{
+	registration.StatusPending:  "awaiting approval by an administrator",
+	registration.StatusApproved: "approved: request a certificate",
+	registration.StatusRejected: "registration was rejected",
+	registration.StatusIssued:   "certificate issued",
+}
+
 func agentView(r registration.Registration) agentRegistrationJSON {
-	v := agentRegistrationJSON{Status: r.Status, Reason: r.Reason}
+	v := agentRegistrationJSON{Status: r.Status, Message: agentMessages[r.Status]}
 	if r.Status == registration.StatusApproved || r.Status == registration.StatusIssued {
 		v.Identity = identityView(r.Identity)
 	}
@@ -157,6 +167,8 @@ type tokenResponseJSON struct {
 func (h *regHandlers) apiError(w http.ResponseWriter, r *http.Request, err error) {
 	code, msg := http.StatusInternalServerError, "internal error"
 	switch {
+	case errors.Is(err, errTooLarge):
+		code, msg = http.StatusRequestEntityTooLarge, err.Error()
 	case errors.Is(err, registration.ErrTokenInvalid), errors.Is(err, registration.ErrMalformedToken):
 		code, msg = http.StatusUnauthorized, "registration token not accepted"
 	case errors.Is(err, errBadRequest), errors.Is(err, registration.ErrInvalidFacts), errors.Is(err, pki.ErrInvalidCSR),
@@ -176,16 +188,29 @@ func (h *regHandlers) apiError(w http.ResponseWriter, r *http.Request, err error
 	writeJSON(w, code, map[string]string{"error": msg})
 }
 
-var errBadRequest = errors.New("bad request")
+var (
+	errBadRequest = errors.New("bad request")
+	errBadJSON    = fmt.Errorf("%w: invalid JSON body", errBadRequest)
+	errTooLarge   = errors.New("request body too large")
+)
 
-// decode reads a size-limited JSON body with no unknown fields.
-func decode(w http.ResponseWriter, r *http.Request, v any) error {
+// decode reads one size-limited JSON value with no unknown fields and nothing
+// after it. Decoder details are logged, not returned to the caller.
+func (h *regHandlers) decode(w http.ResponseWriter, r *http.Request, v any) error {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return errors.Join(errBadRequest, err)
+	err := dec.Decode(v)
+	if err == nil && dec.Decode(&struct{}{}) != io.EOF {
+		err = errors.New("trailing data after JSON value")
 	}
-	return nil
+	if err == nil {
+		return nil
+	}
+	h.o.Logger.DebugContext(r.Context(), "rejected request body", "path", r.URL.Path, "err", err)
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return errTooLarge
+	}
+	return errBadJSON
 }
 
 type regHandlers struct {
@@ -195,7 +220,7 @@ type regHandlers struct {
 
 func (h *regHandlers) register(w http.ResponseWriter, r *http.Request) {
 	var body registerJSON
-	if err := decode(w, r, &body); err != nil {
+	if err := h.decode(w, r, &body); err != nil {
 		h.apiError(w, r, err)
 		return
 	}
@@ -216,7 +241,7 @@ func (h *regHandlers) register(w http.ResponseWriter, r *http.Request) {
 
 func (h *regHandlers) status(w http.ResponseWriter, r *http.Request) {
 	var body csrJSON
-	if err := decode(w, r, &body); err != nil {
+	if err := h.decode(w, r, &body); err != nil {
 		h.apiError(w, r, err)
 		return
 	}
@@ -230,7 +255,7 @@ func (h *regHandlers) status(w http.ResponseWriter, r *http.Request) {
 
 func (h *regHandlers) certificate(w http.ResponseWriter, r *http.Request) {
 	var body csrJSON
-	if err := decode(w, r, &body); err != nil {
+	if err := h.decode(w, r, &body); err != nil {
 		h.apiError(w, r, err)
 		return
 	}
@@ -244,7 +269,7 @@ func (h *regHandlers) certificate(w http.ResponseWriter, r *http.Request) {
 
 func (h *regHandlers) createToken(w http.ResponseWriter, r *http.Request) {
 	var body tokenRequestJSON
-	if err := decode(w, r, &body); err != nil {
+	if err := h.decode(w, r, &body); err != nil {
 		h.apiError(w, r, err)
 		return
 	}
@@ -304,7 +329,7 @@ func (h *regHandlers) list(w http.ResponseWriter, r *http.Request) {
 
 func (h *regHandlers) approve(w http.ResponseWriter, r *http.Request) {
 	var body identityJSON
-	if err := decode(w, r, &body); err != nil {
+	if err := h.decode(w, r, &body); err != nil {
 		h.apiError(w, r, err)
 		return
 	}

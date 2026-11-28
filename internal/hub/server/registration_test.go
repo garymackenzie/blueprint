@@ -200,11 +200,21 @@ func TestRegistrationBadBodies(t *testing.T) {
 		"not json":      `nope`,
 		"unknown field": `{"csr":"AQID","admin":true}`,
 		"bad base64":    `{"csr":"***"}`,
-		"too large":     `{"csr":"` + strings.Repeat("A", maxJSONBody) + `"}`,
+		"wrong type":    `{"csr":5}`,
+		"trailing data": `{"csr":"AQID"}{"csr":"AQID"}`,
+		"trailing junk": `{"csr":"AQID"} x`,
 	} {
-		if rec := call(t, h, http.MethodPost, "/v1/register/status", body, false); rec.Code != http.StatusBadRequest {
+		rec := call(t, h, http.MethodPost, "/v1/register/status", body, false)
+		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: code %d", name, rec.Code)
 		}
+		if strings.Contains(rec.Body.String(), "json:") || strings.Contains(rec.Body.String(), "uint8") {
+			t.Errorf("%s: decoder detail leaked: %s", name, rec.Body)
+		}
+	}
+	rec := call(t, h, http.MethodPost, "/v1/register/status", `{"csr":"`+strings.Repeat("A", maxJSONBody)+`"}`, false)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("too large: code %d", rec.Code)
 	}
 }
 
@@ -328,5 +338,33 @@ func TestModeAndIdentityHelpers(t *testing.T) {
 	}
 	if principalName(context.Background()) != "unknown" {
 		t.Error("missing principal")
+	}
+}
+
+func TestAgentViewHidesReasonAndPendingIdentity(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		status       registration.Status
+		showIdentity bool
+	}{
+		{registration.StatusPending, false},
+		{registration.StatusRejected, false},
+		{registration.StatusApproved, true},
+		{registration.StatusIssued, true},
+	} {
+		f := &fakeRegistrar{reg: registration.Registration{
+			Status: tt.status, Reason: "rejected by alice; identity retail/store-1//till-1 already assigned",
+			Identity: &agentv1.Identity{Fleet: "retail", Site: "store-9", Node: "secret-node"},
+		}}
+		for _, path := range []string{"/v1/register", "/v1/register/status"} {
+			rec := call(t, regServer(f), http.MethodPost, path, `{"csr":"AQID"}`, false)
+			body := rec.Body.String()
+			if rec.Code != http.StatusOK || strings.Contains(body, "alice") || strings.Contains(body, "till-1") || !strings.Contains(body, `"message"`) {
+				t.Errorf("%s %s: %d %s", tt.status, path, rec.Code, body)
+			}
+			if strings.Contains(body, "secret-node") != tt.showIdentity {
+				t.Errorf("%s %s: identity shown=%v, want %v", tt.status, path, !tt.showIdentity, tt.showIdentity)
+			}
+		}
 	}
 }
