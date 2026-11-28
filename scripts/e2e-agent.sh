@@ -30,6 +30,12 @@ if [[ "$(kubectl auth can-i get secrets --all-namespaces --as "${sa}")" != "no" 
   exit 1
 fi
 [[ "$(kubectl auth can-i list pods --all-namespaces --as "${sa}")" == "yes" ]]
+# Its own identity Secret only (ADR-0008): get/patch by name, nothing else.
+[[ "$(kubectl auth can-i get secret/bp-agent-identity -n "${ns}" --as "${sa}")" == "yes" ]]
+[[ "$(kubectl auth can-i patch secret/bp-agent-identity -n "${ns}" --as "${sa}")" == "yes" ]]
+[[ "$(kubectl auth can-i get secret/some-other-secret -n "${ns}" --as "${sa}")" == "no" ]]
+[[ "$(kubectl auth can-i list secrets -n "${ns}" --as "${sa}")" == "no" ]]
+[[ "$(kubectl auth can-i delete secret/bp-agent-identity -n "${ns}" --as "${sa}")" == "no" ]]
 [[ "$(kubectl auth can-i delete pods --all-namespaces --as "${sa}")" == "no" ]]
 
 echo "--- checking /metrics"

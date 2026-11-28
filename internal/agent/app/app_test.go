@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -122,8 +123,9 @@ func TestIdentityManagerSetup(t *testing.T) {
 	}
 	cluster := cfg
 	cluster.Mode, cluster.HubURL = agentv1.AgentMode_AGENT_MODE_CLUSTER, "https://hub"
-	if m, err := identityManager(cluster, log); m != nil || err != nil {
-		t.Fatalf("cluster: %v, %v", m, err)
+	cluster.Identity = &agentv1.Identity{Fleet: "retail", Site: "s", Cluster: "edge-1"}
+	if _, err := identityManager(cluster, log); err == nil {
+		t.Fatal("cluster agent outside Kubernetes should fail to build its Secret store")
 	}
 	bad := cfg
 	bad.HubURL = "ftp://hub"
@@ -198,5 +200,36 @@ func TestServeWithoutTokenKeepsServing(t *testing.T) {
 	}
 	if err = Serve(context.Background(), bad, slog.New(slog.DiscardHandler), ln2); err == nil {
 		t.Fatal("bad hub URL accepted by Serve")
+	}
+}
+
+// errStore fails every load, standing in for a Secret with broken RBAC.
+type errStore struct{ identity.FileStore }
+
+func (errStore) Load(context.Context) (identity.State, error) {
+	return identity.State{}, errors.New("forbidden")
+}
+
+func TestRunIdentityRetriesAndStops(t *testing.T) {
+	t.Parallel()
+	log := slog.New(slog.DiscardHandler)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	m := &identity.Manager{Store: errStore{}, Token: "bpr_x"}
+	if err := runIdentity(ctx, m, log); err != nil {
+		t.Fatalf("store failure should be retried until shutdown, got %v", err)
+	}
+	none := &identity.Manager{Store: identity.FileStore{Dir: t.TempDir()}}
+	if err := runIdentity(context.Background(), none, log); err != nil {
+		t.Fatalf("no token: %v", err)
+	}
+}
+
+func TestInsecureHubDisablesRegistration(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	cfg.HubURL, cfg.StateDir = "ws://hub.internal:8080/tunnel", t.TempDir()
+	if m, err := identityManager(cfg, slog.New(slog.DiscardHandler)); m != nil || err != nil {
+		t.Fatalf("plain-http hub should disable registration without failing: %v, %v", m, err)
 	}
 }

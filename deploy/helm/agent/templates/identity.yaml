@@ -1,0 +1,61 @@
+# Agent identity (ADR-0008). The agent keeps its key and certificate in one
+# Secret, created empty here; a namespaced Role lets it get and patch that
+# Secret by name and nothing else (CLAUDE.md invariant 7: it can't read any
+# other Secret, which scripts/e2e-agent.sh checks).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.identitySecret }}
+  labels:
+    {{- include "agent.labels" . | nindent 4 }}
+type: Opaque
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "agent.fullname" . }}-identity
+  labels:
+    {{- include "agent.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ .Values.identitySecret | quote }}]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "agent.fullname" . }}-identity
+  labels:
+    {{- include "agent.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "agent.fullname" . }}-identity
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "agent.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+{{- if and .Values.registration.token (not .Values.registration.tokenSecret) }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "agent.fullname" . }}-registration
+  labels:
+    {{- include "agent.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  token: {{ .Values.registration.token | quote }}
+{{- end }}
+{{- if .Values.registration.hubCA }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agent.fullname" . }}-hub-ca
+  labels:
+    {{- include "agent.labels" . | nindent 4 }}
+data:
+  hub-ca.pem: {{ .Values.registration.hubCA | quote }}
+{{- end }}

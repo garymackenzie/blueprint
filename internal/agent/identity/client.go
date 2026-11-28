@@ -34,6 +34,8 @@ var (
 	ErrStartOver = errors.New("hub no longer accepts this agent's key")
 	// ErrHub is any other failure: retry later.
 	ErrHub = errors.New("hub request failed")
+	// ErrInsecureHub: the hub URL isn't https (and not localhost).
+	ErrInsecureHub = errors.New("hub URL must use https (plain http is allowed only for localhost)")
 )
 
 // Client talks to the hub's machine-facing registration API.
@@ -64,7 +66,7 @@ func NewClient(base string, caPEM []byte) (*Client, error) {
 	// The token and certificates must never travel in clear text: plain HTTP
 	// only to a hub on this machine (tests, local labs).
 	if u.Scheme != "https" && !isLoopback(u.Hostname()) {
-		return nil, fmt.Errorf("%w: hub URL must use https (plain http is allowed only for localhost), got %q", ErrHub, base)
+		return nil, fmt.Errorf("%w: got %q", ErrInsecureHub, base)
 	}
 	return &Client{Base: strings.TrimRight(base, "/"), HTTP: &http.Client{
 		Timeout: 30 * time.Second, Transport: tr,
