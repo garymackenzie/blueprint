@@ -15,7 +15,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/garymackenzie/blueprint/internal/hub/ca"
 	"github.com/garymackenzie/blueprint/internal/hub/config"
+	"github.com/garymackenzie/blueprint/internal/hub/registration"
 	"github.com/garymackenzie/blueprint/internal/hub/server"
 	"github.com/garymackenzie/blueprint/internal/hub/store"
 	"github.com/garymackenzie/blueprint/internal/version"
@@ -66,6 +70,12 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		auth = server.StaticToken{Token: cfg.DevAPIToken}
 	}
 
+	registrar, err := newRegistrar(ctx, cfg, log, pool)
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 
@@ -75,6 +85,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 			Registry:  reg,
 			Auth:      auth,
 			Readiness: map[string]server.ReadinessCheck{"postgres": pool.Ping},
+			Registrar: registrar,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -103,4 +114,26 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		return nil
 	})
 	return g.Wait()
+}
+
+// newRegistrar loads the agent CA and returns the registration service, or nil
+// when registration is off.
+func newRegistrar(ctx context.Context, cfg config.Config, log *slog.Logger, pool *pgxpool.Pool) (server.Registrar, error) {
+	authority, err := ca.Load(cfg.CA, time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("loading agent CA: %w", err)
+	}
+	if authority == nil {
+		log.InfoContext(ctx, "machine registration disabled (no CA mode set)")
+		return nil, nil //nolint:nilnil // nil Registrar disables the routes, by design
+	}
+	if cfg.CA.Mode == ca.ModeLab {
+		log.WarnContext(ctx, "LAB CA in use: generated and stored on this hub; do not use in production", "dir", cfg.CA.Dir)
+	}
+	if cfg.AutoApprove {
+		log.WarnContext(ctx, "AUTO-APPROVE enabled: any machine with a registration token gets an identity; lab use only")
+	}
+	log.InfoContext(ctx, "machine registration enabled", "ca_mode", cfg.CA.Mode, "ca", authority.Cert.Subject.CommonName,
+		"ca_not_after", authority.Cert.NotAfter)
+	return &registration.Service{Store: &store.Registrations{Pool: pool}, CA: authority, Lab: cfg.AutoApprove}, nil
 }

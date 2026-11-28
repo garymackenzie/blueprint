@@ -23,6 +23,23 @@ database:
   # Avoid committing real credentials to values files.
   url: ""
 
+# Agent CA for machine registration (ADR-0008).
+#   off:      registration disabled (default)
+#   managed:  intermediate from `bp ca init`
+#   external: intermediate signed by your enterprise CA
+# Lab mode (hub-generated CA) is for Docker Compose only: with several replicas
+# each pod would generate a different CA.
+ca:
+  mode: "off"
+  # Secret holding the intermediate: a PEM bundle (intermediate first, then any
+  # CAs above it) and its PKCS#8 key.
+  existingSecret: ""
+  certKey: ca.crt
+  keyKey: ca.key
+
+# Approve every registration automatically. Lab use only.
+autoApprove: false
+
 log:
   level: info
   format: json

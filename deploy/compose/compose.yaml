@@ -44,8 +44,15 @@ services:
       BP_LOG_LEVEL: debug
       # Development only: enables /api with this bearer token.
       BP_DEV_API_TOKEN: dev-token
+      # Lab machine registration (ADR-0008): the hub creates its own CA on first
+      # start (kept in the hubstate volume) and approves every registration.
+      BP_CA_MODE: lab
+      BP_CA_DIR: /var/lib/bp-hub/ca
+      BP_AUTO_APPROVE: "true"
     ports:
       - "127.0.0.1:8080:8080"
+    volumes:
+      - hubstate:/var/lib/bp-hub
     depends_on:
       postgres:
         condition: service_healthy
@@ -74,3 +81,4 @@ services:
 volumes:
   pgdata:
   natsdata:
+  hubstate:

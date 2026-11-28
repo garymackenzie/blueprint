@@ -84,3 +84,30 @@ func TestRedactedDatabaseURL(t *testing.T) {
 		t.Fatal("unparseable URL should be masked")
 	}
 }
+
+func TestLoadCAAndAutoApprove(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{"BP_DATABASE_URL": dbURL}
+	c, err := Load(nil, env(base))
+	if err != nil || c.CA.Mode != "off" || c.AutoApprove {
+		t.Fatalf("defaults: %+v, %v", c.CA, err)
+	}
+	c, err = Load([]string{"--ca-mode", "lab", "--ca-dir", "/tmp/ca", "--auto-approve", "true"}, env(base))
+	if err != nil || c.CA.Mode != "lab" || c.CA.Dir != "/tmp/ca" || !c.AutoApprove {
+		t.Fatalf("lab: %+v auto=%v, %v", c.CA, c.AutoApprove, err)
+	}
+	e := map[string]string{"BP_DATABASE_URL": dbURL, "BP_CA_MODE": "external", "BP_CA_CERT": "/c.pem", "BP_CA_KEY": "/k.pem"}
+	if c, err = Load(nil, env(e)); err != nil || c.CA.CertFile != "/c.pem" || c.CA.KeyFile != "/k.pem" {
+		t.Fatalf("external from env: %+v, %v", c.CA, err)
+	}
+	for name, args := range map[string][]string{
+		"unknown mode":          {"--ca-mode", "acme"},
+		"external without file": {"--ca-mode", "external"},
+		"bad bool":              {"--ca-mode", "lab", "--auto-approve", "yes please"},
+		"auto-approve with off": {"--auto-approve", "true"},
+	} {
+		if _, err := Load(args, env(base)); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}

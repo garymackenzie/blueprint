@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"strconv"
 	"time"
+
+	"github.com/garymackenzie/blueprint/internal/hub/ca"
 )
 
 // ErrInvalid is returned when configuration is missing or malformed.
@@ -29,6 +32,11 @@ type Config struct {
 	// DevAPIToken, when set, enables a static bearer token for /api. Development
 	// only: real authentication arrives with hub RBAC (#27).
 	DevAPIToken string
+	// CA is the Blueprint CA that signs agent certificates (ADR-0008). Machine
+	// registration is enabled when its mode is not "off".
+	CA ca.Config
+	// AutoApprove approves every registration not otherwise decided (lab use).
+	AutoApprove bool
 }
 
 // Load parses args (without the program name) using getenv for BP_* defaults.
@@ -49,6 +57,13 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&c.LogFormat, "log-format", envOr("BP_LOG_FORMAT", "json"), "json|text [BP_LOG_FORMAT]")
 	fs.StringVar(&c.DevAPIToken, "dev-api-token", envOr("BP_DEV_API_TOKEN", ""), "static bearer token for /api, development only [BP_DEV_API_TOKEN]")
 
+	fs.StringVar(&c.CA.Mode, "ca-mode", envOr("BP_CA_MODE", ca.ModeOff), "agent CA: off|lab|managed|external [BP_CA_MODE]")
+	fs.StringVar(&c.CA.Dir, "ca-dir", envOr("BP_CA_DIR", "/var/lib/bp-hub/ca"), "lab CA directory, created on first start [BP_CA_DIR]")
+	fs.StringVar(&c.CA.CertFile, "ca-cert", envOr("BP_CA_CERT", ""), "managed/external: intermediate CA certificate bundle (PEM) [BP_CA_CERT]")
+	fs.StringVar(&c.CA.KeyFile, "ca-key", envOr("BP_CA_KEY", ""), "managed/external: intermediate CA key (PKCS#8 PEM) [BP_CA_KEY]")
+	autoApprove := envOr("BP_AUTO_APPROVE", "false")
+	fs.StringVar(&autoApprove, "auto-approve", autoApprove, "approve every registration automatically, lab only [BP_AUTO_APPROVE]")
+
 	shutdown := envOr("BP_SHUTDOWN_TIMEOUT", "15s")
 	fs.StringVar(&shutdown, "shutdown-timeout", shutdown, "graceful shutdown timeout [BP_SHUTDOWN_TIMEOUT]")
 
@@ -64,6 +79,10 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("%w: shutdown timeout %q must be a positive duration", ErrInvalid, shutdown)
 	}
 	c.ShutdownTimeout = d
+
+	if c.AutoApprove, err = strconv.ParseBool(autoApprove); err != nil {
+		return Config{}, fmt.Errorf("%w: auto-approve %q must be true or false", ErrInvalid, autoApprove)
+	}
 
 	if err := c.validate(); err != nil {
 		return Config{}, err
@@ -81,6 +100,12 @@ func (c Config) validate() error {
 	u, err := url.Parse(c.DatabaseURL)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
 		return fmt.Errorf("%w: database URL must be a postgres:// URL", ErrInvalid)
+	}
+	if err := c.CA.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if c.AutoApprove && c.CA.Mode == ca.ModeOff {
+		return fmt.Errorf("%w: auto-approve needs registration enabled (set a CA mode)", ErrInvalid)
 	}
 	return nil
 }
