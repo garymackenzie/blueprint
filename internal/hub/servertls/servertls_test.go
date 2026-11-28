@@ -195,3 +195,37 @@ func TestLetsEncryptModeConfig(t *testing.T) {
 		t.Fatal("certificate requested for a host not in the allow-list")
 	}
 }
+
+// Near the CA's expiry, certificates are short (capped at the CA) and must
+// still be reused rather than reissued on every handshake.
+func TestBlueprintModeNearCAExpiry(t *testing.T) {
+	t.Parallel()
+	root, err := pki.NewRootCA("root", pki.RootValidity, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inter, err := root.NewIntermediate("inter", 5*24*time.Hour, start) // expires in 5 days
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(root.Cert)
+	clock := start
+	cfg, err := Build(Config{Mode: ModeBlueprint, Hostnames: []string{"hub.lab"}}, inter, func() time.Time { return clock }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := handshake(t, cfg, roots, "hub.lab", clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(time.Hour)
+	again, err := handshake(t, cfg, roots, "hub.lab", clock)
+	if err != nil || !again.Equal(first) {
+		t.Fatalf("reissued on every handshake near CA expiry: %v", err)
+	}
+	clock = first.NotBefore.Add(first.NotAfter.Sub(first.NotBefore)*2/3 + time.Minute)
+	if later, laterErr := handshake(t, cfg, roots, "hub.lab", clock); laterErr != nil || later.Equal(first) {
+		t.Fatalf("not renewed after two thirds of its life: %v", laterErr)
+	}
+}

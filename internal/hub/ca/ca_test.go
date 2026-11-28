@@ -364,3 +364,33 @@ func TestLabDirectoryIsAFile(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A hub that finds the lock held waits for the other hub to finish, then loads
+// the CA it created (deterministic, rather than relying on concurrent starts).
+func TestLabWaitsForLockHolder(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	created, err := Load(Config{Mode: ModeLab, Dir: dir}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(dir, lockFile)
+	if err = os.WriteFile(lock, nil, 0o600); err != nil { // another hub holds the lock
+		t.Fatal(err)
+	}
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		_ = os.Remove(lock)
+		close(released)
+	}()
+	start := time.Now()
+	got, err := Load(Config{Mode: ModeLab, Dir: dir}, now)
+	<-released
+	if err != nil || !got.Cert.Equal(created.Cert) {
+		t.Fatalf("after waiting: %v", err)
+	}
+	if time.Since(start) < 250*time.Millisecond {
+		t.Fatal("did not wait for the lock holder")
+	}
+}

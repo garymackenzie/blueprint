@@ -89,7 +89,7 @@ func Build(c Config, ca *pki.CA, now func() time.Time, log *slog.Logger) (*tls.C
 		if ca == nil {
 			return nil, fmt.Errorf("%w: blueprint TLS mode needs the agent CA (set a CA mode)", ErrConfig)
 		}
-		s := &selfIssued{ca: ca, hosts: c.Hostnames, now: now}
+		s := &selfIssued{ca: ca, hosts: c.Hostnames, now: now, log: log}
 		if _, err := s.get(nil); err != nil {
 			return nil, err
 		}
@@ -125,15 +125,17 @@ type selfIssued struct {
 	hosts []string
 	now   func() time.Time
 
-	mu   sync.Mutex
-	cert *tls.Certificate
+	mu      sync.Mutex
+	cert    *tls.Certificate
+	renewAt time.Time
+	log     *slog.Logger
 }
 
 func (s *selfIssued) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	if s.cert != nil && now.Before(s.cert.Leaf.NotAfter.Add(-serverValidity/3)) {
+	if s.cert != nil && now.Before(s.renewAt) {
 		return s.cert, nil
 	}
 	key, err := pki.NewKey()
@@ -149,7 +151,17 @@ func (s *selfIssued) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	for _, crt := range chain {
 		c.Certificate = append(c.Certificate, crt.Raw)
 	}
-	s.cert = c
+	// Renew after two thirds of the lifetime actually issued (the CA caps it
+	// at its own expiry), and never more often than every minute.
+	life := leaf.NotAfter.Sub(leaf.NotBefore)
+	s.cert, s.renewAt = c, leaf.NotBefore.Add(life*2/3)
+	if minNext := now.Add(time.Minute); s.renewAt.Before(minNext) {
+		s.renewAt = minNext
+	}
+	if life < serverValidity && s.log != nil {
+		s.log.Warn("agent CA expires soon: hub server certificate is short-lived; rotate the intermediate",
+			"ca_not_after", s.ca.Cert.NotAfter)
+	}
 	return c, nil
 }
 
