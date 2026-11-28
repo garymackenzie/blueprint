@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,7 +22,9 @@ import (
 	"github.com/garymackenzie/blueprint/internal/hub/config"
 	"github.com/garymackenzie/blueprint/internal/hub/registration"
 	"github.com/garymackenzie/blueprint/internal/hub/server"
+	"github.com/garymackenzie/blueprint/internal/hub/servertls"
 	"github.com/garymackenzie/blueprint/internal/hub/store"
+	"github.com/garymackenzie/blueprint/internal/pki"
 	"github.com/garymackenzie/blueprint/internal/version"
 )
 
@@ -70,10 +73,22 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		auth = server.StaticToken{Token: cfg.DevAPIToken}
 	}
 
-	registrar, err := newRegistrar(ctx, cfg, log, pool)
+	registrar, authority, err := newRegistrar(ctx, cfg, log, pool)
 	if err != nil {
 		_ = ln.Close()
 		return err
+	}
+	tlsCfg, err := servertls.Build(cfg.TLS, authority, time.Now, log)
+	if err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("configuring hub TLS: %w", err)
+	}
+	if tlsCfg != nil {
+		ln = tls.NewListener(ln, tlsCfg)
+		log.InfoContext(ctx, "serving HTTPS", "tls_mode", cfg.TLS.Mode, "hostnames", cfg.TLS.Hostnames)
+	} else if registrar != nil {
+		log.WarnContext(ctx, "machine registration over plain HTTP: tokens and certificates travel unencrypted; "+
+			"terminate TLS in front of the hub or set --tls-mode")
 	}
 
 	reg := prometheus.NewRegistry()
@@ -116,16 +131,16 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	return g.Wait()
 }
 
-// newRegistrar loads the agent CA and returns the registration service, or nil
-// when registration is off.
-func newRegistrar(ctx context.Context, cfg config.Config, log *slog.Logger, pool *pgxpool.Pool) (server.Registrar, error) {
+// newRegistrar loads the agent CA and returns the registration service and the
+// CA, or nils when registration is off.
+func newRegistrar(ctx context.Context, cfg config.Config, log *slog.Logger, pool *pgxpool.Pool) (server.Registrar, *pki.CA, error) {
 	authority, err := ca.Load(cfg.CA, time.Now())
 	if err != nil {
-		return nil, fmt.Errorf("loading agent CA: %w", err)
+		return nil, nil, fmt.Errorf("loading agent CA: %w", err)
 	}
 	if authority == nil {
 		log.InfoContext(ctx, "machine registration disabled (no CA mode set)")
-		return nil, nil //nolint:nilnil // nil Registrar disables the routes, by design
+		return nil, nil, nil // nil Registrar disables the routes, by design
 	}
 	if cfg.CA.Mode == ca.ModeLab {
 		log.WarnContext(ctx, "LAB CA in use: generated and stored on this hub; do not use in production", "dir", cfg.CA.Dir)
@@ -140,5 +155,5 @@ func newRegistrar(ctx context.Context, cfg config.Config, log *slog.Logger, pool
 		"ca_not_after", authority.Cert.NotAfter, "max_offline", cfg.MaxOffline)
 	return &registration.Service{
 		Store: &store.Registrations{Pool: pool}, CA: authority, Lab: cfg.AutoApprove, MaxOffline: cfg.MaxOffline,
-	}, nil
+	}, authority, nil
 }

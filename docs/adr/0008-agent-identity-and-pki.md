@@ -31,6 +31,11 @@ Agents run at remote sites with patchy, sometimes weeks-long connectivity, on ha
    - `blueprint` (default): issued by the Blueprint CA; agents get the CA bundle at enrolment.
    - `letsencrypt`: ACME. Agents trust the system roots, so enrolment needs only a URL and a token. Intended for labs with a public DNS name.
    - `provided`: any certificate you supply, e.g. from cert-manager or an enterprise CA.
+   - Implementation note (`--tls-mode`, default `off` for TLS terminated in front of the hub):
+     - `blueprint` certificates last 30 days and are reissued after two thirds of that; IP addresses go in the IP SAN.
+     - `letsencrypt` uses TLS-ALPN-01, so the hub must be reachable on 443 at its names; ACME is only ever asked for the configured names.
+     - `provided` files are re-read when they change, and a bad update keeps the previous pair.
+     - The Helm chart offers `off`, `blueprint` and `provided`; in Kubernetes, cert-manager plus `provided` replaces `letsencrypt`.
 
 ### Blueprint CA
 

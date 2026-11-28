@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"net/url"
 	"time"
 
@@ -225,14 +226,26 @@ func (ca *CA) IssueAgent(csr *x509.CertificateRequest, validity time.Duration, n
 	}, csr.PublicKey, validity, now)
 }
 
-// IssueServer signs a TLS server certificate for the hub (ADR-0008 "blueprint" mode).
-func (ca *CA) IssueServer(dnsNames []string, pub crypto.PublicKey, validity time.Duration, now time.Time) (*x509.Certificate, error) {
-	if len(dnsNames) == 0 {
-		return nil, fmt.Errorf("%w: server certificate needs at least one DNS name", ErrInvalidCert)
+// IssueServer signs a TLS server certificate for the hub (ADR-0008 "blueprint"
+// mode). names may be DNS names or IP addresses.
+func (ca *CA) IssueServer(names []string, pub crypto.PublicKey, validity time.Duration, now time.Time) (*x509.Certificate, error) {
+	if len(names) == 0 {
+		return nil, fmt.Errorf("%w: server certificate needs at least one DNS name or IP address", ErrInvalidCert)
+	}
+	// IP addresses go in the IP SAN (labs often reach the hub by address).
+	var dnsNames []string
+	var ips []net.IP
+	for _, n := range names {
+		if ip := net.ParseIP(n); ip != nil {
+			ips = append(ips, ip)
+		} else {
+			dnsNames = append(dnsNames, n)
+		}
 	}
 	return ca.issue(&x509.Certificate{
-		Subject:     pkix.Name{CommonName: dnsNames[0]},
+		Subject:     pkix.Name{CommonName: names[0]},
 		DNSNames:    dnsNames,
+		IPAddresses: ips,
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}, pub, validity, now)

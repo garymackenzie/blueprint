@@ -10,6 +10,7 @@ Adding a dependency means adding a row here, with a justification, in the same P
 | `github.com/jackc/pgx/v5` v5.13.0 | hub | Postgres driver + pool (#15) |
 | `github.com/prometheus/client_golang` v1.25.0 | hub only | Metrics; the agent uses hand-rolled exposition to protect its footprint (#15/#16) |
 | `github.com/google/go-cmp` | tests | Readable diffs in table tests |
+| `golang.org/x/crypto` (`acme/autocert`) v0.59.0 | hub only | Let's Encrypt for the hub certificate (ADR-0008 `letsencrypt` mode): the Go team's ACME client, TLS-ALPN-01, no CGO |
 
 ## Pre-approved for upcoming phases (add a row when first used)
 
