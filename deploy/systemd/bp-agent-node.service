@@ -38,7 +38,7 @@ CPUQuota=50%
 StateDirectory=blueprint/identity
 StateDirectoryMode=0700
 RuntimeDirectory=bp-agent
-RuntimeDirectoryMode=0755
+RuntimeDirectoryMode=0700
 
 # Sandbox
 DynamicUser=yes

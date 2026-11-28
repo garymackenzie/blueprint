@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -55,7 +57,20 @@ func NewClient(base string, caPEM []byte) (*Client, error) {
 		tr.TLSClientConfig.RootCAs = pool
 	}
 	tr.MaxIdleConns, tr.IdleConnTimeout = 1, 30*time.Second
-	return &Client{Base: strings.TrimRight(base, "/"), HTTP: &http.Client{Timeout: 30 * time.Second, Transport: tr}}, nil
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("%w: hub URL %q", ErrHub, base)
+	}
+	// The token and certificates must never travel in clear text: plain HTTP
+	// only to a hub on this machine (tests, local labs).
+	if u.Scheme != "https" && !isLoopback(u.Hostname()) {
+		return nil, fmt.Errorf("%w: hub URL must use https (plain http is allowed only for localhost), got %q", ErrHub, base)
+	}
+	return &Client{Base: strings.TrimRight(base, "/"), HTTP: &http.Client{
+		Timeout: 30 * time.Second, Transport: tr,
+		// Never follow redirects: one to http would resend the token in clear text.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}, nil
 }
 
 // Status is the hub's view of a registration.
@@ -186,4 +201,12 @@ func (c *Client) post(ctx context.Context, path string, body, out any) error {
 		sentinel = ErrConflict
 	}
 	return fmt.Errorf("%w: %s %d %s", sentinel, path, resp.StatusCode, e.Error)
+}
+
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

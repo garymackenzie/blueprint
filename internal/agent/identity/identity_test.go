@@ -34,6 +34,7 @@ type fakeHub struct {
 	currentKey   string
 	registers    int
 	failRenew    error
+	dropReplies  int // renewals the hub records but whose reply is lost
 	now          func() time.Time
 }
 
@@ -140,6 +141,10 @@ func (h *fakeHub) Renew(_ context.Context, current, next crypto.Signer, id *agen
 		return nil, ErrStartOver
 	}
 	h.currentKey, _ = pki.Fingerprint(next.Public())
+	if h.dropReplies > 0 {
+		h.dropReplies--
+		return nil, ErrHub // recorded, but the agent never hears back
+	}
 	return h.issue(next, id)
 }
 
@@ -500,4 +505,70 @@ func TestManagerWaitingPaths(t *testing.T) {
 			t.Fatalf("err=%v got=%d", err, got)
 		}
 	})
+}
+
+// The hub records a renewal but the reply is lost: the agent must not lose its
+// identity (it saved the next key before asking, and proves it on retry).
+func TestManagerSurvivesLostRenewalReply(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	clk := &clock{now: t0, cancel: cancel}
+	hub := newFakeHub(t, clk.Now)
+	store := FileStore{Dir: t.TempDir()}
+	got := 0
+	m := &Manager{
+		Store: store, Hub: hub, Token: "bpr_good", Now: clk.Now, Sleep: clk.Sleep,
+		OnIdentity: func(State) {
+			got++
+			if got == 1 {
+				hub.mu.Lock()
+				hub.dropReplies = 1
+				hub.mu.Unlock()
+			}
+			if got == 2 {
+				cancel()
+			}
+		},
+	}
+	if err := m.Run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("run: %v", err)
+	}
+	if got != 2 || hub.registers != 1 {
+		t.Fatalf("identity lost after a dropped reply: got=%d registers=%d", got, hub.registers)
+	}
+	st, err := store.Load(ctx)
+	if err != nil || st.Next != nil || fp(t, st.Key) != hub.currentKey {
+		t.Fatalf("stored state after recovery: %v", err)
+	}
+}
+
+func TestClientRefusesPlainHTTP(t *testing.T) {
+	t.Parallel()
+	for _, ok := range []string{"https://hub.example.com", "http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080"} {
+		if _, err := NewClient(ok, nil); err != nil {
+			t.Errorf("%s refused: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"http://hub.example.com", "http://10.0.0.5:8080", "not a url"} {
+		if _, err := NewClient(bad, nil); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+	// Redirects are not followed (one to http would resend the token).
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://example.com/steal", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	c, err := NewClient(srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := pki.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Register(context.Background(), "bpr_x", agentv1.AgentMode_AGENT_MODE_NODE, key, Facts{}); !errors.Is(err, ErrHub) {
+		t.Fatalf("redirect: %v", err)
+	}
 }

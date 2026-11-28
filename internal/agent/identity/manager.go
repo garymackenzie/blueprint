@@ -91,11 +91,10 @@ func (m *Manager) Run(ctx context.Context) error {
 	m.defaults()
 	for {
 		st, err := m.obtain(ctx)
-		if err != nil {
-			return err
+		if err == nil {
+			m.OnIdentity(st)
+			err = m.keepRenewed(ctx, st)
 		}
-		m.OnIdentity(st)
-		err = m.keepRenewed(ctx, st)
 		if !errors.Is(err, ErrStartOver) {
 			return err
 		}
@@ -146,6 +145,9 @@ func (m *Manager) register(ctx context.Context, st State) (State, error) {
 				if doneErr == nil {
 					return done, nil
 				}
+				if errors.Is(doneErr, ErrStartOver) {
+					return State{}, doneErr
+				}
 				err = doneErr
 			case "rejected", "revoked", "retired":
 				m.Log.ErrorContext(ctx, "registration refused by the hub; an administrator must act",
@@ -190,21 +192,24 @@ func (m *Manager) collect(ctx context.Context, st State, status Status) (State, 
 		return State{}, fmt.Errorf("%w: approved without an identity", ErrHub)
 	}
 	chain, err := m.Hub.Certificate(ctx, st.Key, id)
-	if errors.Is(err, ErrConflict) && status.Status == "issued" {
-		next, keyErr := pki.NewKey()
-		if keyErr != nil {
-			return State{}, keyErr
+	switch {
+	case errors.Is(err, ErrConflict) && status.Status == "issued":
+		// Issued before but never saved (crash): renew with the saved key.
+		renewed, renewErr := m.renew(ctx, st, id)
+		if renewErr != nil {
+			return State{}, renewErr
 		}
-		if chain, err = m.Hub.Renew(ctx, st.Key, next, id); err == nil {
-			st.Key = next
+		st, chain = renewed, renewed.Chain
+	case err != nil:
+		return State{}, err
+	default:
+		if err = checkChain(chain, st.Key, id); err != nil {
+			return State{}, err
 		}
-	}
-	if err != nil {
-		return State{}, err
-	}
-	st.Chain = chain
-	if err = m.Store.Save(ctx, st); err != nil {
-		return State{}, err
+		st.Chain = chain
+		if err = m.Store.Save(ctx, st); err != nil {
+			return State{}, err
+		}
 	}
 	m.Log.InfoContext(ctx, "identity issued", "fleet", id.GetFleet(), "site", id.GetSite(),
 		"cluster", id.GetCluster(), "node", id.GetNode(), "not_after", chain[0].NotAfter)
@@ -223,7 +228,11 @@ func (m *Manager) keepRenewed(ctx context.Context, st State) error {
 				return err
 			}
 		}
-		next, err := m.renew(ctx, st)
+		id, _, ok := st.Identity()
+		if !ok {
+			return fmt.Errorf("%w: stored certificate has no identity", ErrStartOver)
+		}
+		next, err := m.renew(ctx, st, id)
 		if err != nil {
 			return err
 		}
@@ -232,34 +241,70 @@ func (m *Manager) keepRenewed(ctx context.Context, st State) error {
 	}
 }
 
-// renew rotates to a new key, retrying transient failures with backoff.
-func (m *Manager) renew(ctx context.Context, st State) (State, error) {
-	id, _, ok := st.Identity()
-	if !ok {
-		return State{}, fmt.Errorf("%w: stored certificate has no identity", ErrStartOver)
-	}
+// renew rotates to a new key, retrying transient failures with backoff. The
+// next key is saved before the request: if the reply is lost, the hub may
+// already hold it, so a refused retry is attempted once more proving the
+// saved next key instead (ADR-0008 renewal).
+func (m *Manager) renew(ctx context.Context, st State, id *agentv1.Identity) (State, error) {
 	wait := m.Backoff.Min
+	promoted := false
 	for {
-		next, err := pki.NewKey()
-		if err != nil {
-			return State{}, err
-		}
-		chain, err := m.Hub.Renew(ctx, st.Key, next, id)
-		if err == nil {
-			renewed := State{Key: next, Chain: chain}
-			if err = m.Store.Save(ctx, renewed); err != nil {
+		if st.Next == nil {
+			next, err := pki.NewKey()
+			if err != nil {
 				return State{}, err
 			}
-			m.Log.InfoContext(ctx, "certificate renewed", "not_after", chain[0].NotAfter)
-			return renewed, nil
+			st.Next = next
+			if err = m.Store.Save(ctx, st); err != nil {
+				return State{}, err
+			}
+		}
+		chain, err := m.Hub.Renew(ctx, st.Key, st.Next, id)
+		if err == nil {
+			if err = checkChain(chain, st.Next, id); err == nil {
+				renewed := State{Key: st.Next, Chain: chain}
+				if err = m.Store.Save(ctx, renewed); err != nil {
+					return State{}, err
+				}
+				m.Log.InfoContext(ctx, "certificate renewed", "not_after", chain[0].NotAfter)
+				return renewed, nil
+			}
+		}
+		if errors.Is(err, ErrStartOver) && !promoted {
+			// Perhaps an earlier reply was lost and the hub already moved to Next.
+			promoted = true
+			st = State{Key: st.Next, Chain: st.Chain}
+			continue
 		}
 		if errors.Is(err, ErrStartOver) {
 			return State{}, err
 		}
-		m.Log.WarnContext(ctx, "renewal failed; retrying", "err", err, "expires", st.Chain[0].NotAfter)
+		m.Log.WarnContext(ctx, "renewal failed; retrying", "err", err)
 		if err = m.Sleep(ctx, wait); err != nil {
 			return State{}, err
 		}
 		wait = min(wait*2, 5*time.Minute)
 	}
+}
+
+// checkChain makes sure the hub returned a certificate for the key we hold
+// and exactly the identity we asked for, before it is saved.
+func checkChain(chain []*x509.Certificate, key crypto.Signer, id *agentv1.Identity) error {
+	if len(chain) == 0 {
+		return fmt.Errorf("%w: empty certificate chain", ErrHub)
+	}
+	want, err := pki.Fingerprint(key.Public())
+	if err != nil {
+		return err
+	}
+	got, err := pki.Fingerprint(chain[0].PublicKey)
+	if err != nil || got != want {
+		return fmt.Errorf("%w: certificate is not for this agent's key", ErrHub)
+	}
+	st := State{Chain: chain}
+	if gotID, _, ok := st.Identity(); !ok || gotID.GetFleet() != id.GetFleet() || gotID.GetSite() != id.GetSite() ||
+		gotID.GetCluster() != id.GetCluster() || gotID.GetNode() != id.GetNode() {
+		return fmt.Errorf("%w: certificate is not for the requested identity", ErrHub)
+	}
+	return nil
 }
