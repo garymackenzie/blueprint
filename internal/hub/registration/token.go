@@ -85,8 +85,8 @@ type Token struct {
 // Every failure returns ErrTokenInvalid so callers can't tell an attacker which
 // check failed.
 func (t Token) Check(secretHash []byte, now time.Time) error {
-	if subtle.ConstantTimeCompare(secretHash, t.SecretHash) != 1 {
-		return ErrTokenInvalid
+	if err := t.VerifySecret(secretHash); err != nil {
+		return err
 	}
 	switch {
 	case !t.RevokedAt.IsZero():
@@ -95,6 +95,16 @@ func (t Token) Check(secretHash []byte, now time.Time) error {
 		return fmt.Errorf("%w: expired", ErrTokenInvalid)
 	case t.MaxUses > 0 && t.Uses >= t.MaxUses:
 		return fmt.Errorf("%w: use limit reached", ErrTokenInvalid)
+	}
+	return nil
+}
+
+// VerifySecret checks only the secret, in constant time. It is used when a
+// machine retries a registration it has already made, which must keep working
+// after the token is used up, expires or is revoked.
+func (t Token) VerifySecret(secretHash []byte) error {
+	if subtle.ConstantTimeCompare(secretHash, t.SecretHash) != 1 {
+		return ErrTokenInvalid
 	}
 	return nil
 }

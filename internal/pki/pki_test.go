@@ -443,3 +443,48 @@ func TestLoadCARejectsUnencodableKeys(t *testing.T) {
 		t.Fatalf("unencodable cert key: %v", err)
 	}
 }
+
+func TestRegistrationCSR(t *testing.T) {
+	t.Parallel()
+	fatal := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	key, err := NewKey()
+	fatal(err)
+	der, err := NewRegistrationCSR(key)
+	fatal(err)
+	pub, err := ParseRegistrationCSR(der)
+	fatal(err)
+	a, err := Fingerprint(pub)
+	fatal(err)
+	b, err := Fingerprint(key.Public())
+	fatal(err)
+	if a != b {
+		t.Fatal("registration CSR key does not match")
+	}
+	// An identity CSR is not a registration CSR, and vice versa.
+	idCSR, err := NewCSR(key, nodeID())
+	fatal(err)
+	if _, err = ParseRegistrationCSR(idCSR); !errors.Is(err, ErrInvalidCSR) {
+		t.Fatalf("identity CSR accepted as registration: %v", err)
+	}
+	if _, _, _, err = ParseCSR(der); !errors.Is(err, ErrInvalidCSR) {
+		t.Fatalf("registration CSR accepted as identity CSR: %v", err)
+	}
+	tampered := append([]byte{}, der...)
+	tampered[len(tampered)-5] ^= 0xff
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	fatal(err)
+	rsaDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: RegistrationCN}}, rsaKey)
+	fatal(err)
+	wrongCN, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "x"}}, key)
+	fatal(err)
+	for name, bad := range map[string][]byte{"garbage": []byte("x"), "tampered": tampered, "rsa": rsaDER, "wrong CN": wrongCN} {
+		if _, err := ParseRegistrationCSR(bad); !errors.Is(err, ErrInvalidCSR) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}

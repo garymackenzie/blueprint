@@ -382,3 +382,39 @@ func ParseKeyPEM(data []byte) (crypto.Signer, error) {
 	}
 	return s, nil
 }
+
+// RegistrationCN is the subject of a registration CSR: a proof of key
+// possession sent before the machine has an identity (ADR-0008).
+const RegistrationCN = "blueprint-registration"
+
+// NewRegistrationCSR builds a CSR with no SANs whose only purpose is to prove
+// the registering machine holds key.
+func NewRegistrationCSR(key crypto.Signer) ([]byte, error) {
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject:            pkix.Name{CommonName: RegistrationCN},
+		SignatureAlgorithm: x509.ECDSAWithSHA256,
+	}, key)
+	if err != nil {
+		return nil, fmt.Errorf("creating registration CSR: %w", err)
+	}
+	return der, nil
+}
+
+// ParseRegistrationCSR checks a registration CSR (valid self-signature, P-256
+// key, the registration subject, no SANs) and returns its public key.
+func ParseRegistrationCSR(der []byte) (crypto.PublicKey, error) {
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidCSR, err)
+	}
+	if sigErr := csr.CheckSignature(); sigErr != nil {
+		return nil, fmt.Errorf("%w: bad signature: %w", ErrInvalidCSR, sigErr)
+	}
+	if keyErr := requireP256(csr.PublicKey); keyErr != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidCSR, keyErr)
+	}
+	if csr.Subject.CommonName != RegistrationCN || len(csr.URIs)+len(csr.DNSNames)+len(csr.IPAddresses)+len(csr.EmailAddresses) > 0 {
+		return nil, fmt.Errorf("%w: not a registration request", ErrInvalidCSR)
+	}
+	return csr.PublicKey, nil
+}
