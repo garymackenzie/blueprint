@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
@@ -484,6 +485,53 @@ func TestRegistrationCSR(t *testing.T) {
 	fatal(err)
 	for name, bad := range map[string][]byte{"garbage": []byte("x"), "tampered": tampered, "rsa": rsaDER, "wrong CN": wrongCN} {
 		if _, err := ParseRegistrationCSR(bad); !errors.Is(err, ErrInvalidCSR) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestRenewalSignature(t *testing.T) {
+	t.Parallel()
+	fatal := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	cur, err := NewKey()
+	fatal(err)
+	next, err := NewKey()
+	fatal(err)
+	csr, err := NewCSR(next, nodeID())
+	fatal(err)
+	sig, err := SignRenewal(cur, csr)
+	fatal(err)
+	curPKIX, err := x509.MarshalPKIXPublicKey(cur.Public())
+	fatal(err)
+	nextPKIX, err := x509.MarshalPKIXPublicKey(next.Public())
+	fatal(err)
+	if err = VerifyRenewal(curPKIX, csr, sig); err != nil {
+		t.Fatalf("valid renewal: %v", err)
+	}
+	otherCSR, err := NewCSR(cur, nodeID())
+	fatal(err)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	fatal(err)
+	rsaPKIX, err := x509.MarshalPKIXPublicKey(rsaKey.Public())
+	fatal(err)
+	// A plain ECDSA signature over the CSR (no renewal context) must not verify.
+	digest := sha256.Sum256(csr)
+	raw, err := ecdsa.SignASN1(rand.Reader, cur, digest[:])
+	fatal(err)
+	for name, tt := range map[string]struct{ pub, csr, sig []byte }{
+		"signed by another key":   {nextPKIX, csr, sig},
+		"signature for other CSR": {curPKIX, otherCSR, sig},
+		"no context separator":    {curPKIX, csr, raw},
+		"garbage recorded key":    {[]byte("x"), csr, sig},
+		"non-ECDSA recorded key":  {rsaPKIX, csr, sig},
+		"empty signature":         {curPKIX, csr, nil},
+	} {
+		if err := VerifyRenewal(tt.pub, tt.csr, tt.sig); !errors.Is(err, ErrInvalidCSR) {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}

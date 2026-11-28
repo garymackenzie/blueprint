@@ -22,8 +22,8 @@ type Registrar interface {
 	Register(ctx context.Context, req registration.RegisterRequest) (registration.Registration, error)
 	Status(ctx context.Context, csr []byte) (registration.Registration, error)
 	Issue(ctx context.Context, csr []byte) ([]*x509.Certificate, error)
-	Renew(ctx context.Context, csr []byte) ([]*x509.Certificate, error)
-	RevokeAgent(ctx context.Context, identity *agentv1.Identity) error
+	Renew(ctx context.Context, req registration.RenewRequest) ([]*x509.Certificate, error)
+	RevokeAgent(ctx context.Context, identity *agentv1.Identity, by string) error
 	CreateToken(ctx context.Context, t registration.Token, description string) (string, registration.Token, error)
 	RevokeToken(ctx context.Context, id string) error
 	List(ctx context.Context, status registration.Status) ([]registration.Registration, error)
@@ -73,6 +73,13 @@ type registerJSON struct {
 
 type csrJSON struct {
 	CSR []byte `json:"csr"`
+}
+
+// renewJSON is the body of POST /v1/renew: an identity CSR for a new key and
+// pki.SignRenewal over it by the agent's current key (both base64).
+type renewJSON struct {
+	CSR       []byte `json:"csr"`
+	Signature []byte `json:"signature"`
 }
 
 // agentRegistrationJSON is what a registering machine sees. Its caller is
@@ -169,6 +176,10 @@ type tokenResponseJSON struct {
 func (h *regHandlers) apiError(w http.ResponseWriter, r *http.Request, err error) {
 	code, msg := http.StatusInternalServerError, "internal error"
 	switch {
+	case errors.Is(err, registration.ErrRenewalProof):
+		code, msg = http.StatusForbidden, registration.ErrRenewalProof.Error()
+	case errors.Is(err, registration.ErrKeyReuse):
+		code, msg = http.StatusBadRequest, registration.ErrKeyReuse.Error()
 	case errors.Is(err, errTooLarge):
 		code, msg = http.StatusRequestEntityTooLarge, err.Error()
 	case errors.Is(err, registration.ErrTokenInvalid), errors.Is(err, registration.ErrMalformedToken):
@@ -286,12 +297,16 @@ func (h *regHandlers) certificate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *regHandlers) renew(w http.ResponseWriter, r *http.Request) {
-	var body csrJSON
+	var body renewJSON
 	if err := h.decode(w, r, &body); err != nil {
 		h.apiError(w, r, err)
 		return
 	}
-	chain, err := h.reg.Renew(r.Context(), body.CSR)
+	chain, err := h.reg.Renew(r.Context(), registration.RenewRequest{CSR: body.CSR, Signature: body.Signature})
+	if errors.Is(err, registration.ErrRenewalProof) {
+		// A stale key (another renewal won) may mean a copied key: worth a look.
+		h.o.Logger.WarnContext(r.Context(), "renewal refused: not signed by the current key")
+	}
 	if err != nil {
 		h.apiError(w, r, err)
 		return
@@ -306,7 +321,7 @@ func (h *regHandlers) revokeAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := &agentv1.Identity{Fleet: body.Fleet, Site: body.Site, Cluster: body.Cluster, Node: body.Node}
-	if err := h.reg.RevokeAgent(r.Context(), id); err != nil {
+	if err := h.reg.RevokeAgent(r.Context(), id, principalName(r.Context())); err != nil {
 		h.apiError(w, r, err)
 		return
 	}

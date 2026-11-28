@@ -25,7 +25,8 @@ type memStore struct {
 	regs      []*Registration
 	inventory []InventoryEntry
 	issued    map[string]string // registration ID -> cert serial
-	agents    map[string]*Agent // key fingerprint -> agent
+	agents    map[string]*Agent // IdentityKey -> agent (one row per identity, like Postgres)
+	revoked   []string          // revocation history: "identity fingerprint status"
 	failIssue error
 }
 
@@ -57,7 +58,8 @@ func (m *memStore) identityTaken(id *agentv1.Identity, fp string) bool {
 			return true
 		}
 	}
-	return false
+	a, ok := m.agents[IdentityKey(id)]
+	return ok && a.KeyFingerprint != fp && a.RevokedAt.IsZero()
 }
 
 func (m *memStore) Register(_ context.Context, tokenID string, check CheckFunc, nr NewRegistration, decide DecideFunc) (Registration, error) {
@@ -100,7 +102,7 @@ func (m *memStore) Register(_ context.Context, tokenID string, check CheckFunc, 
 	}
 	conflict := false
 	for _, r := range m.regs {
-		if r.Status != StatusRejected && hw(r.Facts.Serial, r.Facts.MACs) {
+		if r.Status != StatusRejected && r.Status != StatusRetired && hw(r.Facts.Serial, r.Facts.MACs) {
 			conflict = true
 		}
 	}
@@ -193,66 +195,69 @@ func (m *memStore) RecordIssued(_ context.Context, reg Registration, serial stri
 		return m.failIssue
 	}
 	for _, r := range m.regs {
-		if r.ID == reg.ID {
-			if r.Status != StatusApproved {
-				return ErrWrongState
-			}
-			for _, a := range m.agents {
-				if IdentityKey(a.Identity) == IdentityKey(reg.Identity) && a.KeyFingerprint != reg.KeyFingerprint && a.RevokedAt.IsZero() {
-					return ErrIdentityTaken
-				}
-			}
-			r.Status = StatusIssued
-			m.issued[reg.ID] = serial
-			m.agents[reg.KeyFingerprint] = &Agent{
-				Identity: reg.Identity, Mode: reg.Mode, KeyFingerprint: reg.KeyFingerprint,
-				CertSerial: serial, CertNotAfter: notAfter,
-			}
-			return nil
+		if r.ID != reg.ID {
+			continue
 		}
+		if r.Status != StatusApproved {
+			return ErrWrongState
+		}
+		key := IdentityKey(reg.Identity)
+		if a, ok := m.agents[key]; ok && a.KeyFingerprint != reg.KeyFingerprint && a.RevokedAt.IsZero() {
+			return ErrIdentityTaken
+		}
+		r.Status = StatusIssued
+		m.issued[reg.ID] = serial
+		// Rebinds a revoked row, as the Postgres upsert does.
+		m.agents[key] = &Agent{
+			Identity: reg.Identity, Mode: reg.Mode, KeyFingerprint: reg.KeyFingerprint, PublicKey: reg.PublicKey,
+			RegistrationID: reg.ID, CertSerial: serial, CertNotAfter: notAfter,
+		}
+		return nil
 	}
 	return ErrNotFound
 }
 
-func (m *memStore) AgentByFingerprint(_ context.Context, fp string) (Agent, error) {
+func (m *memStore) AgentByIdentity(_ context.Context, id *agentv1.Identity) (Agent, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	a, ok := m.agents[fp]
+	a, ok := m.agents[IdentityKey(id)]
 	if !ok {
 		return Agent{}, ErrNotFound
 	}
 	return *a, nil
 }
 
-func (m *memStore) RecordRenewal(_ context.Context, fp, serial string, notAfter time.Time) error {
+func (m *memStore) RecordRenewal(_ context.Context, rn Renewal) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	a, ok := m.agents[fp]
-	if !ok {
+	a, ok := m.agents[IdentityKey(rn.Identity)]
+	switch {
+	case !ok:
 		return ErrNotFound
-	}
-	if !a.RevokedAt.IsZero() {
+	case !a.RevokedAt.IsZero():
 		return ErrAgentRevoked
+	case a.KeyFingerprint != rn.OldFingerprint:
+		return ErrRenewalProof
 	}
-	a.CertSerial, a.CertNotAfter = serial, notAfter
+	a.KeyFingerprint, a.PublicKey, a.CertSerial, a.CertNotAfter = rn.NewFingerprint, rn.NewPublicKey, rn.CertSerial, rn.CertNotAfter
 	return nil
 }
 
-func (m *memStore) RevokeAgent(_ context.Context, id *agentv1.Identity, at time.Time) error {
+func (m *memStore) RevokeAgent(_ context.Context, id *agentv1.Identity, status Status, _ string, at time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for fp, a := range m.agents {
-		if IdentityKey(a.Identity) == IdentityKey(id) && a.RevokedAt.IsZero() {
-			a.RevokedAt = at
-			for _, r := range m.regs {
-				if r.KeyFingerprint == fp {
-					r.Status = StatusRevoked
-				}
-			}
-			return nil
+	a, ok := m.agents[IdentityKey(id)]
+	if !ok || !a.RevokedAt.IsZero() {
+		return ErrNotFound
+	}
+	a.RevokedAt = at
+	m.revoked = append(m.revoked, IdentityKey(id)+" "+a.KeyFingerprint+" "+string(status))
+	for _, r := range m.regs {
+		if r.ID == a.RegistrationID {
+			r.Status = status
 		}
 	}
-	return ErrNotFound
+	return nil
 }
 
 func (m *memStore) ImportInventory(_ context.Context, e []InventoryEntry) (int, error) {
@@ -725,6 +730,37 @@ func TestServiceApproveUsesSuggestion(t *testing.T) {
 	}
 }
 
+// renewer is an agent's current key; renew rotates it like the real agent.
+type renewer struct {
+	t   *testing.T
+	s   *Service
+	key *ecdsa.PrivateKey
+	id  *agentv1.Identity
+}
+
+// renew asks for a certificate for a fresh key, signed with the current key,
+// and switches to the new key on success.
+func (r *renewer) renew(ctx context.Context) ([]*x509.Certificate, error) {
+	r.t.Helper()
+	next, err := pki.NewKey()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	csr, err := pki.NewCSR(next, r.id)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	sig, err := pki.SignRenewal(r.key, csr)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	chain, err := r.s.Renew(ctx, RenewRequest{CSR: csr, Signature: sig})
+	if err == nil {
+		r.key = next
+	}
+	return chain, err
+}
+
 func TestServiceRenewAndRecovery(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -741,56 +777,117 @@ func TestServiceRenewAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	renew := func(key machine, id *agentv1.Identity) ([]*x509.Certificate, error) {
-		t.Helper()
-		csr, csrErr := pki.NewCSR(key.key, id)
-		if csrErr != nil {
-			t.Fatal(csrErr)
-		}
-		return s.Renew(ctx, csr)
-	}
+	agent := &renewer{t: t, s: s, key: m.key, id: reg.Identity}
 
-	// Routine renewal before expiry.
+	// Routine renewal rotates the key.
 	clock = now.Add(5 * 24 * time.Hour)
-	second, err := renew(m, reg.Identity)
+	second, err := agent.renew(ctx)
 	if err != nil || !second[0].NotAfter.After(first[0].NotAfter) {
 		t.Fatalf("renew: %v", err)
 	}
-	// Back after 3 weeks at sea, certificate long expired but within maxOffline.
-	clock = second[0].NotAfter.Add(21 * 24 * time.Hour)
-	third, err := renew(m, reg.Identity)
+	if agent.key == m.key {
+		t.Fatal("renewal must rotate the key")
+	}
+	// The original key is now stale: a copy of it can't renew any more.
+	stolen := &renewer{t: t, s: s, key: m.key, id: reg.Identity}
+	if _, err = stolen.renew(ctx); !errors.Is(err, ErrRenewalProof) {
+		t.Fatalf("stale key renewed: %v", err)
+	}
+	// Reusing the current key for the "new" one is refused.
+	csr, err := pki.NewCSR(agent.key, reg.Identity)
 	if err != nil {
-		t.Fatalf("recovery within maxOffline: %v", err)
+		t.Fatal(err)
 	}
-	// Beyond maxOffline: refused.
-	clock = third[0].NotAfter.Add(31 * 24 * time.Hour)
-	if _, err = renew(m, reg.Identity); !errors.Is(err, ErrOfflineTooLong) {
-		t.Fatalf("beyond maxOffline: %v", err)
+	sig, err := pki.SignRenewal(agent.key, csr)
+	if err != nil {
+		t.Fatal(err)
 	}
-	clock = third[0].NotAfter
-
-	// Wrong identity, unknown key, garbage.
-	if _, err = renew(m, &agentv1.Identity{Fleet: "lab", Site: "ship", Node: "other"}); !errors.Is(err, ErrIdentityMismatch) {
-		t.Fatalf("other identity: %v", err)
+	if _, err = s.Renew(ctx, RenewRequest{CSR: csr, Signature: sig}); !errors.Is(err, ErrKeyReuse) {
+		t.Fatalf("same key: %v", err)
 	}
-	if _, err = renew(newMachine(t, Facts{}), reg.Identity); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("unregistered key: %v", err)
+	// Signature over a different CSR, wrong identity, unknown identity, garbage.
+	other, err := pki.NewKey()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err = s.Renew(ctx, []byte("x")); err == nil {
+	otherCSR, err := pki.NewCSR(other, reg.Identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Renew(ctx, RenewRequest{CSR: otherCSR, Signature: sig}); !errors.Is(err, ErrRenewalProof) {
+		t.Fatalf("signature for another CSR: %v", err)
+	}
+	unknown := &renewer{t: t, s: s, key: agent.key, id: &agentv1.Identity{Fleet: "lab", Site: "ship", Node: "nobody"}}
+	if _, err = unknown.renew(ctx); !errors.Is(err, ErrRenewalProof) {
+		t.Fatalf("unknown identity: %v", err)
+	}
+	if _, err = s.Renew(ctx, RenewRequest{CSR: []byte("x")}); err == nil {
 		t.Fatal("garbage CSR accepted")
 	}
 
-	// Revoked: no renewal, and the identity is free for a replacement machine.
-	if err = s.RevokeAgent(ctx, reg.Identity); err != nil {
+	// Back after 3 weeks at sea, certificate long expired but within maxOffline.
+	clock = second[0].NotAfter.Add(21 * 24 * time.Hour)
+	third, err := agent.renew(ctx)
+	if err != nil {
+		t.Fatalf("recovery within maxOffline: %v", err)
+	}
+	// Beyond maxOffline: refused, and the agent is retired so the same machine
+	// registers again and is approved automatically (lab mode here).
+	clock = third[0].NotAfter.Add(31 * 24 * time.Hour)
+	if _, err = agent.renew(ctx); !errors.Is(err, ErrOfflineTooLong) {
+		t.Fatalf("beyond maxOffline: %v", err)
+	}
+	if got, listErr := s.List(ctx, StatusRetired); listErr != nil || len(got) != 1 {
+		t.Fatalf("retired: %v, %v", got, listErr)
+	}
+	again := newMachine(t, Facts{Hostname: "bridge-1", Serial: "S1"}) // same hardware, new key
+	areg, err := again.register(ctx, t, s, token)
+	if err != nil || areg.Status != StatusApproved || IdentityKey(areg.Identity) != IdentityKey(reg.Identity) {
+		t.Fatalf("re-registration after retirement: %+v, %v", areg, err)
+	}
+	if _, err = again.issue(ctx, t, s, areg.Identity); err != nil {
+		t.Fatalf("re-issue after retirement: %v", err)
+	}
+	if _, err = m.issue(ctx, t, s, reg.Identity); !errors.Is(err, ErrAgentRevoked) {
+		t.Fatalf("retired registration issue: %v", err)
+	}
+}
+
+func TestServiceRevokeAndReplace(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, st := newService(t, true)
+	token := mustCreateToken(ctx, t, s, Token{Fleet: "lab", Site: "bench"})
+	old := newMachine(t, Facts{Hostname: "pi-1", Serial: "OLD"})
+	reg, err := old.register(ctx, t, s, token)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = renew(m, reg.Identity); !errors.Is(err, ErrAgentRevoked) {
-		t.Fatalf("revoked: %v", err)
+	if _, err = old.issue(ctx, t, s, reg.Identity); err != nil {
+		t.Fatal(err)
 	}
-	if err = s.RevokeAgent(ctx, reg.Identity); !errors.Is(err, ErrNotFound) {
+	agent := &renewer{t: t, s: s, key: old.key, id: reg.Identity}
+	if _, err = agent.renew(ctx); err != nil { // the revoked row's key differs from the registration's
+		t.Fatal(err)
+	}
+	if err = s.RevokeAgent(ctx, reg.Identity, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.revoked) != 1 {
+		t.Fatalf("revocation not recorded: %v", st.revoked)
+	}
+	if _, err = agent.renew(ctx); !errors.Is(err, ErrAgentRevoked) {
+		t.Fatalf("renew after revoke: %v", err)
+	}
+	if err = s.RevokeAgent(ctx, reg.Identity, "alice"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("double revoke: %v", err)
 	}
-	replacement := newMachine(t, Facts{Hostname: "bridge-1", Serial: "S2"})
+	if got, _ := s.List(ctx, StatusRevoked); len(got) != 1 || got[0].ID != reg.ID {
+		t.Fatalf("revoked registration: %v", got)
+	}
+	// New hardware takes the identity automatically; the old hardware would be
+	// held as a duplicate (admin revocation keeps it flagged).
+	replacement := newMachine(t, Facts{Hostname: "pi-1", Serial: "NEW"})
 	rreg, err := replacement.register(ctx, t, s, token)
 	if err != nil || rreg.Status != StatusApproved || IdentityKey(rreg.Identity) != IdentityKey(reg.Identity) {
 		t.Fatalf("replacement: %+v, %v", rreg, err)
@@ -798,7 +895,8 @@ func TestServiceRenewAndRecovery(t *testing.T) {
 	if _, err = replacement.issue(ctx, t, s, rreg.Identity); err != nil {
 		t.Fatalf("replacement issue: %v", err)
 	}
-	if _, err = m.issue(ctx, t, s, reg.Identity); !errors.Is(err, ErrAgentRevoked) {
-		t.Fatalf("revoked registration issue: %v", err)
+	reimaged := newMachine(t, Facts{Hostname: "pi-9", Serial: "OLD"})
+	if r, regErr := reimaged.register(ctx, t, s, token); regErr != nil || r.Status != StatusPending {
+		t.Fatalf("revoked hardware re-registering should be held: %+v, %v", r, regErr)
 	}
 }

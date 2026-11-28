@@ -5,6 +5,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/hex"
@@ -163,17 +164,44 @@ func TestLabRegistrationEndToEnd(t *testing.T) {
 	if code := post("/v1/register/certificate", "", map[string]any{"csr": idCSR}, nil); code != http.StatusConflict {
 		t.Fatalf("second issue: %d", code)
 	}
+	// Renewal: a CSR for a new key, signed by the current key.
+	renewBody := func(cur *ecdsa.PrivateKey) (map[string]any, *ecdsa.PrivateKey) {
+		t.Helper()
+		next, keyErr := pki.NewKey()
+		if keyErr != nil {
+			t.Fatal(keyErr)
+		}
+		csr, csrErr := pki.NewCSR(next, &agentv1.Identity{Fleet: "lab", Site: "bench", Node: host})
+		if csrErr != nil {
+			t.Fatal(csrErr)
+		}
+		sig, sigErr := pki.SignRenewal(cur, csr)
+		if sigErr != nil {
+			t.Fatal(sigErr)
+		}
+		return map[string]any{"csr": csr, "signature": sig}, next
+	}
 	var renewed struct {
 		ChainPEM string `json:"chain_pem"`
 	}
-	if code := post("/v1/renew", "", map[string]any{"csr": idCSR}, &renewed); code != http.StatusOK || renewed.ChainPEM == "" || renewed.ChainPEM == cert.ChainPEM {
+	body, next := renewBody(key)
+	if code := post("/v1/renew", "", body, &renewed); code != http.StatusOK || renewed.ChainPEM == "" {
 		t.Fatalf("renew: %d", code)
+	}
+	newChain, err := pki.ParseCertsPEM([]byte(renewed.ChainPEM))
+	if err != nil || newChain[0].PublicKey.(*ecdsa.PublicKey).Equal(key.Public()) || !newChain[0].PublicKey.(*ecdsa.PublicKey).Equal(next.Public()) {
+		t.Fatalf("renewed certificate is not for the new key: %v", err)
+	}
+	// The old key can't renew again.
+	var staleResp struct{ Error string }
+	if stale, _ := renewBody(key); post("/v1/renew", "", stale, &staleResp) != http.StatusForbidden {
+		t.Fatalf("stale key renewed: %q", staleResp.Error)
 	}
 	// After the admin revokes the agent, renewal is refused.
 	if code := post("/api/v1/agents/revoke", "it-token", map[string]any{"fleet": "lab", "site": "bench", "node": host}, nil); code != http.StatusNoContent {
 		t.Fatalf("revoke agent: %d", code)
 	}
-	if code := post("/v1/renew", "", map[string]any{"csr": idCSR}, nil); code != http.StatusForbidden {
-		t.Fatalf("renew after revoke: %d", code)
+	if after, _ := renewBody(next); post("/v1/renew", "", after, nil) != http.StatusForbidden {
+		t.Fatal("renewed after revoke")
 	}
 }

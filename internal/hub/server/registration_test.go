@@ -51,13 +51,13 @@ func (f *fakeRegistrar) Issue(_ context.Context, csr []byte) ([]*x509.Certificat
 	return f.chain, f.err
 }
 
-func (f *fakeRegistrar) Renew(_ context.Context, csr []byte) ([]*x509.Certificate, error) {
-	f.gotCSR = csr
+func (f *fakeRegistrar) Renew(_ context.Context, req registration.RenewRequest) ([]*x509.Certificate, error) {
+	f.gotCSR = append(append([]byte{}, req.CSR...), req.Signature...)
 	return f.chain, f.err
 }
 
-func (f *fakeRegistrar) RevokeAgent(_ context.Context, id *agentv1.Identity) error {
-	f.gotIdent = id
+func (f *fakeRegistrar) RevokeAgent(_ context.Context, id *agentv1.Identity, by string) error {
+	f.gotIdent, f.gotBy = id, by
 	return f.err
 }
 
@@ -185,6 +185,9 @@ func TestRegistrationErrorMapping(t *testing.T) {
 		{registration.ErrRejected, http.StatusForbidden, false},
 		{registration.ErrAgentRevoked, http.StatusForbidden, true}, // caller proved it holds the key
 		{registration.ErrOfflineTooLong, http.StatusForbidden, true},
+		{registration.ErrRenewalProof, http.StatusForbidden, true},
+		{fmt.Errorf("%w: %w", registration.ErrRenewalProof, pki.ErrInvalidCSR), http.StatusForbidden, true},
+		{registration.ErrKeyReuse, http.StatusBadRequest, true},
 		{registration.ErrNotApproved, http.StatusConflict, true},
 		{registration.ErrAlreadyIssued, http.StatusConflict, true},
 		{registration.ErrKeyRegistered, http.StatusConflict, true},
@@ -404,12 +407,16 @@ func TestRenewAndRevokeAgentEndpoints(t *testing.T) {
 	}
 	f := &fakeRegistrar{chain: []*x509.Certificate{root.Cert}}
 	h := regServer(f)
-	rec := call(t, h, http.MethodPost, "/v1/renew", `{"csr":"AQID"}`, false)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "BEGIN CERTIFICATE") || !bytes.Equal(f.gotCSR, []byte{1, 2, 3}) {
+	rec := call(t, h, http.MethodPost, "/v1/renew", `{"csr":"AQID","signature":"BAU="}`, false)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "BEGIN CERTIFICATE") || !bytes.Equal(f.gotCSR, []byte{1, 2, 3, 4, 5}) {
 		t.Fatalf("renew: %d %s", rec.Code, rec.Body)
 	}
 	rec = call(t, h, http.MethodPost, "/api/v1/agents/revoke", `{"fleet":"lab","site":"ship","node":"bridge-1"}`, true)
-	if rec.Code != http.StatusNoContent || f.gotIdent.GetNode() != "bridge-1" {
+	if rec.Code != http.StatusNoContent || f.gotIdent.GetNode() != "bridge-1" || f.gotBy != "dev-token" {
 		t.Fatalf("revoke agent: %d %v", rec.Code, f.gotIdent)
+	}
+	f.err = registration.ErrRenewalProof
+	if rec = call(t, h, http.MethodPost, "/v1/renew", `{"csr":"AQID","signature":"BAU="}`, false); rec.Code != http.StatusForbidden {
+		t.Fatalf("bad proof: %d", rec.Code)
 	}
 }

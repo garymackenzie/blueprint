@@ -422,3 +422,37 @@ func ParseRegistrationCSR(der []byte) (crypto.PublicKey, error) {
 	}
 	return csr.PublicKey, nil
 }
+
+// renewalContext separates renewal signatures from any other use of the key.
+const renewalContext = "blueprint-renewal-v1\x00"
+
+func renewalDigest(csrDER []byte) []byte {
+	h := sha256.New()
+	h.Write([]byte(renewalContext))
+	h.Write(csrDER)
+	return h.Sum(nil)
+}
+
+// SignRenewal signs a renewal CSR (for a new key) with the agent's current
+// key, proving the request comes from the holder of the identity (ADR-0008).
+func SignRenewal(current crypto.Signer, newCSR []byte) ([]byte, error) {
+	sig, err := current.Sign(rand.Reader, renewalDigest(newCSR), crypto.SHA256)
+	if err != nil {
+		return nil, fmt.Errorf("signing renewal: %w", err)
+	}
+	return sig, nil
+}
+
+// VerifyRenewal checks a SignRenewal signature against the agent's current
+// public key (PKIX DER, as recorded at issue).
+func VerifyRenewal(currentPKIX, newCSR, sig []byte) error {
+	pub, err := x509.ParsePKIXPublicKey(currentPKIX)
+	if err != nil {
+		return fmt.Errorf("%w: recorded key: %w", ErrInvalidCSR, err)
+	}
+	ec, ok := pub.(*ecdsa.PublicKey)
+	if !ok || !ecdsa.VerifyASN1(ec, renewalDigest(newCSR), sig) {
+		return fmt.Errorf("%w: renewal signature does not match the agent's current key", ErrInvalidCSR)
+	}
+	return nil
+}
