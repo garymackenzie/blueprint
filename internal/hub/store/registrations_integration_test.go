@@ -370,3 +370,78 @@ func TestRegistrationsConcurrentSameIdentity(t *testing.T) {
 		t.Fatalf("%d machines got the same identity, want exactly 1", len(approved))
 	}
 }
+
+func TestRegistrationsRenewRevokeReplace(t *testing.T) {
+	ctx := context.Background()
+	s, st := newRegService(t, true)
+	token, _, err := s.CreateToken(ctx, registration.Token{Fleet: "lab", Site: "ship"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := newDevice(t, registration.Facts{Hostname: "bridge-1", Serial: "OLD"})
+	reg, err := old.register(ctx, s, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = old.issue(ctx, s, reg.Identity); err != nil {
+		t.Fatal(err)
+	}
+	renew := func(d device) error {
+		t.Helper()
+		csr, csrErr := pki.NewCSR(d.key, reg.Identity)
+		if csrErr != nil {
+			t.Fatal(csrErr)
+		}
+		_, renewErr := s.Renew(ctx, csr)
+		return renewErr
+	}
+	before, err := st.AgentByFingerprint(ctx, reg.KeyFingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = renew(old); err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+	after, err := st.AgentByFingerprint(ctx, reg.KeyFingerprint)
+	if err != nil || after.CertSerial == before.CertSerial || identityKeyOf(after) != "lab/ship//bridge-1" {
+		t.Fatalf("renewal not recorded: %+v, %v", after, err)
+	}
+	if _, err = st.AgentByFingerprint(ctx, strings.Repeat("0", 64)); !errors.Is(err, registration.ErrNotFound) {
+		t.Fatalf("unknown agent: %v", err)
+	}
+
+	// Revoke: renewal refused, and the identity is free for a replacement.
+	if err = s.RevokeAgent(ctx, reg.Identity); err != nil {
+		t.Fatal(err)
+	}
+	if err = renew(old); !errors.Is(err, registration.ErrAgentRevoked) {
+		t.Fatalf("renew after revoke: %v", err)
+	}
+	if err = st.RecordRenewal(ctx, reg.KeyFingerprint, "ff", time.Now()); !errors.Is(err, registration.ErrAgentRevoked) {
+		t.Fatalf("RecordRenewal on revoked agent: %v", err)
+	}
+	if err = s.RevokeAgent(ctx, reg.Identity); !errors.Is(err, registration.ErrNotFound) {
+		t.Fatalf("double revoke: %v", err)
+	}
+	revoked, err := st.ListRegistrations(ctx, registration.StatusRevoked)
+	if err != nil || len(revoked) != 1 || revoked[0].ID != reg.ID {
+		t.Fatalf("revoked registrations: %+v, %v", revoked, err)
+	}
+
+	replacement := newDevice(t, registration.Facts{Hostname: "bridge-1", Serial: "NEW"})
+	rreg, err := replacement.register(ctx, s, token)
+	if err != nil || rreg.Status != registration.StatusApproved || registration.IdentityKey(rreg.Identity) != "lab/ship//bridge-1" {
+		t.Fatalf("replacement registration: %+v, %v", rreg, err)
+	}
+	if err = replacement.issue(ctx, s, rreg.Identity); err != nil {
+		t.Fatalf("replacement issue: %v", err)
+	}
+	if err = renew(replacement); err != nil {
+		t.Fatalf("replacement renew: %v", err)
+	}
+	if _, err = st.AgentByFingerprint(ctx, reg.KeyFingerprint); !errors.Is(err, registration.ErrNotFound) {
+		t.Fatalf("old key still bound to the identity: %v", err)
+	}
+}
+
+func identityKeyOf(a registration.Agent) string { return registration.IdentityKey(a.Identity) }

@@ -279,3 +279,23 @@ func inventoryImport(e env, args []string) error {
 	_, err = fmt.Fprintf(e.out, "Imported %d inventory entries. Matching machines are approved when they register.\n", resp.Imported)
 	return err
 }
+
+func agentsRevoke(e env, args []string) error {
+	fs := flag.NewFlagSet("agents revoke", flag.ContinueOnError)
+	var id identity
+	fs.StringVar(&id.Fleet, "fleet", "", "")
+	fs.StringVar(&id.Site, "site", "", "")
+	fs.StringVar(&id.Cluster, "cluster", "", "")
+	fs.StringVar(&id.Node, "node", "", "")
+	if _, err := parse(fs, args, 0); err != nil {
+		return err
+	}
+	if id.Fleet == "" || id.Site == "" || (id.Cluster == "" && id.Node == "") {
+		return fmt.Errorf("%w: --fleet, --site and --node (node agent) or --cluster (cluster agent) are required", ErrUsage)
+	}
+	if err := e.hub.do(e.ctx, http.MethodPost, "/api/v1/agents/revoke", id, nil); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(e.out, "Revoked %s. It can no longer renew; a replacement machine can now be approved into this identity.\n", id)
+	return err
+}

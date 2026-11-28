@@ -137,6 +137,8 @@ func newRegistrar(ctx context.Context, cfg config.Config, log *slog.Logger, pool
 		log.WarnContext(ctx, "agent CA expires soon: rotate the intermediate", "ca_not_after", authority.Cert.NotAfter, "left", left.Round(time.Hour))
 	}
 	log.InfoContext(ctx, "machine registration enabled", "ca_mode", cfg.CA.Mode, "ca", authority.Cert.Subject.CommonName,
-		"ca_not_after", authority.Cert.NotAfter)
-	return &registration.Service{Store: &store.Registrations{Pool: pool}, CA: authority, Lab: cfg.AutoApprove}, nil
+		"ca_not_after", authority.Cert.NotAfter, "max_offline", cfg.MaxOffline)
+	return &registration.Service{
+		Store: &store.Registrations{Pool: pool}, CA: authority, Lab: cfg.AutoApprove, MaxOffline: cfg.MaxOffline,
+	}, nil
 }

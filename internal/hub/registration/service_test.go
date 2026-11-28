@@ -25,11 +25,12 @@ type memStore struct {
 	regs      []*Registration
 	inventory []InventoryEntry
 	issued    map[string]string // registration ID -> cert serial
+	agents    map[string]*Agent // key fingerprint -> agent
 	failIssue error
 }
 
 func newMemStore() *memStore {
-	return &memStore{tokens: map[string]*Token{}, issued: map[string]string{}}
+	return &memStore{tokens: map[string]*Token{}, issued: map[string]string{}, agents: map[string]*Agent{}}
 }
 
 func (m *memStore) CreateToken(_ context.Context, t Token, _ string) error {
@@ -185,7 +186,7 @@ func (m *memStore) SetDecision(_ context.Context, id string, approve bool, ident
 	return Registration{}, ErrNotFound
 }
 
-func (m *memStore) RecordIssued(_ context.Context, reg Registration, serial string, _ time.Time) error {
+func (m *memStore) RecordIssued(_ context.Context, reg Registration, serial string, notAfter time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.failIssue != nil {
@@ -196,8 +197,58 @@ func (m *memStore) RecordIssued(_ context.Context, reg Registration, serial stri
 			if r.Status != StatusApproved {
 				return ErrWrongState
 			}
+			for _, a := range m.agents {
+				if IdentityKey(a.Identity) == IdentityKey(reg.Identity) && a.KeyFingerprint != reg.KeyFingerprint && a.RevokedAt.IsZero() {
+					return ErrIdentityTaken
+				}
+			}
 			r.Status = StatusIssued
 			m.issued[reg.ID] = serial
+			m.agents[reg.KeyFingerprint] = &Agent{
+				Identity: reg.Identity, Mode: reg.Mode, KeyFingerprint: reg.KeyFingerprint,
+				CertSerial: serial, CertNotAfter: notAfter,
+			}
+			return nil
+		}
+	}
+	return ErrNotFound
+}
+
+func (m *memStore) AgentByFingerprint(_ context.Context, fp string) (Agent, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, ok := m.agents[fp]
+	if !ok {
+		return Agent{}, ErrNotFound
+	}
+	return *a, nil
+}
+
+func (m *memStore) RecordRenewal(_ context.Context, fp, serial string, notAfter time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, ok := m.agents[fp]
+	if !ok {
+		return ErrNotFound
+	}
+	if !a.RevokedAt.IsZero() {
+		return ErrAgentRevoked
+	}
+	a.CertSerial, a.CertNotAfter = serial, notAfter
+	return nil
+}
+
+func (m *memStore) RevokeAgent(_ context.Context, id *agentv1.Identity, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for fp, a := range m.agents {
+		if IdentityKey(a.Identity) == IdentityKey(id) && a.RevokedAt.IsZero() {
+			a.RevokedAt = at
+			for _, r := range m.regs {
+				if r.KeyFingerprint == fp {
+					r.Status = StatusRevoked
+				}
+			}
 			return nil
 		}
 	}
@@ -671,5 +722,83 @@ func TestServiceApproveUsesSuggestion(t *testing.T) {
 	got, err = s.Approve(ctx, reg2.ID, &agentv1.Identity{Node: "back-office"}, "admin")
 	if err != nil || IdentityKey(got.Identity) != "retail/store-7//back-office" {
 		t.Fatalf("approve with override: %v, %v", got.Identity, err)
+	}
+}
+
+func TestServiceRenewAndRecovery(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clock := now
+	st := newMemStore()
+	s := &Service{Store: st, CA: testCA(t), Lab: true, MaxOffline: 30 * 24 * time.Hour, Now: func() time.Time { return clock }}
+	token := mustCreateToken(ctx, t, s, Token{Fleet: "lab", Site: "ship"})
+	m := newMachine(t, Facts{Hostname: "bridge-1", Serial: "S1"})
+	reg, err := m.register(ctx, t, s, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := m.issue(ctx, t, s, reg.Identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renew := func(key machine, id *agentv1.Identity) ([]*x509.Certificate, error) {
+		t.Helper()
+		csr, csrErr := pki.NewCSR(key.key, id)
+		if csrErr != nil {
+			t.Fatal(csrErr)
+		}
+		return s.Renew(ctx, csr)
+	}
+
+	// Routine renewal before expiry.
+	clock = now.Add(5 * 24 * time.Hour)
+	second, err := renew(m, reg.Identity)
+	if err != nil || !second[0].NotAfter.After(first[0].NotAfter) {
+		t.Fatalf("renew: %v", err)
+	}
+	// Back after 3 weeks at sea, certificate long expired but within maxOffline.
+	clock = second[0].NotAfter.Add(21 * 24 * time.Hour)
+	third, err := renew(m, reg.Identity)
+	if err != nil {
+		t.Fatalf("recovery within maxOffline: %v", err)
+	}
+	// Beyond maxOffline: refused.
+	clock = third[0].NotAfter.Add(31 * 24 * time.Hour)
+	if _, err = renew(m, reg.Identity); !errors.Is(err, ErrOfflineTooLong) {
+		t.Fatalf("beyond maxOffline: %v", err)
+	}
+	clock = third[0].NotAfter
+
+	// Wrong identity, unknown key, garbage.
+	if _, err = renew(m, &agentv1.Identity{Fleet: "lab", Site: "ship", Node: "other"}); !errors.Is(err, ErrIdentityMismatch) {
+		t.Fatalf("other identity: %v", err)
+	}
+	if _, err = renew(newMachine(t, Facts{}), reg.Identity); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unregistered key: %v", err)
+	}
+	if _, err = s.Renew(ctx, []byte("x")); err == nil {
+		t.Fatal("garbage CSR accepted")
+	}
+
+	// Revoked: no renewal, and the identity is free for a replacement machine.
+	if err = s.RevokeAgent(ctx, reg.Identity); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = renew(m, reg.Identity); !errors.Is(err, ErrAgentRevoked) {
+		t.Fatalf("revoked: %v", err)
+	}
+	if err = s.RevokeAgent(ctx, reg.Identity); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("double revoke: %v", err)
+	}
+	replacement := newMachine(t, Facts{Hostname: "bridge-1", Serial: "S2"})
+	rreg, err := replacement.register(ctx, t, s, token)
+	if err != nil || rreg.Status != StatusApproved || IdentityKey(rreg.Identity) != IdentityKey(reg.Identity) {
+		t.Fatalf("replacement: %+v, %v", rreg, err)
+	}
+	if _, err = replacement.issue(ctx, t, s, rreg.Identity); err != nil {
+		t.Fatalf("replacement issue: %v", err)
+	}
+	if _, err = m.issue(ctx, t, s, reg.Identity); !errors.Is(err, ErrAgentRevoked) {
+		t.Fatalf("revoked registration issue: %v", err)
 	}
 }

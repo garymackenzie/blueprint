@@ -77,6 +77,7 @@ The hub never creates keys or certificates in advance per site or node. A single
   - its public key matches the fingerprint the hub recorded;
   - the agent isn't revoked;
   - it expired less than `maxOffline` ago. Default 90 days, configurable per fleet group, e.g. 365 days for ships.
+- Implementation note: `maxOffline` is a hub-wide setting today (`--max-offline`, default 90 days); per-fleet-group values come with fleet groups. Revoking an agent (`bp agents revoke`) marks its registration `revoked`, which frees the identity for a replacement machine.
 - Beyond `maxOffline`, the machine registers again (for example with the image's registration token) and must be re-approved. A matching inventory entry approves it automatically.
 
 ### Revocation

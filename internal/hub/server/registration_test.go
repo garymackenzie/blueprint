@@ -51,6 +51,16 @@ func (f *fakeRegistrar) Issue(_ context.Context, csr []byte) ([]*x509.Certificat
 	return f.chain, f.err
 }
 
+func (f *fakeRegistrar) Renew(_ context.Context, csr []byte) ([]*x509.Certificate, error) {
+	f.gotCSR = csr
+	return f.chain, f.err
+}
+
+func (f *fakeRegistrar) RevokeAgent(_ context.Context, id *agentv1.Identity) error {
+	f.gotIdent = id
+	return f.err
+}
+
 func (f *fakeRegistrar) CreateToken(_ context.Context, t registration.Token, d string) (string, registration.Token, error) {
 	f.gotToken, f.gotDesc = t, d
 	t.ID = "0123456789abcdef"
@@ -173,6 +183,8 @@ func TestRegistrationErrorMapping(t *testing.T) {
 		{protocol.ErrInvalidIdentity, http.StatusBadRequest, true},
 		{registration.ErrNotFound, http.StatusNotFound, false},
 		{registration.ErrRejected, http.StatusForbidden, false},
+		{registration.ErrAgentRevoked, http.StatusForbidden, true}, // caller proved it holds the key
+		{registration.ErrOfflineTooLong, http.StatusForbidden, true},
 		{registration.ErrNotApproved, http.StatusConflict, true},
 		{registration.ErrAlreadyIssued, http.StatusConflict, true},
 		{registration.ErrKeyRegistered, http.StatusConflict, true},
@@ -228,6 +240,7 @@ func TestAdminRoutesRequireAuth(t *testing.T) {
 		{http.MethodPost, "/api/v1/registrations/x/approve"},
 		{http.MethodPost, "/api/v1/registrations/x/reject"},
 		{http.MethodPost, "/api/v1/inventory"},
+		{http.MethodPost, "/api/v1/agents/revoke"},
 	} {
 		if rec := call(t, h, r.method, r.path, `{}`, false); rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s %s without auth: %d", r.method, r.path, rec.Code)
@@ -324,6 +337,8 @@ func TestRegistrationRoutesPropagateErrors(t *testing.T) {
 		{http.MethodPost, "/api/v1/registrations/x/approve", `{"fleet":"x"}`, true, true},
 		{http.MethodPost, "/api/v1/registrations/x/reject", ``, true, false},
 		{http.MethodPost, "/api/v1/inventory", `x`, true, false},
+		{http.MethodPost, "/v1/renew", `{"csr":"AQID"}`, false, true},
+		{http.MethodPost, "/api/v1/agents/revoke", `{"fleet":"x"}`, true, true},
 	}
 	for _, r := range routes {
 		f := &fakeRegistrar{err: registration.ErrNotFound}
@@ -378,5 +393,23 @@ func TestAgentViewHidesReasonAndPendingIdentity(t *testing.T) {
 				t.Errorf("%s %s: identity shown=%v, want %v", tt.status, path, !tt.showIdentity, tt.showIdentity)
 			}
 		}
+	}
+}
+
+func TestRenewAndRevokeAgentEndpoints(t *testing.T) {
+	t.Parallel()
+	root, err := pki.NewRootCA("r", time.Hour, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeRegistrar{chain: []*x509.Certificate{root.Cert}}
+	h := regServer(f)
+	rec := call(t, h, http.MethodPost, "/v1/renew", `{"csr":"AQID"}`, false)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "BEGIN CERTIFICATE") || !bytes.Equal(f.gotCSR, []byte{1, 2, 3}) {
+		t.Fatalf("renew: %d %s", rec.Code, rec.Body)
+	}
+	rec = call(t, h, http.MethodPost, "/api/v1/agents/revoke", `{"fleet":"lab","site":"ship","node":"bridge-1"}`, true)
+	if rec.Code != http.StatusNoContent || f.gotIdent.GetNode() != "bridge-1" {
+		t.Fatalf("revoke agent: %d %v", rec.Code, f.gotIdent)
 	}
 }

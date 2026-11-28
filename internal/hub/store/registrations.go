@@ -248,7 +248,7 @@ func lockAndCheckIdentity(ctx context.Context, tx pgx.Tx, id *agentv1.Identity, 
 	err := tx.QueryRow(ctx, `SELECT
 		EXISTS (SELECT 1 FROM registrations WHERE key_fingerprint <> $1 AND status IN ('approved', 'issued')
 			AND fleet_id = $2 AND COALESCE(site_id,'') = $3 AND COALESCE(cluster_id,'') = $4 AND COALESCE(node_id,'') = $5)
-		OR EXISTS (SELECT 1 FROM agents WHERE key_fingerprint <> $1
+		OR EXISTS (SELECT 1 FROM agents WHERE key_fingerprint <> $1 AND revoked_at IS NULL
 			AND fleet_id = $2 AND site_id = $3 AND cluster_id = $4 AND node_id = $5)`,
 		fp, id.GetFleet(), id.GetSite(), id.GetCluster(), id.GetNode()).Scan(&taken)
 	if err != nil {
@@ -406,9 +406,10 @@ func (r *Registrations) RecordIssued(ctx context.Context, reg registration.Regis
 			(fleet_id, site_id, cluster_id, node_id, mode, key_fingerprint, registration_id, cert_serial, cert_not_after)
 			VALUES ($1,$2,$3,$4,$5,$6,$7::uuid,$8,$9)
 			ON CONFLICT (fleet_id, site_id, cluster_id, node_id) DO UPDATE SET
+				key_fingerprint = EXCLUDED.key_fingerprint, mode = EXCLUDED.mode,
 				registration_id = EXCLUDED.registration_id, cert_serial = EXCLUDED.cert_serial,
-				cert_not_after = EXCLUDED.cert_not_after, updated_at = now()
-			WHERE agents.key_fingerprint = EXCLUDED.key_fingerprint`,
+				cert_not_after = EXCLUDED.cert_not_after, revoked_at = NULL, updated_at = now()
+			WHERE agents.key_fingerprint = EXCLUDED.key_fingerprint OR agents.revoked_at IS NOT NULL`,
 			id.GetFleet(), id.GetSite(), id.GetCluster(), id.GetNode(), modeName(reg.Mode), reg.KeyFingerprint, reg.ID, certSerial, notAfter)
 		if err != nil {
 			return err
@@ -422,6 +423,65 @@ func (r *Registrations) RecordIssued(ctx context.Context, reg registration.Regis
 		return fmt.Errorf("recording issued identity: %w", err)
 	}
 	return nil
+}
+
+// AgentByFingerprint implements registration.Store.AgentByFingerprint.
+func (r *Registrations) AgentByFingerprint(ctx context.Context, fp string) (registration.Agent, error) {
+	var (
+		a                              registration.Agent
+		fleet, site, clusterID, nodeID string
+		mode                           string
+		revoked                        *time.Time
+	)
+	err := r.Pool.QueryRow(ctx, `SELECT fleet_id, site_id, cluster_id, node_id, mode, key_fingerprint, cert_serial,
+		cert_not_after, revoked_at FROM agents WHERE key_fingerprint = $1`, fp).
+		Scan(&fleet, &site, &clusterID, &nodeID, &mode, &a.KeyFingerprint, &a.CertSerial, &a.CertNotAfter, &revoked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return a, registration.ErrNotFound
+	}
+	if err != nil {
+		return a, fmt.Errorf("reading agent: %w", err)
+	}
+	a.Identity = &agentv1.Identity{Fleet: fleet, Site: site, Cluster: clusterID, Node: nodeID}
+	a.Mode = modeFromName(mode)
+	if revoked != nil {
+		a.RevokedAt = *revoked
+	}
+	return a, nil
+}
+
+// RecordRenewal implements registration.Store.RecordRenewal.
+func (r *Registrations) RecordRenewal(ctx context.Context, fp, certSerial string, notAfter time.Time) error {
+	tag, err := r.Pool.Exec(ctx, `UPDATE agents SET cert_serial = $2, cert_not_after = $3, updated_at = now()
+		WHERE key_fingerprint = $1 AND revoked_at IS NULL`, fp, certSerial, notAfter)
+	if err != nil {
+		return fmt.Errorf("recording renewal: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return registration.ErrAgentRevoked // revoked (or removed) since it was read
+	}
+	return nil
+}
+
+// RevokeAgent implements registration.Store.RevokeAgent.
+func (r *Registrations) RevokeAgent(ctx context.Context, id *agentv1.Identity, at time.Time) error {
+	return pgx.BeginFunc(ctx, r.Pool, func(tx pgx.Tx) error {
+		var fp string
+		err := tx.QueryRow(ctx, `UPDATE agents SET revoked_at = $5, updated_at = now()
+			WHERE fleet_id = $1 AND site_id = $2 AND cluster_id = $3 AND node_id = $4 AND revoked_at IS NULL
+			RETURNING key_fingerprint`, id.GetFleet(), id.GetSite(), id.GetCluster(), id.GetNode(), at).Scan(&fp)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return registration.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("revoking agent: %w", err)
+		}
+		if _, err = tx.Exec(ctx, `UPDATE registrations SET status = 'revoked', updated_at = now()
+			WHERE key_fingerprint = $1`, fp); err != nil {
+			return fmt.Errorf("revoking registration: %w", err)
+		}
+		return nil
+	})
 }
 
 // ImportInventory adds manifest entries in one transaction.

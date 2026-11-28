@@ -159,8 +159,21 @@ func TestLabRegistrationEndToEnd(t *testing.T) {
 	if err != nil || id.GetNode() != host {
 		t.Fatalf("verify: %v, %v", id, err)
 	}
-	// A second first-issue is refused.
+	// A second first-issue is refused; renewal with the same key works.
 	if code := post("/v1/register/certificate", "", map[string]any{"csr": idCSR}, nil); code != http.StatusConflict {
 		t.Fatalf("second issue: %d", code)
+	}
+	var renewed struct {
+		ChainPEM string `json:"chain_pem"`
+	}
+	if code := post("/v1/renew", "", map[string]any{"csr": idCSR}, &renewed); code != http.StatusOK || renewed.ChainPEM == "" || renewed.ChainPEM == cert.ChainPEM {
+		t.Fatalf("renew: %d", code)
+	}
+	// After the admin revokes the agent, renewal is refused.
+	if code := post("/api/v1/agents/revoke", "it-token", map[string]any{"fleet": "lab", "site": "bench", "node": host}, nil); code != http.StatusNoContent {
+		t.Fatalf("revoke agent: %d", code)
+	}
+	if code := post("/v1/renew", "", map[string]any{"csr": idCSR}, nil); code != http.StatusForbidden {
+		t.Fatalf("renew after revoke: %d", code)
 	}
 }

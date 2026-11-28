@@ -89,7 +89,7 @@ func TestLoadCAAndAutoApprove(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{"BP_DATABASE_URL": dbURL}
 	c, err := Load(nil, env(base))
-	if err != nil || c.CA.Mode != "off" || c.AutoApprove {
+	if err != nil || c.CA.Mode != "off" || c.AutoApprove || c.MaxOffline != 90*24*time.Hour {
 		t.Fatalf("defaults: %+v, %v", c.CA, err)
 	}
 	c, err = Load([]string{"--ca-mode", "lab", "--ca-dir", "/tmp/ca", "--auto-approve", "true"}, env(base))
@@ -105,6 +105,8 @@ func TestLoadCAAndAutoApprove(t *testing.T) {
 		"external without file": {"--ca-mode", "external"},
 		"bad bool":              {"--ca-mode", "lab", "--auto-approve", "yes please"},
 		"auto-approve with off": {"--auto-approve", "true"},
+		"bad max offline":       {"--max-offline", "forever"},
+		"zero max offline":      {"--max-offline", "0s"},
 	} {
 		if _, err := Load(args, env(base)); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: err = %v", name, err)

@@ -22,6 +22,8 @@ type Registrar interface {
 	Register(ctx context.Context, req registration.RegisterRequest) (registration.Registration, error)
 	Status(ctx context.Context, csr []byte) (registration.Registration, error)
 	Issue(ctx context.Context, csr []byte) ([]*x509.Certificate, error)
+	Renew(ctx context.Context, csr []byte) ([]*x509.Certificate, error)
+	RevokeAgent(ctx context.Context, identity *agentv1.Identity) error
 	CreateToken(ctx context.Context, t registration.Token, description string) (string, registration.Token, error)
 	RevokeToken(ctx context.Context, id string) error
 	List(ctx context.Context, status registration.Status) ([]registration.Registration, error)
@@ -178,6 +180,10 @@ func (h *regHandlers) apiError(w http.ResponseWriter, r *http.Request, err error
 		code, msg = http.StatusNotFound, "not found"
 	case errors.Is(err, registration.ErrRejected):
 		code, msg = http.StatusForbidden, "registration was rejected"
+	case errors.Is(err, registration.ErrAgentRevoked):
+		code, msg = http.StatusForbidden, "agent was revoked: register again with a new key"
+	case errors.Is(err, registration.ErrOfflineTooLong):
+		code, msg = http.StatusForbidden, registration.ErrOfflineTooLong.Error()
 	case errors.Is(err, registration.ErrNotApproved), errors.Is(err, registration.ErrAlreadyIssued),
 		errors.Is(err, registration.ErrKeyRegistered), errors.Is(err, registration.ErrIdentityTaken),
 		errors.Is(err, registration.ErrIdentityMismatch), errors.Is(err, registration.ErrWrongState):
@@ -277,6 +283,35 @@ func (h *regHandlers) certificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"chain_pem": string(pki.EncodeCertsPEM(chain...))})
+}
+
+func (h *regHandlers) renew(w http.ResponseWriter, r *http.Request) {
+	var body csrJSON
+	if err := h.decode(w, r, &body); err != nil {
+		h.apiError(w, r, err)
+		return
+	}
+	chain, err := h.reg.Renew(r.Context(), body.CSR)
+	if err != nil {
+		h.apiError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"chain_pem": string(pki.EncodeCertsPEM(chain...))})
+}
+
+func (h *regHandlers) revokeAgent(w http.ResponseWriter, r *http.Request) {
+	var body identityJSON
+	if err := h.decode(w, r, &body); err != nil {
+		h.apiError(w, r, err)
+		return
+	}
+	id := &agentv1.Identity{Fleet: body.Fleet, Site: body.Site, Cluster: body.Cluster, Node: body.Node}
+	if err := h.reg.RevokeAgent(r.Context(), id); err != nil {
+		h.apiError(w, r, err)
+		return
+	}
+	h.o.Logger.InfoContext(r.Context(), "agent revoked", "identity", registration.IdentityKey(id), "by", principalName(r.Context()))
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *regHandlers) createToken(w http.ResponseWriter, r *http.Request) {
@@ -390,6 +425,7 @@ func registerRegistrationRoutes(o Options, route func(string, http.Handler)) {
 	route("POST /v1/register", http.HandlerFunc(h.register))
 	route("POST /v1/register/status", http.HandlerFunc(h.status))
 	route("POST /v1/register/certificate", http.HandlerFunc(h.certificate))
+	route("POST /v1/renew", http.HandlerFunc(h.renew))
 
 	admin := func(pattern string, f http.HandlerFunc) { route(pattern, requireAuth(o, f)) }
 	admin("POST /api/v1/registration-tokens", h.createToken)
@@ -398,4 +434,5 @@ func registerRegistrationRoutes(o Options, route func(string, http.Handler)) {
 	admin("POST /api/v1/registrations/{id}/approve", h.approve)
 	admin("POST /api/v1/registrations/{id}/reject", h.reject)
 	admin("POST /api/v1/inventory", h.importInventory)
+	admin("POST /api/v1/agents/revoke", h.revokeAgent)
 }
