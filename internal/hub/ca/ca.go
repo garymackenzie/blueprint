@@ -72,7 +72,9 @@ func (c Config) Validate() error {
 }
 
 // Load returns the configured CA, or nil when the mode is off. In lab mode it
-// generates and saves a root and intermediate on first use.
+// generates and saves a root and intermediate on first use, and renews an
+// expired lab intermediate from the saved root. A CA that isn't valid at now
+// is refused.
 func Load(c Config, now time.Time) (*pki.CA, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
@@ -81,13 +83,24 @@ func Load(c Config, now time.Time) (*pki.CA, error) {
 	case ModeLab:
 		return loadOrCreateLab(c.Dir, now)
 	case ModeManaged, ModeExternal:
-		return loadFiles(c.CertFile, c.KeyFile)
+		return loadFiles(c.CertFile, c.KeyFile, now)
 	default:
 		return nil, nil //nolint:nilnil // off: no CA, by design
 	}
 }
 
-func loadFiles(certFile, keyFile string) (*pki.CA, error) {
+// ErrExpired is returned (wrapped in ErrConfig) for a CA outside its validity.
+var ErrExpired = errors.New("CA certificate is not valid now")
+
+func checkValid(c *x509.Certificate, now time.Time) error {
+	if now.Before(c.NotBefore) || now.After(c.NotAfter) {
+		return fmt.Errorf("%w: %w: %q is valid from %s to %s",
+			ErrConfig, ErrExpired, c.Subject.CommonName, c.NotBefore.Format(time.RFC3339), c.NotAfter.Format(time.RFC3339))
+	}
+	return nil
+}
+
+func loadFiles(certFile, keyFile string, now time.Time) (*pki.CA, error) {
 	certPEM, err := os.ReadFile(certFile) //nolint:gosec // operator-supplied path
 	if err != nil {
 		return nil, fmt.Errorf("%w: reading CA certificate: %w", ErrConfig, err)
@@ -107,8 +120,13 @@ func loadFiles(certFile, keyFile string) (*pki.CA, error) {
 	// Agents are given the chain up to, not including, a root.
 	var chain []*x509.Certificate
 	for _, c := range certs[1:] {
-		if !selfSigned(c) {
+		if !pki.IsSelfIssued(c) {
 			chain = append(chain, c)
+		}
+	}
+	for _, c := range append([]*x509.Certificate{certs[0]}, chain...) {
+		if err = checkValid(c, now); err != nil {
+			return nil, err
 		}
 	}
 	ca, err := pki.LoadCA(certs[0], key, chain)
@@ -118,28 +136,73 @@ func loadFiles(certFile, keyFile string) (*pki.CA, error) {
 	return ca, nil
 }
 
-func selfSigned(c *x509.Certificate) bool {
-	return c.CheckSignatureFrom(c) == nil
-}
+// lockWait bounds how long a hub waits for another to finish creating a lab
+// CA; a lock older than lockStale is from a crashed process and is removed.
+const (
+	lockWait  = 30 * time.Second
+	lockStale = 2 * time.Minute
+	lockFile  = ".create.lock"
+)
 
 func loadOrCreateLab(dir string, now time.Time) (*pki.CA, error) {
-	certPath, keyPath := filepath.Join(dir, labCert), filepath.Join(dir, labKey)
-	_, err := os.Stat(keyPath)
-	switch {
-	case err == nil:
-		return loadFiles(certPath, keyPath)
-	case !errors.Is(err, fs.ErrNotExist):
-		return nil, fmt.Errorf("%w: %w", ErrConfig, err)
-	}
-
-	if err = os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("%w: creating CA directory: %w", ErrConfig, err)
 	}
-	root, err := pki.NewRootCA("Blueprint lab root CA", pki.RootValidity, now)
+	unlock, err := lockDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	inter, err := root.NewIntermediate("Blueprint lab intermediate CA", pki.IntermediateValidity, now)
+	defer unlock()
+
+	certPath, keyPath := filepath.Join(dir, labCert), filepath.Join(dir, labKey)
+	_, err = os.Stat(keyPath)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return createLab(dir, now)
+	case err != nil:
+		return nil, fmt.Errorf("%w: %w", ErrConfig, err)
+	}
+	ca, err := loadFiles(certPath, keyPath, now)
+	if errors.Is(err, ErrExpired) {
+		return renewLab(dir, now)
+	}
+	return ca, err
+}
+
+// lockDir takes an exclusive lock file so two hubs starting on the same lab
+// directory can't create two different CAs.
+func lockDir(dir string) (func(), error) {
+	path := filepath.Join(dir, lockFile)
+	deadline := time.Now().Add(lockWait)
+	for {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // fixed name in the CA dir
+		if err == nil {
+			if closeErr := f.Close(); closeErr != nil {
+				return nil, fmt.Errorf("%w: %w", ErrConfig, closeErr)
+			}
+			return func() { _ = os.Remove(path) }, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, fmt.Errorf("%w: locking CA directory: %w", ErrConfig, err)
+		}
+		if fi, statErr := os.Stat(path); statErr == nil && time.Since(fi.ModTime()) > lockStale {
+			_ = os.Remove(path) // left by a crashed process
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("%w: CA directory %s is locked by another hub (remove %s if none is running)", ErrConfig, dir, path)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+type namedFile struct {
+	name string
+	data []byte
+}
+
+func createLab(dir string, now time.Time) (*pki.CA, error) {
+	root, err := pki.NewRootCA("Blueprint lab root CA", pki.RootValidity, now)
 	if err != nil {
 		return nil, err
 	}
@@ -147,25 +210,66 @@ func loadOrCreateLab(dir string, now time.Time) (*pki.CA, error) {
 	if err != nil {
 		return nil, err
 	}
-	interKey, err := pki.EncodeKeyPEM(inter.Signer)
+	inter, files, err := labIntermediate(root, now)
 	if err != nil {
 		return nil, err
 	}
 	// The intermediate key is written last: its presence marks a complete CA.
-	for _, f := range []struct {
-		name string
-		data []byte
-	}{
-		{labRootCert, pki.EncodeCertsPEM(root.Cert)},
-		{labRootKey, rootKey},
-		{labCert, pki.EncodeCertsPEM(inter.Cert, root.Cert)},
-		{labKey, interKey},
-	} {
-		if err = writeFileAtomic(filepath.Join(dir, f.name), f.data); err != nil {
-			return nil, err
-		}
+	files = append([]namedFile{{labRootCert, pki.EncodeCertsPEM(root.Cert)}, {labRootKey, rootKey}}, files...)
+	if err = writeFiles(dir, files); err != nil {
+		return nil, err
 	}
 	return inter, nil
+}
+
+// renewLab replaces an expired lab intermediate using the saved root, so
+// agents keep trusting the hub (they trust the root, which is unchanged).
+func renewLab(dir string, now time.Time) (*pki.CA, error) {
+	root, err := loadFiles(filepath.Join(dir, labRootCert), filepath.Join(dir, labRootKey), now)
+	if err != nil {
+		return nil, fmt.Errorf("renewing lab intermediate: %w", err)
+	}
+	inter, files, err := labIntermediate(root, now)
+	if err != nil {
+		return nil, err
+	}
+	if err = writeFiles(dir, files); err != nil {
+		return nil, err
+	}
+	return inter, nil
+}
+
+func labIntermediate(root *pki.CA, now time.Time) (*pki.CA, []namedFile, error) {
+	inter, err := root.NewIntermediate("Blueprint lab intermediate CA", pki.IntermediateValidity, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	key, err := pki.EncodeKeyPEM(inter.Signer)
+	if err != nil {
+		return nil, nil, err
+	}
+	return inter, []namedFile{{labCert, pki.EncodeCertsPEM(inter.Cert, root.Cert)}, {labKey, key}}, nil
+}
+
+func writeFiles(dir string, files []namedFile) error {
+	for _, f := range files {
+		if err := writeFileAtomic(filepath.Join(dir, f.name), f.data); err != nil {
+			return err
+		}
+	}
+	// Make the renames durable before reporting success.
+	d, err := os.Open(dir) //nolint:gosec // the configured CA directory
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrConfig, err)
+	}
+	syncErr := d.Sync()
+	if closeErr := d.Close(); syncErr == nil {
+		syncErr = closeErr
+	}
+	if syncErr != nil {
+		return fmt.Errorf("%w: syncing CA directory: %w", ErrConfig, syncErr)
+	}
+	return nil
 }
 
 // writeFileAtomic writes data with mode 0600 via a temporary file and rename,

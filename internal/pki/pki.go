@@ -188,15 +188,19 @@ func (ca *CA) NewIntermediate(name string, validity time.Duration, now time.Time
 		return nil, fmt.Errorf("parsing intermediate: %w", err)
 	}
 	chain := []*x509.Certificate{}
-	if !isSelfSigned(ca.Cert) {
+	if !IsSelfIssued(ca.Cert) {
 		chain = append(chain, ca.Cert)
 		chain = append(chain, ca.Chain...)
 	}
 	return &CA{Cert: cert, Signer: key, Chain: chain}, nil
 }
 
-func isSelfSigned(c *x509.Certificate) bool {
-	return bytes.Equal(c.RawIssuer, c.RawSubject) && c.CheckSignatureFrom(c) == nil
+// IsSelfIssued reports whether c names itself as issuer, i.e. is a root. It
+// compares names rather than verifying the signature, so legacy roots (SHA-1
+// signatures, missing extensions) that Go refuses to verify are still
+// recognised and kept out of chains sent to agents.
+func IsSelfIssued(c *x509.Certificate) bool {
+	return bytes.Equal(c.RawIssuer, c.RawSubject)
 }
 
 func (ca *CA) capExpiry(t time.Time) time.Time {
@@ -264,7 +268,7 @@ func (ca *CA) issue(tmpl *x509.Certificate, pub crypto.PublicKey, validity time.
 // leaf, the issuing CA and any CAs above it, excluding the root.
 func (ca *CA) ChainFor(leaf *x509.Certificate) []*x509.Certificate {
 	out := []*x509.Certificate{leaf}
-	if !isSelfSigned(ca.Cert) {
+	if !IsSelfIssued(ca.Cert) {
 		out = append(out, ca.Cert)
 	}
 	return append(out, ca.Chain...)

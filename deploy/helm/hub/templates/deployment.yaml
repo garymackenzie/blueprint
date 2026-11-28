@@ -4,6 +4,9 @@
 {{- if not (has .Values.ca.mode (list "off" "managed" "external")) }}
 {{- fail "ca.mode must be off, managed or external (lab mode is for Docker Compose only)" }}
 {{- end }}
+{{- if and .Values.autoApprove (eq .Values.ca.mode "off") }}
+{{- fail "autoApprove needs ca.mode managed or external" }}
+{{- end }}
 {{- if and (ne .Values.ca.mode "off") (not .Values.ca.existingSecret) }}
 {{- fail "ca.existingSecret is required when ca.mode is managed or external" }}
 {{- end }}

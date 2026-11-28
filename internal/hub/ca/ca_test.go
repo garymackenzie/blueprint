@@ -1,8 +1,12 @@
 package ca
 
 import (
+	"bytes"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
@@ -189,6 +193,174 @@ func TestLabUnusableDirectory(t *testing.T) {
 	t.Parallel()
 	file := writePEM(t, t.TempDir(), "file", []byte("x"))
 	if _, err := Load(Config{Mode: ModeLab, Dir: filepath.Join(file, "ca")}, now); !errors.Is(err, ErrConfig) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestExpiredCAIsRefused(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	root, err := pki.NewRootCA("root", pki.RootValidity, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inter, err := root.NewIntermediate("inter", time.Hour, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := pki.EncodeKeyPEM(inter.Signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Config{Mode: ModeManaged, CertFile: writePEM(t, dir, "c.pem", pki.EncodeCertsPEM(inter.Cert)), KeyFile: writePEM(t, dir, "k.pem", key)}
+	if _, err = Load(c, now); err != nil {
+		t.Fatalf("valid: %v", err)
+	}
+	for name, at := range map[string]time.Time{"expired": now.Add(2 * time.Hour), "not yet valid": now.Add(-time.Hour)} {
+		if _, err = Load(c, at); !errors.Is(err, ErrExpired) || !errors.Is(err, ErrConfig) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestLabRenewsExpiredIntermediate(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	first, err := Load(Config{Mode: ModeLab, Dir: dir}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := first.Cert.NotAfter.Add(time.Hour)
+	renewed, err := Load(Config{Mode: ModeLab, Dir: dir}, later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renewed.Cert.Equal(first.Cert) || !later.Before(renewed.Cert.NotAfter) {
+		t.Fatal("expired lab intermediate was not renewed")
+	}
+	if !bytes.Equal(renewed.Cert.RawIssuer, first.Cert.RawIssuer) || renewed.Cert.CheckSignatureFrom(first.Cert) == nil {
+		t.Fatal("renewal must keep the same root and use a new key")
+	}
+	again, err := Load(Config{Mode: ModeLab, Dir: dir}, later)
+	if err != nil || !again.Cert.Equal(renewed.Cert) {
+		t.Fatalf("renewed CA not persisted: %v", err)
+	}
+}
+
+func TestLabConcurrentStartsAgree(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	const n = 6
+	results := make(chan *x509.Certificate, n)
+	errs := make(chan error, n)
+	for range n {
+		go func() {
+			ca, err := Load(Config{Mode: ModeLab, Dir: dir}, now)
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- ca.Cert
+		}()
+	}
+	var first *x509.Certificate
+	for range n {
+		select {
+		case err := <-errs:
+			t.Fatal(err)
+		case c := <-results:
+			if first == nil {
+				first = c
+			} else if !c.Equal(first) {
+				t.Fatal("concurrent starts created different CAs")
+			}
+		}
+	}
+}
+
+func TestLabStaleLockIsCleared(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	lock := filepath.Join(dir, lockFile)
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-lockStale - time.Minute)
+	if err := os.Chtimes(lock, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(Config{Mode: ModeLab, Dir: dir}, now); err != nil {
+		t.Fatalf("stale lock not cleared: %v", err)
+	}
+	if _, err := os.Stat(lock); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lock left behind: %v", err)
+	}
+}
+
+// A legacy-style root (no CA extensions, so Go won't verify its self-signature)
+// is still recognised as a root and never sent to agents.
+func TestLegacyRootDroppedFromChain(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	inter, err := pki.NewRootCA("x", pki.RootValidity, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blueprint, err := inter.NewIntermediate("Blueprint", pki.IntermediateValidity, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyKey, err := pki.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Legacy root"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, legacyKey.Public(), legacyKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.CheckSignatureFrom(legacy) == nil {
+		t.Fatal("test root should not verify as a CA")
+	}
+	key, err := pki.EncodeKeyPEM(blueprint.Signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := Load(Config{
+		Mode: ModeExternal, CertFile: writePEM(t, dir, "c.pem", pki.EncodeCertsPEM(blueprint.Cert, legacy)),
+		KeyFile: writePEM(t, dir, "k.pem", key),
+	}, now)
+	if err != nil || len(ca.Chain) != 0 {
+		t.Fatalf("legacy root kept in chain: %v, %v", ca, err)
+	}
+}
+
+func TestLabRenewalNeedsRootKey(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	first, err := Load(Config{Mode: ModeLab, Dir: dir}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(filepath.Join(dir, labRootKey)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Load(Config{Mode: ModeLab, Dir: dir}, first.Cert.NotAfter.Add(time.Hour)); !errors.Is(err, ErrConfig) {
+		t.Fatalf("renewal without root key: %v", err)
+	}
+}
+
+func TestLabDirectoryIsAFile(t *testing.T) {
+	t.Parallel()
+	file := writePEM(t, t.TempDir(), "notadir", []byte("x"))
+	if _, err := Load(Config{Mode: ModeLab, Dir: file}, now); !errors.Is(err, ErrConfig) {
 		t.Fatalf("err = %v", err)
 	}
 }

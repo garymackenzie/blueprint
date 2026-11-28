@@ -133,6 +133,9 @@ func newRegistrar(ctx context.Context, cfg config.Config, log *slog.Logger, pool
 	if cfg.AutoApprove {
 		log.WarnContext(ctx, "AUTO-APPROVE enabled: any machine with a registration token gets an identity; lab use only")
 	}
+	if left := time.Until(authority.Cert.NotAfter); left < 30*24*time.Hour {
+		log.WarnContext(ctx, "agent CA expires soon: rotate the intermediate", "ca_not_after", authority.Cert.NotAfter, "left", left.Round(time.Hour))
+	}
 	log.InfoContext(ctx, "machine registration enabled", "ca_mode", cfg.CA.Mode, "ca", authority.Cert.Subject.CommonName,
 		"ca_not_after", authority.Cert.NotAfter)
 	return &registration.Service{Store: &store.Registrations{Pool: pool}, CA: authority, Lab: cfg.AutoApprove}, nil
