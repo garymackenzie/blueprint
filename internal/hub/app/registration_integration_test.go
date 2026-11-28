@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/hub/ca"
 	"github.com/garymackenzie/blueprint/internal/hub/config"
+	"github.com/garymackenzie/blueprint/internal/hub/servertls"
 	"github.com/garymackenzie/blueprint/internal/logging"
 	"github.com/garymackenzie/blueprint/internal/pki"
 )
@@ -203,5 +205,94 @@ func TestLabRegistrationEndToEnd(t *testing.T) {
 	}
 	if after, _ := renewBody(next); post("/v1/renew", "", after, nil) != http.StatusForbidden {
 		t.Fatal("renewed after revoke")
+	}
+}
+
+// TestBlueprintTLS starts the hub serving HTTPS with a certificate from its own
+// lab CA; a client that trusts only the lab root connects by IP.
+func TestBlueprintTLS(t *testing.T) {
+	dbURL := os.Getenv("BP_TEST_DATABASE_URL")
+	if dbURL == "" {
+		if os.Getenv("BP_REQUIRE_POSTGRES") == "1" {
+			t.Fatal("BP_TEST_DATABASE_URL is not set but BP_REQUIRE_POSTGRES=1")
+		}
+		t.Skip("BP_TEST_DATABASE_URL not set")
+	}
+	log, err := logging.New(io.Discard, "info", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caDir := filepath.Join(t.TempDir(), "ca")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(ctx, config.Config{
+			HTTPAddr: ln.Addr().String(), DatabaseURL: dbURL, ShutdownTimeout: 5 * time.Second,
+			CA:  ca.Config{Mode: ca.ModeLab, Dir: caDir},
+			TLS: servertls.Config{Mode: servertls.ModeBlueprint, Hostnames: []string{"127.0.0.1"}},
+		}, log, ln)
+	}()
+
+	// The lab root appears once the hub has started.
+	var rootPEM []byte
+	deadline := time.Now().Add(30 * time.Second)
+	for rootPEM == nil {
+		if b, readErr := os.ReadFile(filepath.Join(caDir, "root.pem")); readErr == nil {
+			rootPEM = b
+		} else if time.Now().After(deadline) {
+			t.Fatal("lab CA never created")
+		} else {
+			select {
+			case serveErr := <-done:
+				t.Fatalf("hub stopped during start-up: %v", serveErr)
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(rootPEM)
+	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+		DisableKeepAlives: true, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+	}}
+	t.Cleanup(func() {
+		hc.CloseIdleConnections()
+		cancel()
+		if serveErr := <-done; serveErr != nil {
+			t.Errorf("serve: %v", serveErr)
+		}
+	})
+	url := "https://" + ln.Addr().String() + "/healthz"
+	for {
+		req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+		if reqErr != nil {
+			t.Fatal(reqErr)
+		}
+		resp, getErr := hc.Do(req)
+		if getErr == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || resp.TLS == nil {
+				t.Fatalf("healthz over TLS: %d", resp.StatusCode)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("HTTPS never served: %v", getErr)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	// A client that doesn't trust the lab root is refused.
+	plain := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, getErr := plain.Do(req); getErr == nil {
+		_ = resp.Body.Close()
+		t.Fatal("untrusted client accepted the hub certificate")
 	}
 }

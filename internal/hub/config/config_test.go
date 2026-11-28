@@ -113,3 +113,31 @@ func TestLoadCAAndAutoApprove(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadTLS(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{"BP_DATABASE_URL": dbURL}
+	c, err := Load(nil, env(base))
+	if err != nil || c.TLS.Mode != "off" {
+		t.Fatalf("default: %+v, %v", c.TLS, err)
+	}
+	c, err = Load([]string{"--ca-mode", "lab", "--ca-dir", "/tmp/ca", "--tls-mode", "blueprint", "--tls-hostnames", "hub.lab, 10.0.0.5 ,"}, env(base))
+	if err != nil || c.TLS.Mode != "blueprint" || len(c.TLS.Hostnames) != 2 || c.TLS.Hostnames[1] != "10.0.0.5" {
+		t.Fatalf("blueprint: %+v, %v", c.TLS, err)
+	}
+	e := map[string]string{"BP_DATABASE_URL": dbURL, "BP_TLS_MODE": "provided", "BP_TLS_CERT": "/c", "BP_TLS_KEY": "/k"}
+	if c, err = Load(nil, env(e)); err != nil || c.TLS.CertFile != "/c" {
+		t.Fatalf("provided: %+v, %v", c.TLS, err)
+	}
+	for name, args := range map[string][]string{
+		"blueprint without CA":     {"--tls-mode", "blueprint", "--tls-hostnames", "hub"},
+		"blueprint without names":  {"--ca-mode", "lab", "--tls-mode", "blueprint"},
+		"provided without files":   {"--tls-mode", "provided"},
+		"letsencrypt without name": {"--tls-mode", "letsencrypt"},
+		"unknown mode":             {"--tls-mode", "acme"},
+	} {
+		if _, err := Load(args, env(base)); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}

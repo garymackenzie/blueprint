@@ -37,6 +37,18 @@ ca:
   certKey: ca.crt
   keyKey: ca.key
 
+# The hub's own certificate (ADR-0008).
+#   off:       plain HTTP; terminate TLS at an ingress or load balancer (default)
+#   blueprint: the hub issues itself a certificate from the agent CA (needs ca.mode)
+#   provided:  a kubernetes.io/tls Secret, e.g. from cert-manager (rotations are picked up)
+# letsencrypt mode is for single hubs outside Kubernetes; in Kubernetes use cert-manager.
+tls:
+  mode: "off"
+  # blueprint: names (or IPs) agents use to reach the hub
+  hostnames: []
+  # provided: Secret with tls.crt and tls.key
+  existingSecret: ""
+
 # Approve every registration automatically. Lab use only.
 autoApprove: false
 

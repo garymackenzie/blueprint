@@ -9,9 +9,11 @@ import (
 	"io"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/garymackenzie/blueprint/internal/hub/ca"
+	"github.com/garymackenzie/blueprint/internal/hub/servertls"
 )
 
 // ErrInvalid is returned when configuration is missing or malformed.
@@ -40,6 +42,8 @@ type Config struct {
 	// MaxOffline is how long after its certificate expires an agent may still
 	// renew with its key (ADR-0008).
 	MaxOffline time.Duration
+	// TLS is the hub's own server certificate (ADR-0008).
+	TLS servertls.Config
 }
 
 // Load parses args (without the program name) using getenv for BP_* defaults.
@@ -67,6 +71,14 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	autoApprove := envOr("BP_AUTO_APPROVE", "false")
 	fs.StringVar(&autoApprove, "auto-approve", autoApprove, "approve every registration automatically, lab only [BP_AUTO_APPROVE]")
 
+	fs.StringVar(&c.TLS.Mode, "tls-mode", envOr("BP_TLS_MODE", servertls.ModeOff), "hub certificate: off|blueprint|letsencrypt|provided [BP_TLS_MODE]")
+	hostnames := envOr("BP_TLS_HOSTNAMES", "")
+	fs.StringVar(&hostnames, "tls-hostnames", hostnames, "comma-separated DNS names/IPs for the hub certificate (blueprint, letsencrypt) [BP_TLS_HOSTNAMES]")
+	fs.StringVar(&c.TLS.CacheDir, "tls-cache-dir", envOr("BP_TLS_CACHE_DIR", "/var/lib/bp-hub/acme"), "letsencrypt: ACME account and certificate cache [BP_TLS_CACHE_DIR]")
+	fs.StringVar(&c.TLS.Email, "tls-email", envOr("BP_TLS_EMAIL", ""), "letsencrypt: contact email, optional [BP_TLS_EMAIL]")
+	fs.StringVar(&c.TLS.CertFile, "tls-cert", envOr("BP_TLS_CERT", ""), "provided: certificate chain PEM [BP_TLS_CERT]")
+	fs.StringVar(&c.TLS.KeyFile, "tls-key", envOr("BP_TLS_KEY", ""), "provided: private key PEM [BP_TLS_KEY]")
+
 	maxOffline := envOr("BP_MAX_OFFLINE", "2160h")
 	fs.StringVar(&maxOffline, "max-offline", maxOffline, "how long after expiry an agent may still renew, e.g. 8760h for ships [BP_MAX_OFFLINE]")
 
@@ -86,6 +98,11 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	}
 	c.ShutdownTimeout = d
 
+	for _, h := range strings.Split(hostnames, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			c.TLS.Hostnames = append(c.TLS.Hostnames, h)
+		}
+	}
 	if c.MaxOffline, err = time.ParseDuration(maxOffline); err != nil || c.MaxOffline <= 0 {
 		return Config{}, fmt.Errorf("%w: max offline %q must be a positive duration such as 2160h", ErrInvalid, maxOffline)
 	}
@@ -115,6 +132,12 @@ func (c Config) validate() error {
 	}
 	if c.AutoApprove && c.CA.Mode == ca.ModeOff {
 		return fmt.Errorf("%w: auto-approve needs registration enabled (set a CA mode)", ErrInvalid)
+	}
+	if err := c.TLS.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if c.TLS.Mode == servertls.ModeBlueprint && (c.CA.Mode == ca.ModeOff || c.CA.Mode == "") {
+		return fmt.Errorf("%w: --tls-mode blueprint needs the agent CA (set --ca-mode)", ErrInvalid)
 	}
 	return nil
 }

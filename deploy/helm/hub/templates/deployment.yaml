@@ -4,6 +4,15 @@
 {{- if not (has .Values.ca.mode (list "off" "managed" "external")) }}
 {{- fail "ca.mode must be off, managed or external (lab mode is for Docker Compose only)" }}
 {{- end }}
+{{- if not (has .Values.tls.mode (list "off" "blueprint" "provided")) }}
+{{- fail "tls.mode must be off, blueprint or provided (use cert-manager with provided instead of letsencrypt)" }}
+{{- end }}
+{{- if and (eq .Values.tls.mode "blueprint") (or (eq .Values.ca.mode "off") (not .Values.tls.hostnames)) }}
+{{- fail "tls.mode blueprint needs ca.mode managed or external and tls.hostnames" }}
+{{- end }}
+{{- if and (eq .Values.tls.mode "provided") (not .Values.tls.existingSecret) }}
+{{- fail "tls.existingSecret is required when tls.mode is provided" }}
+{{- end }}
 {{- if and .Values.autoApprove (eq .Values.ca.mode "off") }}
 {{- fail "autoApprove needs ca.mode managed or external" }}
 {{- end }}
@@ -80,11 +89,30 @@ spec:
             {{- end }}
             - name: BP_AUTO_APPROVE
               value: {{ .Values.autoApprove | quote }}
-          {{- if ne .Values.ca.mode "off" }}
+            - name: BP_TLS_MODE
+              value: {{ .Values.tls.mode | quote }}
+            {{- if eq .Values.tls.mode "blueprint" }}
+            - name: BP_TLS_HOSTNAMES
+              value: {{ join "," .Values.tls.hostnames | quote }}
+            {{- end }}
+            {{- if eq .Values.tls.mode "provided" }}
+            - name: BP_TLS_CERT
+              value: /etc/bp-hub/tls/tls.crt
+            - name: BP_TLS_KEY
+              value: /etc/bp-hub/tls/tls.key
+            {{- end }}
+          {{- if or (ne .Values.ca.mode "off") (eq .Values.tls.mode "provided") }}
           volumeMounts:
+            {{- if ne .Values.ca.mode "off" }}
             - name: ca
               mountPath: /etc/bp-hub/ca
               readOnly: true
+            {{- end }}
+            {{- if eq .Values.tls.mode "provided" }}
+            - name: tls
+              mountPath: /etc/bp-hub/tls
+              readOnly: true
+            {{- end }}
           {{- end }}
           ports:
             - name: http
@@ -94,17 +122,20 @@ spec:
             httpGet:
               path: /healthz
               port: http
+              scheme: {{ if eq .Values.tls.mode "off" }}HTTP{{ else }}HTTPS{{ end }}
             periodSeconds: 2
             failureThreshold: 60
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
+              scheme: {{ if eq .Values.tls.mode "off" }}HTTP{{ else }}HTTPS{{ end }}
             periodSeconds: 10
           readinessProbe:
             httpGet:
               path: /readyz
               port: http
+              scheme: {{ if eq .Values.tls.mode "off" }}HTTP{{ else }}HTTPS{{ end }}
             periodSeconds: 5
             failureThreshold: 3
           resources:
@@ -114,12 +145,20 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-      {{- if ne .Values.ca.mode "off" }}
+      {{- if or (ne .Values.ca.mode "off") (eq .Values.tls.mode "provided") }}
       volumes:
+        {{- if ne .Values.ca.mode "off" }}
         - name: ca
           secret:
             secretName: {{ .Values.ca.existingSecret }}
             defaultMode: 0400
+        {{- end }}
+        {{- if eq .Values.tls.mode "provided" }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.tls.existingSecret }}
+            defaultMode: 0400
+        {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

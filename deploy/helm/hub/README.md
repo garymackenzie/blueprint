@@ -48,3 +48,16 @@ helm upgrade --install hub deploy/helm/hub --set ca.mode=managed --set ca.existi
 ```
 
 `ca.crt` is a PEM bundle: the intermediate first, then any CAs above it (the root may be included; it is never sent to agents). Lab mode, where the hub generates its own CA, is for Docker Compose only (`make dev-up`).
+
+## Hub certificate (TLS)
+
+By default the hub serves plain HTTP and expects TLS to be terminated in front of it. To have the hub serve HTTPS itself:
+
+```bash
+# a certificate from cert-manager (or any kubernetes.io/tls Secret); rotations are picked up without a restart
+helm upgrade ... --set tls.mode=provided --set tls.existingSecret=bp-hub-tls
+# or a certificate the hub issues itself from the agent CA (agents already trust it)
+helm upgrade ... --set tls.mode=blueprint --set 'tls.hostnames={hub.example.com}'
+```
+
+Outside Kubernetes, a single hub can also use `--tls-mode letsencrypt --tls-hostnames hub.example.com`, which needs the hub to be reachable on port 443 at that name.
