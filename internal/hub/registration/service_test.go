@@ -647,3 +647,29 @@ func TestServiceAdminHelpers(t *testing.T) {
 		t.Fatalf("revoke: %v", err)
 	}
 }
+
+func TestServiceApproveUsesSuggestion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _ := newService(t, false)
+	token := mustCreateToken(ctx, t, s, Token{Fleet: "retail", Site: "store-7"})
+	reg, err := newMachine(t, Facts{Serial: "S1", Hostname: "till-3"}).register(ctx, t, s, token)
+	if err != nil || reg.Status != StatusPending {
+		t.Fatalf("register: %+v, %v", reg, err)
+	}
+	// No identity: accept the suggestion (fleet, pinned site, hostname).
+	got, err := s.Approve(ctx, reg.ID, nil, "admin")
+	if err != nil || IdentityKey(got.Identity) != "retail/store-7//till-3" {
+		t.Fatalf("approve with suggestion: %v, %v", got.Identity, err)
+	}
+
+	reg2, err := newMachine(t, Facts{Serial: "S2", Hostname: "till-4"}).register(ctx, t, s, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Given fields override the suggestion; the fleet still defaults.
+	got, err = s.Approve(ctx, reg2.ID, &agentv1.Identity{Node: "back-office"}, "admin")
+	if err != nil || IdentityKey(got.Identity) != "retail/store-7//back-office" {
+		t.Fatalf("approve with override: %v, %v", got.Identity, err)
+	}
+}

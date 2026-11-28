@@ -239,17 +239,36 @@ func (s *Service) Issue(ctx context.Context, csrDER []byte) ([]*x509.Certificate
 	return s.CA.ChainFor(cert), nil
 }
 
-// Approve assigns an identity to a pending registration. The identity is
-// validated for the registration's mode before anything is stored.
+// Approve assigns an identity to a pending registration. Empty fields of
+// identity are taken from the registration's suggestion (the fleet always
+// defaults to the registration's), so approving with no identity accepts the
+// suggestion. The result is validated for the registration's mode before
+// anything is stored.
 func (s *Service) Approve(ctx context.Context, id string, identity *agentv1.Identity, by string) (Registration, error) {
 	reg, err := s.Store.Registration(ctx, id)
 	if err != nil {
 		return Registration{}, err
 	}
+	identity = withDefaults(identity, reg.Identity)
 	if err := protocol.ValidateIdentity(identity, reg.Mode); err != nil {
 		return Registration{}, err
 	}
 	return s.Store.SetDecision(ctx, id, true, identity, by)
+}
+
+func withDefaults(id, suggested *agentv1.Identity) *agentv1.Identity {
+	pick := func(v, def string) string {
+		if v != "" {
+			return v
+		}
+		return def
+	}
+	return &agentv1.Identity{
+		Fleet:   pick(id.GetFleet(), suggested.GetFleet()),
+		Site:    pick(id.GetSite(), suggested.GetSite()),
+		Cluster: pick(id.GetCluster(), suggested.GetCluster()),
+		Node:    pick(id.GetNode(), suggested.GetNode()),
+	}
 }
 
 // Reject refuses a pending registration.

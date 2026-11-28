@@ -306,7 +306,7 @@ func TestRegistrationsIdentityAndRetryRules(t *testing.T) {
 	if _, err = s.Approve(ctx, rb.ID, ra.Identity, "admin"); !errors.Is(err, registration.ErrIdentityTaken) {
 		t.Fatalf("approve taken identity: %v", err)
 	}
-	if _, err = s.Approve(ctx, rb.ID, &agentv1.Identity{Fleet: "lab", Node: "x"}, "admin"); err == nil {
+	if _, err = s.Approve(ctx, rb.ID, &agentv1.Identity{Node: "Not_A_Label"}, "admin"); err == nil {
 		t.Fatal("invalid identity approved")
 	}
 	if _, err = st.Registration(ctx, "not-a-uuid"); !errors.Is(err, registration.ErrNotFound) {

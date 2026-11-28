@@ -48,6 +48,11 @@ func TestLabRegistrationEndToEnd(t *testing.T) {
 	base := "http://" + ln.Addr().String()
 	caDir := filepath.Join(t.TempDir(), "ca")
 
+	// A private client without keep-alives: a pooled or speculatively dialled
+	// connection that never sends a request would hold graceful shutdown open
+	// for up to 5s (net/http treats such connections as active until then).
+	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -57,6 +62,7 @@ func TestLabRegistrationEndToEnd(t *testing.T) {
 		}, log, ln)
 	}()
 	t.Cleanup(func() {
+		hc.CloseIdleConnections()
 		cancel()
 		if serveErr := <-done; serveErr != nil {
 			t.Errorf("serve: %v", serveErr)
@@ -76,7 +82,7 @@ func TestLabRegistrationEndToEnd(t *testing.T) {
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
-		resp, doErr := http.DefaultClient.Do(req)
+		resp, doErr := hc.Do(req)
 		if doErr != nil {
 			return 0
 		}

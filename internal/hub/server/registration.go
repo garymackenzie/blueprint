@@ -197,9 +197,21 @@ var (
 // decode reads one size-limited JSON value with no unknown fields and nothing
 // after it. Decoder details are logged, not returned to the caller.
 func (h *regHandlers) decode(w http.ResponseWriter, r *http.Request, v any) error {
+	return h.decodeBody(w, r, v, false)
+}
+
+// decodeOptional is decode, but an empty body leaves v unchanged.
+func (h *regHandlers) decodeOptional(w http.ResponseWriter, r *http.Request, v any) error {
+	return h.decodeBody(w, r, v, true)
+}
+
+func (h *regHandlers) decodeBody(w http.ResponseWriter, r *http.Request, v any, optional bool) error {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody))
 	dec.DisallowUnknownFields()
 	err := dec.Decode(v)
+	if optional && errors.Is(err, io.EOF) {
+		return nil
+	}
 	if err == nil && dec.Decode(&struct{}{}) != io.EOF {
 		err = errors.New("trailing data after JSON value")
 	}
@@ -328,8 +340,9 @@ func (h *regHandlers) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *regHandlers) approve(w http.ResponseWriter, r *http.Request) {
+	// An empty body (of any transfer encoding) accepts the suggested identity.
 	var body identityJSON
-	if err := h.decode(w, r, &body); err != nil {
+	if err := h.decodeOptional(w, r, &body); err != nil {
 		h.apiError(w, r, err)
 		return
 	}
