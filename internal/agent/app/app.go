@@ -10,12 +10,15 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 
+	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/config"
+	"github.com/garymackenzie/blueprint/internal/agent/identity"
 	"github.com/garymackenzie/blueprint/internal/agent/metrics"
 	"github.com/garymackenzie/blueprint/internal/version"
 )
@@ -63,7 +66,12 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		"mode", modeName(cfg), "version", version.Get().String(), "addr", ln.Addr().String(),
 		"fleet", id.GetFleet(), "site", id.GetSite(), "cluster", id.GetCluster(), "node", id.GetNode())
 	if cfg.HubURL == "" {
-		log.InfoContext(ctx, "no hub URL configured; running without a tunnel (tunnel arrives in #20)")
+		log.InfoContext(ctx, "no hub URL configured; running without a hub")
+	}
+	mgr, err := identityManager(cfg, log)
+	if err != nil {
+		_ = ln.Close()
+		return err
 	}
 
 	srv := &http.Server{
@@ -76,6 +84,20 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	}
 
 	g, gctx := errgroup.WithContext(ctx)
+	if mgr != nil {
+		g.Go(func() error {
+			err := mgr.Run(gctx)
+			switch {
+			case errors.Is(err, identity.ErrNoToken):
+				// Keep serving health and metrics; the operator can add a token.
+				log.WarnContext(ctx, "not registering with the hub", "reason", err.Error())
+				return nil
+			case errors.Is(err, context.Canceled):
+				return nil
+			}
+			return err
+		})
+	}
 	g.Go(func() error {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("http server: %w", err)
@@ -93,6 +115,50 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		return nil
 	})
 	return g.Wait()
+}
+
+// identityManager returns the identity manager for a node agent with a hub, or
+// nil. The cluster agent's Secret-backed store arrives with the chart changes.
+func identityManager(cfg config.Config, log *slog.Logger) (*identity.Manager, error) {
+	if cfg.HubURL == "" {
+		return nil, nil //nolint:nilnil // no hub: nothing to register with
+	}
+	if cfg.Mode != agentv1.AgentMode_AGENT_MODE_NODE {
+		log.Info("cluster agent registration is not enabled yet; using the configured identity")
+		return nil, nil //nolint:nilnil // see above
+	}
+	base, err := cfg.RegistrationURL()
+	if err != nil {
+		return nil, err
+	}
+	var caPEM []byte
+	if cfg.HubCAFile != "" {
+		if caPEM, err = os.ReadFile(cfg.HubCAFile); err != nil {
+			return nil, fmt.Errorf("reading hub CA bundle: %w", err)
+		}
+	}
+	client, err := identity.NewClient(base, caPEM)
+	if err != nil {
+		return nil, err
+	}
+	return &identity.Manager{
+		Store: identity.FileStore{Dir: cfg.StateDir},
+		Hub:   client,
+		Mode:  cfg.Mode,
+		Token: cfg.RegistrationToken,
+		Facts: func() identity.Facts {
+			return identity.CollectFacts(identity.FactSources{
+				Root: os.DirFS("/"), Hostname: os.Hostname, Interfaces: identity.SystemInterfaces,
+			})
+		},
+		OnIdentity: func(st identity.State) {
+			if id, _, ok := st.Identity(); ok {
+				log.Info("agent identity ready", "fleet", id.GetFleet(), "site", id.GetSite(),
+					"cluster", id.GetCluster(), "node", id.GetNode(), "not_after", st.Chain[0].NotAfter)
+			}
+		},
+		Log: log,
+	}, nil
 }
 
 func modeName(cfg config.Config) string {
