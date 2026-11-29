@@ -84,13 +84,14 @@ func (s *TunnelSink) Run(ctx context.Context, agents []*Agent, ready chan<- stru
 		roots = x509.NewCertPool()
 		roots.AppendCertsFromPEM(s.HubCA)
 	}
-	tokens, err := s.siteTokens(ctx, agents)
+	tokens, err := s.siteTokens(ctx, idc.HTTP, agents)
 	if err != nil {
 		return err
 	}
 	hub := &limitedHub{Hub: idc, slots: make(chan struct{}, s.Parallel)}
 
 	g, gctx := errgroup.WithContext(ctx)
+	var failed atomic.Int64
 	clients := make(map[string]*tunnel.Client, len(agents))
 	for _, a := range agents {
 		c := &tunnel.Client{URL: s.TunnelURL, RootCAs: roots, Version: "bp-sim", Log: s.Log, MinBackoff: s.MinBackoff}
@@ -102,8 +103,11 @@ func (s *TunnelSink) Run(ctx context.Context, agents []*Agent, ready chan<- stru
 		}
 		g.Go(func() error { return c.Run(gctx) })
 		g.Go(func() error {
-			if runErr := m.Run(gctx); gctx.Err() == nil { // Run only returns early on an unrecoverable error
-				return fmt.Errorf("simulated agent %s: %w", simKey(a.Identity()), runErr)
+			// Run only returns early on an unrecoverable error (e.g. a held
+			// re-registration): that agent stops, the rest of the fleet runs on.
+			if runErr := m.Run(gctx); gctx.Err() == nil {
+				failed.Add(1)
+				s.Log.ErrorContext(gctx, "simulated agent stopped", "agent", simKey(a.Identity()), "err", runErr)
 			}
 			return nil
 		})
@@ -112,7 +116,11 @@ func (s *TunnelSink) Run(ctx context.Context, agents []*Agent, ready chan<- stru
 	s.clients = clients
 	s.mu.Unlock()
 	close(ready)
-	return g.Wait()
+	err = g.Wait()
+	if n := failed.Load(); n > 0 && int(n) == len(agents) {
+		return fmt.Errorf("all %d simulated agents stopped: see the log", n)
+	}
+	return err
 }
 
 func (s *TunnelSink) store(a *Agent) identity.KeyStore {
@@ -231,16 +239,18 @@ func (s *TunnelSink) Send(ctx context.Context, f *agentv1.Frame) error {
 	return nil
 }
 
-// siteTokens creates one registration token per simulated site (lab hub,
-// dev API). Agents that already have an identity don't use theirs.
-func (s *TunnelSink) siteTokens(ctx context.Context, agents []*Agent) (map[string]string, error) {
+// siteTokens creates one short-lived registration token per simulated site
+// (lab hub, dev API). Agents that already have an identity don't use theirs.
+// hc is the identity client's HTTP client: same trust, timeout and no
+// redirects (the dev token must not follow one).
+func (s *TunnelSink) siteTokens(ctx context.Context, hc *http.Client, agents []*Agent) (map[string]string, error) {
 	out := map[string]string{}
 	for _, a := range agents {
 		id := a.Identity()
 		if _, ok := out[id.GetSite()]; ok {
 			continue
 		}
-		tok, err := s.createToken(ctx, id.GetFleet(), id.GetSite())
+		tok, err := s.createToken(ctx, hc, id.GetFleet(), id.GetSite())
 		if err != nil {
 			return nil, err
 		}
@@ -249,8 +259,8 @@ func (s *TunnelSink) siteTokens(ctx context.Context, agents []*Agent) (map[strin
 	return out, nil
 }
 
-func (s *TunnelSink) createToken(ctx context.Context, fleet, site string) (string, error) {
-	body, err := json.Marshal(map[string]any{"fleet": fleet, "site": site, "description": "bp-sim"})
+func (s *TunnelSink) createToken(ctx context.Context, hc *http.Client, fleet, site string) (string, error) {
+	body, err := json.Marshal(map[string]any{"fleet": fleet, "site": site, "description": "bp-sim", "expires_in": "1h"})
 	if err != nil {
 		return "", err
 	}
@@ -260,7 +270,7 @@ func (s *TunnelSink) createToken(ctx context.Context, fleet, site string) (strin
 	}
 	req.Header.Set("Authorization", "Bearer "+s.DevToken)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("creating a registration token: %w", err)
 	}

@@ -125,8 +125,25 @@ func TestTunnelSinkAgainstRealHub(t *testing.T) {
 	runSink(t, second, NewRunner(fleet, second, Options{}))
 
 	// In-memory state needs a fleet the hub hasn't seen.
+	memFleet := NewFleet(unique(t, "simmem"), 1, 7)
 	mem := &TunnelSink{HubURL: api, TunnelURL: tunnelURL, DevToken: "sim-token", MinBackoff: 50 * time.Millisecond}
-	runSink(t, mem, NewRunner(NewFleet(unique(t, "simmem"), 1, 7), mem, Options{}))
+	runSink(t, mem, NewRunner(memFleet, mem, Options{}))
+
+	// Again without its keys: the hub holds every re-registration for review
+	// (like cloned disks), so, like real agents, they wait and never connect.
+	again := &TunnelSink{HubURL: api, TunnelURL: tunnelURL, DevToken: "sim-token"}
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- again.Run(ctx, NewRunner(memFleet, again, Options{}).Agents(), ready) }()
+	<-ready
+	if up := again.WaitConnected(ctx, 2*time.Second); up != 0 {
+		t.Fatalf("%d held agents connected", up)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("stopping held agents: %v", err)
+	}
 }
 
 func TestTunnelSinkErrors(t *testing.T) {

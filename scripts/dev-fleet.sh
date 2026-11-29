@@ -21,9 +21,12 @@ site_token() {
   local out
   for _ in $(seq 1 30); do
     if out="$(curl -fsS -X POST -H 'Authorization: Bearer dev-token' -H 'Content-Type: application/json' \
-      -d "{\"fleet\":\"dev\",\"site\":\"$1\",\"description\":\"dev fleet\"}" localhost:8080/api/v1/registration-tokens 2>/dev/null)"; then
-      sed -E 's/.*"token":"([^"]+)".*/\1/' <<<"${out}"
-      return
+      -d "{\"fleet\":\"dev\",\"site\":\"$1\",\"description\":\"dev fleet\",\"expires_in\":\"1h\"}" localhost:8080/api/v1/registration-tokens 2>/dev/null)"; then
+      out="$(sed -nE 's/.*"token":"(bpr_[^"]+)".*/\1/p' <<<"${out}")"
+      if [[ -n "${out}" ]]; then
+        echo "${out}"
+        return
+      fi
     fi
     sleep 2
   done
@@ -49,13 +52,14 @@ up() {
         --k3s-arg "--disable=traefik@server:0" >/dev/null
     fi
     "${K3D}" image import bp-agent:dev --cluster "${name}" >/dev/null
+    token="$(site_token "real-$(printf '%04d' "${i}")")" || exit 1
     helm upgrade --install bp-agent deploy/helm/agent \
       --kube-context "k3d-${name}" --namespace blueprint-system --create-namespace \
       --set image.repository=bp-agent --set image.tag=dev --set image.pullPolicy=Never \
       --set identity.fleet=dev --set identity.site="real-$(printf '%04d' "${i}")" --set identity.cluster="${name}" \
       --set hubURL=http://host.k3d.internal:8080 \
       --set tunnelURL=wss://host.k3d.internal:8443/v1/tunnel \
-      --set registration.token="$(site_token "real-$(printf '%04d' "${i}")")" \
+      --set registration.token="${token}" \
       --set registration.allowInsecureHub=true \
       --wait --timeout 180s >/dev/null
     echo "    ${name}: agent ready"

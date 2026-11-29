@@ -162,6 +162,10 @@ func serve(ctx context.Context, addr string, runner *sim.Runner, ts *sim.TunnelS
 			up := ts.WaitConnected(gctx, 2*time.Minute)
 			log.InfoContext(ctx, "simulated agents registered and connected",
 				"agents", len(runner.Agents()), "tunnels", up, "took", time.Since(began).Round(time.Millisecond))
+			if up < len(runner.Agents()) && gctx.Err() == nil {
+				log.WarnContext(ctx, "some simulated agents have no tunnel yet: if they registered before without --state-dir, the hub holds them for review "+
+					"(new keys for known machines); use --state-dir, or a new --fleet", "missing", len(runner.Agents())-up)
+			}
 		}
 		err := runner.Run(gctx)
 		log.InfoContext(ctx, "bp-sim stopped")

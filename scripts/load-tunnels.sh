@@ -44,7 +44,7 @@ began=$(date +%s)
 agents=0 open=0
 while :; do
   sleep 2
-  agents="$(curl -fsS "http://$simhttp/metrics" 2>/dev/null | awk '/^bp_sim_agents/ {n+=$2} END {print n+0}')"
+  agents="$(curl -fsS "http://$simhttp/metrics" 2>/dev/null | awk '/^bp_sim_agents/ {n+=$2} END {print n+0}' || echo 0)"
   open="$(metric $api bp_hub_tunnels 2>/dev/null || echo 0)"
   if [[ "$agents" -gt 0 && "$open" -ge "$agents" ]]; then break; fi
   if (( $(date +%s) - began > 600 )); then echo "timed out: $open of $agents tunnels" >&2; tail -20 "$work/sim.log" >&2; exit 1; fi
