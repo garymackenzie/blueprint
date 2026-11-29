@@ -171,6 +171,15 @@ jobs:
           for _ in $(seq 1 30); do curl -fsS localhost:9091/metrics | grep -q '^bp_sim_sites 50' && break; sleep 2; done
           curl -fsS localhost:9091/metrics | grep -E '^bp_sim_(sites|agents)'
           kubectl --context k3d-bp-dev-1 -n blueprint-system rollout status deploy/bp-agent-blueprint-agent --timeout=60s
+          # Every simulated agent and the real cluster agent registered and holds a tunnel (#20).
+          sim=$(curl -fsS localhost:9091/metrics | awk '/^bp_sim_agents/ {n+=$2} END {print n}')
+          for _ in $(seq 1 60); do
+            open=$(curl -fsS localhost:8080/metrics | awk '$1=="bp_hub_tunnels" {print $2}')
+            [ "${open:-0}" -ge $((sim + 1)) ] && break
+            sleep 2
+          done
+          echo "tunnels open: ${open:-0} (simulated agents: ${sim}, real: 1)"
+          [ "${open:-0}" -ge $((sim + 1)) ] || { docker compose -f deploy/compose/compose.yaml --profile fleet logs --tail 50 sim hub; kubectl --context k3d-bp-dev-1 -n blueprint-system logs deploy/bp-agent-blueprint-agent --tail 50; exit 1; }
       - if: always()
         run: make dev-fleet-down
 

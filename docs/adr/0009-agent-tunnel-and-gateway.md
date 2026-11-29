@@ -67,4 +67,13 @@ Then:
 
 - Load balancer configuration matters: TCP pass-through on the tunnel port. The Helm chart exposes it as its own Service.
 - Rotating the Blueprint intermediate needs care: agents' certificates must be reissued (renewal at half-life does this) before the old intermediate is retired. Anchoring at the intermediate is the price of supporting enterprise roots without trusting everything the enterprise root signs.
-- Memory per tunnel is a goroutine pair plus buffers. The load test in #20 records the real figure.
+- **Memory per tunnel, measured (#20):** about **100 KiB of hub memory and 3 goroutines per open tunnel**. One replica needs about 200 MiB for 2,000 agents, so 20,000 agents is roughly 2 GiB, spread across replicas.
+  - Reproduce it with `BP_DATABASE_URL=… scripts/load-tunnels.sh 2000`. The script starts a lab hub and `bp-sim`, opens every tunnel and waits one heartbeat cycle. It then reads the hub's own `/metrics`.
+  - 2026-11-29, 4 vCPU Xeon @ 2.3 GHz, one replica, no NATS:
+
+    | Tunnels | Registered and connected in | Hub RSS | Heap in use | Goroutines | Per tunnel |
+    |---|---|---|---|---|---|
+    | 2,025 | 6 s | 15 → 209 MiB | 3 → 134 MiB | 14 → 6,090 | 98 KiB RSS, 66 KiB heap |
+    | 2,025 (re-run) | 6 s | 16 → 211 MiB | 3 → 113 MiB | 14 → 6,090 | 99 KiB RSS, 55 KiB heap |
+  - The figure includes TLS and permessage-deflate state (compression without context takeover still keeps a flate writer per connection while it writes).
+  - It is an upper bound for idle agents, because it also counts memory left from issuing 2,000 certificates in a few seconds.
