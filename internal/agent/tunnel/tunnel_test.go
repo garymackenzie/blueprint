@@ -385,3 +385,21 @@ func TestHTTPSProxyRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestTunnelTrustsHubRootsFromCredentials(t *testing.T) {
+	t.Parallel()
+	ca, root := testCA(t)
+	g := newFakeGateway(t, ca, root)
+	c := &Client{URL: strings.Replace(g.srv.URL, "https://", "wss://", 1) + "/v1/tunnel"} // no RootCAs
+	cr := agentCreds(t, ca)
+	cr.HubRoots = g.roots // what the agent app derives from its own chain
+	c.SetCredentials(cr)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+	waitFor(t, "connection trusting the credentials' roots", c.Connected)
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

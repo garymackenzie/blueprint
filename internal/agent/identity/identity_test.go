@@ -405,7 +405,7 @@ func TestClientStatusMapping(t *testing.T) {
 			w.WriteHeader(code)
 			_, _ = w.Write([]byte(`{"error":"x"}`))
 		}))
-		c, clientErr := NewClient(srv.URL, nil)
+		c, clientErr := NewClient(srv.URL, nil, false)
 		if clientErr != nil {
 			t.Fatal(clientErr)
 		}
@@ -419,10 +419,10 @@ func TestClientStatusMapping(t *testing.T) {
 		}
 		srv.Close()
 	}
-	if _, err = NewClient("https://hub", []byte("not a cert")); err == nil {
+	if _, err = NewClient("https://hub", []byte("not a cert"), false); err == nil {
 		t.Fatal("bad CA bundle accepted")
 	}
-	c, err := NewClient("http://127.0.0.1:1", nil)
+	c, err := NewClient("http://127.0.0.1:1", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,24 +546,31 @@ func TestManagerSurvivesLostRenewalReply(t *testing.T) {
 func TestClientRefusesPlainHTTP(t *testing.T) {
 	t.Parallel()
 	for _, ok := range []string{"https://hub.example.com", "http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080"} {
-		if _, err := NewClient(ok, nil); err != nil {
+		if _, err := NewClient(ok, nil, false); err != nil {
 			t.Errorf("%s refused: %v", ok, err)
 		}
 	}
 	for _, bad := range []string{"http://hub.example.com", "http://10.0.0.5:8080"} {
-		if _, err := NewClient(bad, nil); !errors.Is(err, ErrInsecureHub) {
+		if _, err := NewClient(bad, nil, false); !errors.Is(err, ErrInsecureHub) {
 			t.Errorf("%s: %v", bad, err)
 		}
 	}
-	if _, err := NewClient("not a url", nil); err == nil {
+	if _, err := NewClient("not a url", nil, false); err == nil {
 		t.Error("garbage URL accepted")
+	}
+	// The lab switch allows plain http to another machine, nothing else.
+	if _, err := NewClient("http://192.168.1.10:8080", nil, true); err != nil {
+		t.Errorf("lab switch: %v", err)
+	}
+	if _, err := NewClient("ftp://192.168.1.10", nil, true); !errors.Is(err, ErrInsecureHub) {
+		t.Errorf("lab switch allowed ftp: %v", err)
 	}
 	// Redirects are not followed (one to http would resend the token).
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://example.com/steal", http.StatusTemporaryRedirect)
 	}))
 	defer srv.Close()
-	c, err := NewClient(srv.URL, nil)
+	c, err := NewClient(srv.URL, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,5 +580,88 @@ func TestClientRefusesPlainHTTP(t *testing.T) {
 	}
 	if _, err = c.Register(context.Background(), "bpr_x", agentv1.AgentMode_AGENT_MODE_NODE, key, Facts{}); !errors.Is(err, ErrHub) {
 		t.Fatalf("redirect: %v", err)
+	}
+}
+
+func TestCheckChainPathAndPinnedRoot(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	newCA := func(name string) (*pki.CA, *pki.CA) {
+		root, err := pki.NewRootCA(name+" root", pki.RootValidity, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inter, err := root.NewIntermediate(name+" inter", pki.IntermediateValidity, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return root, inter
+	}
+	realRootCA, real := newCA("real")
+	evilRootCA, evil := newCA("evil")
+	id := &agentv1.Identity{Fleet: "lab", Site: "bench", Node: "pi-1"}
+	key, err := pki.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := pki.NewCSR(key, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr, _, _, err := pki.ParseCSR(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := real.IssueAgent(csr, pki.AgentValidity, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The hub sends leaf, its CA and the root; the root is the pinned anchor.
+	good := append(real.ChainFor(leaf), realRootCA.Cert)
+	realRoot, evilRoot := realRootCA.Cert, evilRootCA.Cert
+
+	if err = checkChain(good, key, id, nil, now); err != nil {
+		t.Fatalf("good chain on first use: %v", err)
+	}
+	if err = checkChain(good, key, id, realRoot, now); err != nil {
+		t.Fatalf("good chain with the pinned root: %v", err)
+	}
+	tests := map[string]struct {
+		chain  []*x509.Certificate
+		pinned *x509.Certificate
+	}{
+		"attacker root appended":       {append(append([]*x509.Certificate{}, good...), evilRoot), nil},
+		"leaf only":                    {good[:1], nil},
+		"intermediate from another CA": {[]*x509.Certificate{leaf, evil.Cert, evilRoot}, nil},
+		"different root than pinned":   {good, evil.Cert},
+	}
+	for name, tt := range tests {
+		if err = checkChain(tt.chain, key, id, tt.pinned, now); !errors.Is(err, ErrHub) {
+			t.Errorf("%s: accepted (%v)", name, err)
+		}
+	}
+	if err = checkChain(good, key, id, nil, now.Add(2*pki.AgentValidity)); !errors.Is(err, ErrHub) {
+		t.Errorf("expired leaf accepted: %v", err)
+	}
+	if err = checkChain(good, key, id, evilRoot, now); !errors.Is(err, ErrRootChanged) {
+		t.Errorf("changed root: %v, want ErrRootChanged", err)
+	}
+
+	// The hub rotates its intermediate under the same root: still accepted.
+	rotated, err := realRootCA.NewIntermediate("real inter 2", pki.IntermediateValidity, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf2, err := rotated.IssueAgent(csr, pki.AgentValidity, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = checkChain(append(rotated.ChainFor(leaf2), realRootCA.Cert), key, id, realRoot, now); err != nil {
+		t.Errorf("rotated intermediate refused: %v", err)
+	}
+	// An agent that pinned the intermediate (chain saved without the root)
+	// accepts the first chain that adds the root above it.
+	if err = checkChain(good, key, id, real.Cert, now); err != nil {
+		t.Errorf("chain adding the root refused for an intermediate pin: %v", err)
 	}
 }

@@ -23,6 +23,10 @@ registration:
   token: ""
   # PEM bundle trusted for the hub certificate (hub --tls-mode blueprint).
   hubCA: ""
+  # Lab only: allow a plain http:// hubURL to another machine. The token then
+  # travels unencrypted, and the agent trusts whichever hub answers its first
+  # registration (later certificates must chain to that same root).
+  allowInsecureHub: false
 identitySecret: bp-agent-identity
 
 image:

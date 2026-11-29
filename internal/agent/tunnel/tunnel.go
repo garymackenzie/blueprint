@@ -34,6 +34,10 @@ type Credentials struct {
 	Certificate tls.Certificate
 	Identity    *agentv1.Identity
 	Mode        agentv1.AgentMode
+	// HubRoots, if set and Client.RootCAs is nil, are trusted for the
+	// gateway's certificate (see the agent app: system roots plus the
+	// Blueprint root from the agent's own chain).
+	HubRoots *x509.CertPool
 }
 
 // ErrNotConnected is returned by Send while there is no tunnel.
@@ -229,9 +233,13 @@ func refuseHTTPS(next func(*http.Request) (*url.URL, error)) func(*http.Request)
 }
 
 func (c *Client) dial(ctx context.Context, heard *atomic.Int64) (*websocket.Conn, error) {
+	roots := c.RootCAs
+	if roots == nil {
+		roots = c.credentials().HubRoots
+	}
 	tlsCfg := &tls.Config{
 		MinVersion: tls.VersionTLS12,
-		RootCAs:    c.RootCAs,
+		RootCAs:    roots,
 		NextProtos: []string{"http/1.1"},
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			cr := c.credentials()

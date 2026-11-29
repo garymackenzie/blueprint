@@ -126,7 +126,10 @@ func identityManager(cfg config.Config, log *slog.Logger) (*identity.Manager, *t
 			return nil, nil, fmt.Errorf("reading hub CA bundle: %w", err)
 		}
 	}
-	client, err := identity.NewClient(base, caPEM)
+	client, err := identity.NewClient(base, caPEM, cfg.AllowInsecureHub)
+	if err == nil && cfg.AllowInsecureHub && strings.HasPrefix(base, "http://") {
+		log.Warn("LAB MODE: registering over plain http; the registration token travels unencrypted. Use https outside a lab.", "hub", base)
+	}
 	if errors.Is(err, identity.ErrInsecureHub) && cfg.RegistrationToken != "" {
 		// A token was given, so registration was intended: fail loudly rather
 		// than run unregistered (the token is never sent in clear text).
@@ -186,7 +189,7 @@ func identityManager(cfg config.Config, log *slog.Logger) (*identity.Manager, *t
 			}
 			tun.SetCredentials(tunnel.Credentials{
 				Certificate: tls.Certificate{Certificate: raw, PrivateKey: st.Key, Leaf: st.Chain[0]},
-				Identity:    id, Mode: mode,
+				Identity:    id, Mode: mode, HubRoots: hubRoots(caPEM, st.Chain),
 			})
 		},
 		Log: log,
@@ -222,4 +225,22 @@ func runIdentity(ctx context.Context, mgr *identity.Manager, log *slog.Logger) e
 
 func modeName(cfg config.Config) string {
 	return strings.ToLower(strings.TrimPrefix(cfg.Mode.String(), "AGENT_MODE_"))
+}
+
+// hubRoots is what the tunnel trusts for the gateway when no BP_HUB_CA is
+// given: the system roots (a Let's Encrypt or company certificate) plus the
+// anchor at the end of the agent's own chain, the Blueprint CA that issues
+// the gateway's lab certificate. The identity manager verified that chain as
+// one path and pins its anchor across renewals. With BP_HUB_CA the tunnel
+// already trusts exactly that, so this returns nil.
+func hubRoots(caPEM []byte, chain []*x509.Certificate) *x509.CertPool {
+	if len(caPEM) > 0 || len(chain) == 0 {
+		return nil
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		pool = x509.NewCertPool()
+	}
+	pool.AddCert(chain[len(chain)-1])
+	return pool
 }

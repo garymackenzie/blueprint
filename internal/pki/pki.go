@@ -118,6 +118,9 @@ type CA struct {
 	// Chain holds certificates between Cert and the root, nearest first. Empty
 	// for a root, or for an intermediate signed directly by the root.
 	Chain []*x509.Certificate
+	// Root is the self-signed root above Chain, when known. Agents are given
+	// it at registration and pin it (it outlives intermediate rotation).
+	Root *x509.Certificate
 }
 
 func serial() (*big.Int, error) {
@@ -285,6 +288,17 @@ func (ca *CA) ChainFor(leaf *x509.Certificate) []*x509.Certificate {
 		out = append(out, ca.Cert)
 	}
 	return append(out, ca.Chain...)
+}
+
+// ChainWithRoot is ChainFor plus the root, when known: what the hub gives an
+// agent at registration and renewal, so the agent can verify the whole path
+// and pin the root (ADR-0008).
+func (ca *CA) ChainWithRoot(leaf *x509.Certificate) []*x509.Certificate {
+	out := ca.ChainFor(leaf)
+	if ca.Root != nil && !ca.Root.Equal(out[len(out)-1]) {
+		out = append(out, ca.Root)
+	}
+	return out
 }
 
 // LoadCA builds a CA from an existing certificate and signer, e.g. an

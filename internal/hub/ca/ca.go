@@ -48,7 +48,8 @@ type Config struct {
 	Mode string
 	// Dir holds a lab CA (created if missing).
 	Dir string
-	// CertFile is a PEM bundle: the intermediate first, then any CAs above it.
+	// CertFile is a PEM bundle: the intermediate first, then any CAs above it,
+	// ending with the root (agents pin it, so intermediates can be rotated).
 	// KeyFile is the intermediate's PKCS#8 key. Used by managed and external.
 	CertFile, KeyFile string
 }
@@ -117,11 +118,16 @@ func loadFiles(certFile, keyFile string, now time.Time) (*pki.CA, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", ErrConfig, keyFile, err)
 	}
-	// Agents are given the chain up to, not including, a root.
+	// TLS chains stop below the root; agents are also given the root (if the
+	// bundle has it) to pin at registration.
 	var chain []*x509.Certificate
+	var root *x509.Certificate
 	for _, c := range certs[1:] {
-		if !pki.IsSelfIssued(c) {
+		switch {
+		case !pki.IsSelfIssued(c):
 			chain = append(chain, c)
+		case root == nil:
+			root = c
 		}
 	}
 	for _, c := range append([]*x509.Certificate{certs[0]}, chain...) {
@@ -132,6 +138,13 @@ func loadFiles(certFile, keyFile string, now time.Time) (*pki.CA, error) {
 	ca, err := pki.LoadCA(certs[0], key, chain)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrConfig, err)
+	}
+	top := ca.Cert
+	if len(chain) > 0 {
+		top = chain[len(chain)-1]
+	}
+	if root != nil && top.CheckSignatureFrom(root) == nil {
+		ca.Root = root // only a root that actually signed the top of the path
 	}
 	return ca, nil
 }
@@ -244,6 +257,7 @@ func labIntermediate(root *pki.CA, now time.Time) (*pki.CA, []namedFile, error) 
 	if err != nil {
 		return nil, nil, err
 	}
+	inter.Root = root.Cert
 	key, err := pki.EncodeKeyPEM(inter.Signer)
 	if err != nil {
 		return nil, nil, err

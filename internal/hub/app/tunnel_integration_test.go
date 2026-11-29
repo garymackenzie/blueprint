@@ -155,7 +155,7 @@ func TestTunnelEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := "tun-" + hex.EncodeToString(suffix)
-	client, err := identity.NewClient(api, nil)
+	client, err := identity.NewClient(api, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ func TestAgentTunnelClientEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := "tc-" + hex.EncodeToString(suffix)
-	idClient, err := identity.NewClient(api, nil)
+	idClient, err := identity.NewClient(api, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -290,7 +290,7 @@ func (s *Service) Issue(ctx context.Context, csrDER []byte) ([]*x509.Certificate
 	if err := s.Store.RecordIssued(ctx, reg, cert.SerialNumber.Text(16), cert.NotAfter); err != nil {
 		return nil, fmt.Errorf("recording issued certificate: %w", err)
 	}
-	return s.CA.ChainFor(cert), nil
+	return s.CA.ChainWithRoot(cert), nil
 }
 
 func (s *Service) validity() time.Duration {
@@ -372,7 +372,7 @@ func (s *Service) Renew(ctx context.Context, req RenewRequest) ([]*x509.Certific
 		}
 		return nil, fmt.Errorf("recording renewed certificate: %w", err)
 	}
-	return s.CA.ChainFor(cert), nil
+	return s.CA.ChainWithRoot(cert), nil
 }
 
 // RevokeAgent revokes the agent holding identity: it can no longer renew, and

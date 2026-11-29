@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
@@ -39,6 +40,10 @@ type Config struct {
 	// HubCAFile, if set, is the only root trusted for the hub's certificate
 	// ("blueprint" TLS mode); otherwise the system roots are used.
 	HubCAFile string
+	// AllowInsecureHub permits a plain http:// hub URL to another machine.
+	// Labs only: the registration token travels unencrypted, and the agent
+	// trusts the root of whichever hub answers its first registration.
+	AllowInsecureHub bool
 	// HTTPAddr serves /healthz, /readyz and /metrics.
 	HTTPAddr  string
 	LogLevel  string
@@ -84,6 +89,8 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 	fs.StringVar(&c.TunnelURLOverride, "tunnel-url", envOr("BP_TUNNEL_URL", ""), "hub tunnel address; default wss://<hub host>:8443/v1/tunnel [BP_TUNNEL_URL]")
 	fs.StringVar(&c.RegistrationToken, "registration-token", envOr("BP_REGISTRATION_TOKEN", ""), "registration token for first boot [BP_REGISTRATION_TOKEN]")
 	fs.StringVar(&c.HubCAFile, "hub-ca", envOr("BP_HUB_CA", ""), "PEM bundle trusted for the hub certificate, instead of the system roots [BP_HUB_CA]")
+	insecure := envOr("BP_ALLOW_INSECURE_HUB", "false")
+	fs.StringVar(&insecure, "allow-insecure-hub", insecure, "lab only: allow a plain http:// hub URL; the registration token travels unencrypted [BP_ALLOW_INSECURE_HUB]")
 	if mode == agentv1.AgentMode_AGENT_MODE_CLUSTER {
 		fs.StringVar(&c.IdentitySecret, "identity-secret", envOr("BP_IDENTITY_SECRET", "bp-agent-identity"), "Secret holding the agent's key and certificate [BP_IDENTITY_SECRET]")
 	}
@@ -101,6 +108,10 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 	}
 	if fs.NArg() > 0 {
 		return Config{}, fmt.Errorf("%w: unexpected arguments %v", ErrInvalid, fs.Args())
+	}
+	var err error
+	if c.AllowInsecureHub, err = strconv.ParseBool(insecure); err != nil {
+		return Config{}, fmt.Errorf("%w: BP_ALLOW_INSECURE_HUB must be true or false, got %q", ErrInvalid, insecure)
 	}
 
 	if mode == agentv1.AgentMode_AGENT_MODE_NODE && c.Identity.Node == "" {

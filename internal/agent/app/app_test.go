@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/config"
 	"github.com/garymackenzie/blueprint/internal/agent/identity"
+	"github.com/garymackenzie/blueprint/internal/pki"
 )
 
 func testConfig() config.Config {
@@ -235,5 +237,45 @@ func TestInsecureHubDisablesRegistration(t *testing.T) {
 	cfg.RegistrationToken = "bpr_x"
 	if _, _, err := identityManager(cfg, slog.New(slog.DiscardHandler)); !errors.Is(err, identity.ErrInsecureHub) {
 		t.Fatalf("plain-http hub with a token must fail: %v", err)
+	}
+	cfg.AllowInsecureHub = true // the lab switch
+	if m, tun, err := identityManager(cfg, slog.New(slog.DiscardHandler)); m == nil || tun == nil || err != nil {
+		t.Fatalf("lab switch should enable registration: %v, %v", m, err)
+	}
+}
+
+func TestHubRoots(t *testing.T) {
+	t.Parallel()
+	ca, err := pki.NewRootCA("test root", time.Hour, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	inter, err := ca.NewIntermediate("test intermediate", time.Hour, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := []*x509.Certificate{inter.Cert, ca.Cert}
+	if hubRoots([]byte("pem"), chain) != nil || hubRoots(nil, nil) != nil {
+		t.Fatal("roots built although BP_HUB_CA is set or there is no chain")
+	}
+	pool := hubRoots(nil, chain)
+	if pool == nil {
+		t.Fatal("no roots")
+	}
+	if _, err = inter.Cert.Verify(x509.VerifyOptions{Roots: pool}); err != nil {
+		t.Fatalf("blueprint root not trusted: %v", err)
+	}
+	// The hub's chain ends at its CA (an intermediate): that is the anchor.
+	key, err := pki.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw, err := inter.IssueServer([]string{"hub.lab"}, key.Public(), time.Hour, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchored := hubRoots(nil, []*x509.Certificate{inter.Cert})
+	if _, err = gw.Verify(x509.VerifyOptions{Roots: anchored, DNSName: "hub.lab"}); err != nil {
+		t.Fatalf("gateway certificate from the anchor not trusted: %v", err)
 	}
 }
