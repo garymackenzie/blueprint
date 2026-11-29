@@ -157,6 +157,9 @@ func newRegistrar(ctx context.Context, cfg config.Config, log *slog.Logger, pool
 	if cfg.AutoApprove {
 		log.WarnContext(ctx, "AUTO-APPROVE enabled: any machine with a registration token gets an identity; lab use only")
 	}
+	if authority.Root == nil {
+		log.WarnContext(ctx, "the CA bundle has no root above the agent CA: agents will pin the CA itself and must re-register when it is replaced; add the root to the bundle (after the CA and any intermediates)")
+	}
 	if left := time.Until(authority.Cert.NotAfter); left < 30*24*time.Hour {
 		log.WarnContext(ctx, "agent CA expires soon: rotate the intermediate", "ca_not_after", authority.Cert.NotAfter, "left", left.Round(time.Hour))
 	}

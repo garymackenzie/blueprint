@@ -47,7 +47,7 @@ kubectl create secret generic bp-hub-ca --from-file=ca.crt=intermediate.pem --fr
 helm upgrade --install hub deploy/helm/hub --set ca.mode=managed --set ca.existingSecret=bp-hub-ca ...
 ```
 
-`ca.crt` is a PEM bundle: the intermediate first, then any CAs above it (the root may be included; it is never sent to agents). Lab mode, where the hub generates its own CA, is for Docker Compose only (`make dev-up`).
+`ca.crt` is a PEM bundle: the intermediate first, then any CAs above it, ending with the root. Include the root: agents pin it, so you can replace the intermediate later without re-registering every agent (the hub warns at start-up if it is missing). Lab mode, where the hub generates its own CA, is for Docker Compose only (`make dev-up`).
 
 ## Hub certificate (TLS)
 

@@ -48,7 +48,8 @@ type Config struct {
 	Mode string
 	// Dir holds a lab CA (created if missing).
 	Dir string
-	// CertFile is a PEM bundle: the intermediate first, then any CAs above it.
+	// CertFile is a PEM bundle: the intermediate first, then any CAs above it,
+	// ending with the root (agents pin it, so intermediates can be rotated).
 	// KeyFile is the intermediate's PKCS#8 key. Used by managed and external.
 	CertFile, KeyFile string
 }
