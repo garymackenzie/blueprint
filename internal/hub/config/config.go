@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -58,6 +59,11 @@ type Tunnel struct {
 	Heartbeat time.Duration
 	// Revalidate is how often open tunnels are re-checked against revocation.
 	Revalidate time.Duration
+	// NATSURL enables NATS events and agent routing across replicas; empty
+	// runs a single replica and logs events.
+	NATSURL string
+	// ReplicaID names this replica in the routing table (default: hostname).
+	ReplicaID string
 }
 
 // Load parses args (without the program name) using getenv for BP_* defaults.
@@ -96,6 +102,9 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&c.Tunnel.Addr, "tunnel-addr", envOr("BP_TUNNEL_ADDR", ":8443"), "agent tunnel listener (mutual TLS; needs a CA mode); empty disables [BP_TUNNEL_ADDR]")
 	tunnelHosts := envOr("BP_TUNNEL_HOSTNAMES", "localhost,127.0.0.1")
 	fs.StringVar(&tunnelHosts, "tunnel-hostnames", tunnelHosts, "names/IPs for the tunnel certificate when --tls-mode is off [BP_TUNNEL_HOSTNAMES]")
+	fs.StringVar(&c.Tunnel.NATSURL, "nats-url", envOr("BP_NATS_URL", ""), "NATS for agent events and routing across replicas; empty: single replica [BP_NATS_URL]")
+	host, _ := os.Hostname()
+	fs.StringVar(&c.Tunnel.ReplicaID, "replica-id", envOr("BP_REPLICA_ID", host), "this replica's name in the agent routing table [BP_REPLICA_ID]")
 	tunnelHeartbeat := envOr("BP_TUNNEL_HEARTBEAT", "30s")
 	fs.StringVar(&tunnelHeartbeat, "tunnel-heartbeat", tunnelHeartbeat, "tunnel ping/heartbeat interval [BP_TUNNEL_HEARTBEAT]")
 	tunnelRevalidate := envOr("BP_TUNNEL_REVALIDATE", "5m")

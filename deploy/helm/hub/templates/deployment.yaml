@@ -105,6 +105,14 @@ spec:
             - name: BP_TUNNEL_HOSTNAMES
               value: {{ join "," . | quote }}
             {{- end }}
+            {{- with .Values.nats.url }}
+            - name: BP_NATS_URL
+              value: {{ . | quote }}
+            - name: BP_REPLICA_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- end }}
             {{- else }}
             - name: BP_TUNNEL_ADDR
               value: ""
