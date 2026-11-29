@@ -597,7 +597,7 @@ func TestCheckChainPathAndPinnedRoot(t *testing.T) {
 		}
 		return root, inter
 	}
-	_, real := newCA("real")
+	realRootCA, real := newCA("real")
 	evilRootCA, evil := newCA("evil")
 	id := &agentv1.Identity{Fleet: "lab", Site: "bench", Node: "pi-1"}
 	key, err := pki.NewKey()
@@ -616,9 +616,9 @@ func TestCheckChainPathAndPinnedRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	good := real.ChainFor(leaf)
-	// The hub sends leaf + its CA certificate; that last one is the anchor.
-	realRoot, evilRoot := good[len(good)-1], evilRootCA.Cert
+	// The hub sends leaf, its CA and the root; the root is the pinned anchor.
+	good := append(real.ChainFor(leaf), realRootCA.Cert)
+	realRoot, evilRoot := realRootCA.Cert, evilRootCA.Cert
 
 	if err = checkChain(good, key, id, nil, now); err != nil {
 		t.Fatalf("good chain on first use: %v", err)
@@ -642,5 +642,26 @@ func TestCheckChainPathAndPinnedRoot(t *testing.T) {
 	}
 	if err = checkChain(good, key, id, nil, now.Add(2*pki.AgentValidity)); !errors.Is(err, ErrHub) {
 		t.Errorf("expired leaf accepted: %v", err)
+	}
+	if err = checkChain(good, key, id, evilRoot, now); !errors.Is(err, ErrRootChanged) {
+		t.Errorf("changed root: %v, want ErrRootChanged", err)
+	}
+
+	// The hub rotates its intermediate under the same root: still accepted.
+	rotated, err := realRootCA.NewIntermediate("real inter 2", pki.IntermediateValidity, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf2, err := rotated.IssueAgent(csr, pki.AgentValidity, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = checkChain(append(rotated.ChainFor(leaf2), realRootCA.Cert), key, id, realRoot, now); err != nil {
+		t.Errorf("rotated intermediate refused: %v", err)
+	}
+	// An agent that pinned the intermediate (chain saved without the root)
+	// accepts the first chain that adds the root above it.
+	if err = checkChain(good, key, id, real.Cert, now); err != nil {
+		t.Errorf("chain adding the root refused for an intermediate pin: %v", err)
 	}
 }

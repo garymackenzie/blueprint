@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
@@ -261,13 +262,9 @@ func (m *Manager) renew(ctx context.Context, st State, id *agentv1.Identity) (St
 		}
 		chain, err := m.Hub.Renew(ctx, st.Key, st.Next, id)
 		if err == nil {
-			if err = checkChain(chain, st.Next, id, anchor(st.Chain), m.Now()); err == nil {
-				renewed := State{Key: st.Next, Chain: chain}
-				if err = m.Store.Save(ctx, renewed); err != nil {
-					return State{}, err
-				}
-				m.Log.InfoContext(ctx, "certificate renewed", "not_after", chain[0].NotAfter)
-				return renewed, nil
+			var renewed State
+			if renewed, err = m.acceptRenewal(ctx, st, chain, id); err == nil || errors.Is(err, ErrRootChanged) {
+				return renewed, err // done, or retrying can't help
 			}
 		}
 		if errors.Is(err, ErrStartOver) && !promoted {
@@ -287,8 +284,9 @@ func (m *Manager) renew(ctx context.Context, st State, id *agentv1.Identity) (St
 	}
 }
 
-// anchor is the last certificate of a chain (the root the hub's CA chains
-// to), or nil for none.
+// anchor is the last certificate of a chain: the hub's root (hubs send it
+// since ADR-0008's pinning), or its CA for chains saved before that. Nil for
+// none.
 func anchor(chain []*x509.Certificate) *x509.Certificate {
 	if len(chain) == 0 {
 		return nil
@@ -296,13 +294,27 @@ func anchor(chain []*x509.Certificate) *x509.Certificate {
 	return chain[len(chain)-1]
 }
 
+// acceptRenewal checks a renewed chain for st.Next and saves it.
+func (m *Manager) acceptRenewal(ctx context.Context, st State, chain []*x509.Certificate, id *agentv1.Identity) (State, error) {
+	if err := checkChain(chain, st.Next, id, anchor(st.Chain), m.Now()); err != nil {
+		return State{}, err
+	}
+	renewed := State{Key: st.Next, Chain: chain}
+	if err := m.Store.Save(ctx, renewed); err != nil {
+		return State{}, err
+	}
+	m.Log.InfoContext(ctx, "certificate renewed", "not_after", chain[0].NotAfter)
+	return renewed, nil
+}
+
 // checkChain makes sure the hub returned a certificate for the key we hold
 // and the identity we asked for, and that the chain is exactly one path:
-// each certificate signed by the next, ending at an anchor. That anchor is
-// pinned: once an agent has a chain, a new one must end at the same root
-// (the tunnel trusts it for the gateway, so a tampered reply, e.g. over a
-// lab's plain http, must not be able to swap or add a root). A new root
-// needs re-registration.
+// each certificate signed by the next. Its last certificate is the anchor the
+// tunnel trusts for the gateway, so it is pinned: once an agent has a chain,
+// the previous anchor must still appear in any new one. A tampered reply
+// (e.g. over a lab's plain http) can't add or swap a root, while a rotated
+// intermediate under the same root is fine. A new root needs
+// re-registration (ErrRootChanged).
 func checkChain(chain []*x509.Certificate, key crypto.Signer, id *agentv1.Identity, pinned *x509.Certificate, now time.Time) error {
 	if len(chain) < 2 {
 		return fmt.Errorf("%w: certificate chain must include the CA", ErrHub)
@@ -321,8 +333,8 @@ func checkChain(chain []*x509.Certificate, key crypto.Signer, id *agentv1.Identi
 		}
 	}
 	root := chain[len(chain)-1]
-	if pinned != nil && !root.Equal(pinned) {
-		return fmt.Errorf("%w: certificate chain ends at a different root than before", ErrHub)
+	if pinned != nil && !slices.ContainsFunc(chain[1:], pinned.Equal) {
+		return ErrRootChanged
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(root)

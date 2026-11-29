@@ -75,6 +75,10 @@ func TestLabCreatesOnceAndReloads(t *testing.T) {
 	if len(second.Chain) != 0 {
 		t.Fatalf("root must not be in the presented chain: %d certs", len(second.Chain))
 	}
+	// Agents are given the root to pin, after a restart too.
+	if first.Root == nil || second.Root == nil || !first.Root.Equal(second.Root) || second.Cert.CheckSignatureFrom(second.Root) != nil {
+		t.Fatal("lab CA does not know its root")
+	}
 	// Certificates issued after a restart verify against the saved root.
 	key, err := pki.NewKey()
 	if err != nil {
@@ -241,6 +245,9 @@ func TestLabRenewsExpiredIntermediate(t *testing.T) {
 	if !bytes.Equal(renewed.Cert.RawIssuer, first.Cert.RawIssuer) || renewed.Cert.CheckSignatureFrom(first.Cert) == nil {
 		t.Fatal("renewal must keep the same root and use a new key")
 	}
+	if renewed.Root == nil || !renewed.Root.Equal(first.Root) {
+		t.Fatal("renewed intermediate must carry the same root (agents pin it)")
+	}
 	again, err := Load(Config{Mode: ModeLab, Dir: dir}, later)
 	if err != nil || !again.Cert.Equal(renewed.Cert) {
 		t.Fatalf("renewed CA not persisted: %v", err)
@@ -339,6 +346,17 @@ func TestLegacyRootDroppedFromChain(t *testing.T) {
 	}, now)
 	if err != nil || len(ca.Chain) != 0 {
 		t.Fatalf("legacy root kept in chain: %v, %v", ca, err)
+	}
+	if ca.Root != nil {
+		t.Fatal("a root that didn't sign the CA must not be given to agents")
+	}
+	// The real root in the bundle is kept for agents to pin.
+	ca, err = Load(Config{
+		Mode: ModeExternal, CertFile: writePEM(t, dir, "c2.pem", pki.EncodeCertsPEM(blueprint.Cert, inter.Cert)),
+		KeyFile: writePEM(t, dir, "k.pem", key),
+	}, now)
+	if err != nil || ca.Root == nil || !ca.Root.Equal(inter.Cert) {
+		t.Fatalf("bundle root not kept: %v", err)
 	}
 }
 

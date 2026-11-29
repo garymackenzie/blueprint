@@ -34,6 +34,11 @@ var (
 	ErrStartOver = errors.New("hub no longer accepts this agent's key")
 	// ErrHub is any other failure: retry later.
 	ErrHub = errors.New("hub request failed")
+	// ErrRootChanged: the hub's certificates no longer chain to the root
+	// this agent first registered with. Either the hub's CA was replaced
+	// (re-register the agent: clear its identity and give it a token) or
+	// someone is impersonating the hub.
+	ErrRootChanged = fmt.Errorf("%w: certificate chain no longer leads to the root this agent registered with; re-register the agent if the hub's CA was replaced", ErrHub)
 	// ErrInsecureHub: the hub URL isn't https (and not localhost).
 	ErrInsecureHub = errors.New("hub URL must use https (plain http is allowed only for localhost, or in a lab with BP_ALLOW_INSECURE_HUB=true)")
 )

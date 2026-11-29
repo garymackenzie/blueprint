@@ -124,3 +124,12 @@ The hub never creates keys or certificates in advance per site or node. A single
 - The hub needs Postgres tables for registration tokens, pending registrations, the inventory manifest and agent records (PR 2). The agent needs a key store and renewal loop (PR 3). The gateway (#20) enforces mTLS and revocation.
 - Lab mode is deliberately easy, and the hub logs a loud warning when it's used. Production refuses to start without explicitly configured CA material.
 - Changing algorithms, moving keys into an HSM or TPM, or switching the root's owner are all localized changes behind `crypto.Signer` and `KeyStore`.
+
+## Update 2026-11-29: chain verification and root pinning (#63)
+
+- At registration and renewal the hub returns the agent's certificate, its CA certificate(s) and, when it knows it, the root (`pki.CA.ChainWithRoot`). TLS chains still stop below the root.
+- The agent accepts a chain only if it is a single path: each certificate is signed by the next, and the leaf verifies to the last one for client auth, with the agent's key and the requested identity.
+- The last certificate (the root) is pinned. Every later chain must still contain the pinned certificate. A rotated intermediate under the same root is therefore fine, and an agent saved with an older, intermediate-only chain moves its pin up to the root on its next renewal.
+- A chain that doesn't contain the pin fails with `ErrRootChanged`, and the agent doesn't retry. A new root means the agent must re-register.
+- Without `BP_HUB_CA`, the tunnel trusts the system roots plus the pinned root. That is what lets a lab gateway certificate verify without copying `root.pem`.
+- With the lab switch `BP_ALLOW_INSECURE_HUB` (plain http), the first registration is trust-on-first-use. After that, the pin protects later renewals and the tunnel.

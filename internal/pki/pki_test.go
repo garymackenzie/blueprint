@@ -536,3 +536,29 @@ func TestRenewalSignature(t *testing.T) {
 		}
 	}
 }
+
+func TestChainWithRoot(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	root, err := NewRootCA("root", RootValidity, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inter, err := root.NewIntermediate("inter", IntermediateValidity, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := inter.ChainWithRoot(inter.Cert); len(got) != 2 {
+		t.Fatalf("without a known root: %d certificates", len(got))
+	}
+	inter.Root = root.Cert
+	got := inter.ChainWithRoot(inter.Cert)
+	if len(got) != 3 || !got[2].Equal(root.Cert) {
+		t.Fatalf("with the root: %d certificates", len(got))
+	}
+	// A root CA issuing directly: the root appears once.
+	root.Root = root.Cert
+	if got = root.ChainWithRoot(root.Cert); len(got) != 1 {
+		t.Fatalf("root issuing directly: %d certificates", len(got))
+	}
+}
