@@ -77,7 +77,12 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 	log.InfoContext(ctx, "agent tunnel gateway listening", "addr", raw.Addr().String())
 	return &tunnelServer{
 		gw: gw, ln: tls.NewListener(raw, tlsCfg),
-		srv: &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug)},
+		// IdleTimeout closes keep-alive connections that never become tunnels;
+		// no ReadTimeout, which would carry over into hijacked tunnels.
+		srv: &http.Server{
+			Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second,
+			ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug),
+		},
 	}, nil
 }
 
@@ -99,7 +104,7 @@ func (t *tunnelServer) run(ctx context.Context) error {
 		}
 	case <-ctx.Done():
 	}
-	t.gw.CloseAll()
+	t.gw.CloseAll(5 * time.Second)
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	return t.srv.Shutdown(sctx)

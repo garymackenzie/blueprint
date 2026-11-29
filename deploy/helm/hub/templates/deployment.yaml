@@ -13,6 +13,9 @@
 {{- if and (eq .Values.tls.mode "provided") (not .Values.tls.existingSecret) }}
 {{- fail "tls.existingSecret is required when tls.mode is provided" }}
 {{- end }}
+{{- if and (ne .Values.ca.mode "off") (eq .Values.tls.mode "off") (not .Values.tunnel.hostnames) }}
+{{- fail "tunnel.hostnames is required with a CA mode: the names agents use to reach the tunnel load balancer (its certificate covers them)" }}
+{{- end }}
 {{- if and .Values.autoApprove (eq .Values.ca.mode "off") }}
 {{- fail "autoApprove needs ca.mode managed or external" }}
 {{- end }}

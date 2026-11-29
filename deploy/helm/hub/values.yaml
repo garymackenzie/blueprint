@@ -56,7 +56,9 @@ tunnel:
   service:
     type: LoadBalancer
     annotations: {}
-  # Names/IPs agents use, for the tunnel certificate when tls.mode is off.
+  # Names/IPs agents use to reach the tunnel load balancer. Required when
+  # tls.mode is off (the tunnel certificate covers them); with tls.mode on, the
+  # tunnel reuses the hub certificate, so agents must use a name in tls.hostnames.
   hostnames: []
   heartbeat: 30s
   revalidate: 5m

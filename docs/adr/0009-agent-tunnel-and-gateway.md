@@ -38,6 +38,8 @@ Then:
 - **Every frame's `origin` must equal the certificate's identity**: one agent can't speak for another. Site relays (P1 relay work) will extend this with an explicit list of identities a relay may carry.
 - Open tunnels are **re-validated** on an interval (default 5 minutes). A tunnel whose agent was revoked, or whose key was superseded by a renewal, is closed. A renewing agent reconnects with its new certificate.
 - If the same identity connects twice, the **newer connection wins** and the older is closed.
+- **If the agent directory (Postgres) can't be reached:** new tunnels are refused (fail closed), but open tunnels are kept, because a database outage shouldn't disconnect the whole fleet. A revoked agent can therefore keep an open tunnel until the database is back and the next re-validation runs.
+- **On shutdown:** the gateway refuses new tunnels, closes open ones with "going away" so agents reconnect to another replica, and waits briefly for them to finish closing.
 
 ### Handshake and liveness
 

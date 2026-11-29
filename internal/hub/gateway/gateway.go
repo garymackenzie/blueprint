@@ -90,8 +90,10 @@ type Gateway struct {
 	cfg   Config
 	roots *x509.CertPool
 
-	mu    sync.Mutex
-	conns map[string]*tunnel // by identity key
+	mu     sync.Mutex
+	conns  map[string]*tunnel // by identity key
+	closed bool               // shutting down: no new tunnels
+	active sync.WaitGroup     // ServeHTTP calls in progress
 }
 
 type tunnel struct {
@@ -162,6 +164,15 @@ func (g *Gateway) authenticate(r *http.Request) (*agentv1.Identity, agentv1.Agen
 
 // ServeHTTP accepts a tunnel.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		http.Error(w, "shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	g.active.Add(1)
+	g.mu.Unlock()
+	defer g.active.Done()
 	id, mode, fp, err := g.authenticate(r)
 	if err != nil {
 		g.cfg.Logger.WarnContext(r.Context(), "tunnel refused", "remote", r.RemoteAddr, "err", err)
@@ -232,17 +243,18 @@ func (g *Gateway) read(ctx context.Context, t *tunnel) (*agentv1.Frame, error) {
 		return nil, err
 	}
 	if typ != websocket.MessageBinary {
-		return nil, errors.New("text messages are not allowed")
+		return nil, fmt.Errorf("%w: text messages are not allowed", errViolation)
 	}
 	f := &agentv1.Frame{}
 	if err = proto.Unmarshal(data, f); err != nil {
-		return nil, fmt.Errorf("decoding frame: %w", err)
+		return nil, fmt.Errorf("%w: decoding frame: %w", errViolation, err)
 	}
 	if err = protocol.ValidateFrame(f); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errViolation, err)
 	}
 	if !sameIdentity(f.GetOrigin(), t.info.Identity) {
-		return nil, fmt.Errorf("frame origin %s is not the certificate's identity %s", identityKey(f.GetOrigin()), identityKey(t.info.Identity))
+		return nil, fmt.Errorf("%w: frame origin %s is not the certificate's identity %s", errViolation,
+			identityKey(f.GetOrigin()), identityKey(t.info.Identity))
 	}
 	return f, nil
 }
@@ -291,7 +303,7 @@ func (g *Gateway) serve(ctx context.Context, t *tunnel) string {
 	if errors.Is(err, errShutdown) {
 		status = websocket.StatusGoingAway
 	}
-	if errors.Is(err, errReplaced) || errors.Is(err, errInvalidated) || errors.Is(err, protocol.ErrInvalidFrame) {
+	if errors.Is(err, errReplaced) || errors.Is(err, errInvalidated) || errors.Is(err, errViolation) {
 		status = websocket.StatusPolicyViolation
 	}
 	if errors.Is(err, errDead) {
@@ -340,6 +352,7 @@ func (g *Gateway) pingLoop(ctx context.Context, t *tunnel) error {
 }
 
 var (
+	errViolation   = errors.New("protocol violation")
 	errDead        = errors.New("dead connection")
 	errReplaced    = errors.New("replaced by a newer connection from the same agent")
 	errInvalidated = errors.New("agent revoked or key superseded")
@@ -348,6 +361,11 @@ var (
 func (g *Gateway) register(ctx context.Context, t *tunnel) {
 	key := identityKey(t.info.Identity)
 	g.mu.Lock()
+	if g.closed { // shutdown started during the handshake
+		g.mu.Unlock()
+		t.cancel(errShutdown)
+		return
+	}
 	old := g.conns[key]
 	g.conns[key] = t
 	g.mu.Unlock()
@@ -384,9 +402,11 @@ func (g *Gateway) Send(ctx context.Context, id *agentv1.Identity, f *agentv1.Fra
 // errShutdown closes tunnels when the hub stops; agents reconnect elsewhere.
 var errShutdown = errors.New("hub shutting down")
 
-// CloseAll closes every tunnel (hub shutdown). Agents reconnect with backoff.
-func (g *Gateway) CloseAll() {
+// CloseAll refuses new tunnels, closes every open one (hub shutdown) and waits
+// up to wait for them to finish closing. Agents reconnect with backoff.
+func (g *Gateway) CloseAll(wait time.Duration) {
 	g.mu.Lock()
+	g.closed = true
 	all := make([]*tunnel, 0, len(g.conns))
 	for _, t := range g.conns {
 		all = append(all, t)
@@ -394,6 +414,12 @@ func (g *Gateway) CloseAll() {
 	g.mu.Unlock()
 	for _, t := range all {
 		t.cancel(errShutdown)
+	}
+	done := make(chan struct{})
+	go func() { g.active.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(wait):
 	}
 }
 

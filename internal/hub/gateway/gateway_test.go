@@ -29,11 +29,15 @@ type fakeDir struct {
 	mu      sync.Mutex
 	keys    map[string]string
 	revoked map[string]bool
+	err     error // returned by every lookup when set (database down)
 }
 
 func (d *fakeDir) CurrentKey(_ context.Context, id *agentv1.Identity) (string, bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.err != nil {
+		return "", false, d.err
+	}
 	k, ok := d.keys[identityKey(id)]
 	if !ok {
 		return "", false, ErrUnknownAgent
@@ -323,10 +327,11 @@ func TestTunnelRefusals(t *testing.T) {
 	good := h.newAgent(h.ca, "good", true)
 	// Wrong subprotocol.
 	ws, _, err := h.dial(ctx, &good, "something-else")
-	if err == nil {
-		if _, _, readErr := ws.Read(ctx); websocket.CloseStatus(readErr) != websocket.StatusPolicyViolation {
-			t.Errorf("wrong subprotocol: %v", readErr)
-		}
+	if err != nil {
+		t.Fatalf("dial with another subprotocol: %v", err)
+	}
+	if _, _, readErr := ws.Read(ctx); websocket.CloseStatus(readErr) != websocket.StatusPolicyViolation {
+		t.Errorf("wrong subprotocol: %v", readErr)
 	}
 	// First frame isn't Hello.
 	ws, _, err = h.dial(ctx, &good)
@@ -344,8 +349,8 @@ func TestTunnelRefusals(t *testing.T) {
 		Origin: &agentv1.Identity{Fleet: "lab", Site: "bench", Node: "someone-else"},
 		Body:   &agentv1.Frame_Ack{Ack: &agentv1.Ack{Seq: 1}},
 	})
-	if _, err = c.recv(ctx); websocket.CloseStatus(err) == -1 && err == nil {
-		t.Error("spoofed origin accepted")
+	if _, err = c.recv(ctx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		t.Errorf("spoofed origin: %v", err)
 	}
 	select {
 	case f := <-h.frames:
@@ -411,3 +416,87 @@ func TestLogEvents(t *testing.T) {
 }
 
 func newDiscardLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
+
+func TestTunnelHandshakeAndFrameRules(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t, time.Minute)
+	a := h.newAgent(h.ca, "pi-1", true)
+
+	expectPolicyClose := func(name string, c *client) {
+		t.Helper()
+		if _, err := c.recv(ctx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// Hello claiming the wrong mode for the certificate.
+	ws, _, err := h.dial(ctx, &a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &client{ws: ws, id: a.id}
+	c.send(ctx, t, &agentv1.Frame{Body: &agentv1.Frame_Hello{Hello: &agentv1.Hello{
+		Mode: agentv1.AgentMode_AGENT_MODE_CLUSTER, ProtocolVersions: protocol.Supported(),
+	}}})
+	expectPolicyClose("wrong mode", c)
+
+	// No protocol in common.
+	ws, _, err = h.dial(ctx, &a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c = &client{ws: ws, id: a.id}
+	c.send(ctx, t, &agentv1.Frame{Body: &agentv1.Frame_Hello{Hello: &agentv1.Hello{Mode: nodeMode, ProtocolVersions: []string{"blueprint.agent.v9"}}}})
+	expectPolicyClose("no common protocol", c)
+
+	// Text messages are refused after the handshake.
+	c = h.connect(ctx, a)
+	if err = c.ws.Write(ctx, websocket.MessageText, []byte("hi")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.recv(ctx); err == nil {
+		t.Error("text message accepted")
+	}
+}
+
+func TestDirectoryErrors(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t, time.Minute)
+	a := h.newAgent(h.ca, "pi-1", true)
+	c := h.connect(ctx, a)
+	waitFor(t, func() bool { return h.gw.Connections() == 1 })
+
+	// Database down: new tunnels are refused (fail closed) ...
+	h.dir.mu.Lock()
+	h.dir.err = errors.New("database unavailable")
+	h.dir.mu.Unlock()
+	b := h.newAgent(h.ca, "pi-2", false)
+	if _, code, err := h.dial(ctx, &b); err == nil || code != http.StatusForbidden {
+		t.Fatalf("connect while the directory is down: %v %d", err, code)
+	}
+	// ... but open tunnels are kept rather than dropping the whole fleet.
+	h.gw.Revalidate(ctx)
+	if h.gw.Connections() != 1 {
+		t.Fatal("tunnel dropped on a directory error")
+	}
+	_ = c.ws.CloseNow()
+}
+
+func TestCloseAllShutsDown(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t, time.Minute)
+	a := h.newAgent(h.ca, "pi-1", true)
+	c := h.connect(ctx, a)
+	waitFor(t, func() bool { return h.gw.Connections() == 1 })
+	go h.gw.CloseAll(5 * time.Second)
+	if _, err := c.recv(ctx); websocket.CloseStatus(err) != websocket.StatusGoingAway {
+		t.Fatalf("shutdown close: %v", err)
+	}
+	waitFor(t, func() bool { return h.gw.Connections() == 0 })
+	// New tunnels are refused once shutdown has started.
+	if _, code, err := h.dial(ctx, &a); err == nil || code != http.StatusServiceUnavailable {
+		t.Fatalf("connect during shutdown: %v %d", err, code)
+	}
+}
