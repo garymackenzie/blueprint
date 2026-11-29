@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"google.golang.org/protobuf/proto"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
@@ -236,6 +238,24 @@ func TestTunnelEndToEnd(t *testing.T) {
 		t.Fatalf("revoked tunnel not closed: %v", err)
 	}
 	expectEvent("disconnected", host)
+	if natsURL != "" { // and the routing entry is gone (the tunnel's own context was cancelled by then)
+		nc, natsErr := nats.Connect(natsURL)
+		if natsErr != nil {
+			t.Fatal(natsErr)
+		}
+		defer nc.Close()
+		js, natsErr := jetstream.New(nc)
+		if natsErr != nil {
+			t.Fatal(natsErr)
+		}
+		kv, natsErr := js.KeyValue(ctx, "agent-routes")
+		if natsErr != nil {
+			t.Fatal(natsErr)
+		}
+		if _, natsErr = kv.Get(ctx, "lab.bench._."+host); !errors.Is(natsErr, jetstream.ErrKeyNotFound) && !errors.Is(natsErr, jetstream.ErrKeyDeleted) {
+			t.Fatalf("route left behind after disconnect: %v", natsErr)
+		}
+	}
 	// And it can't reconnect.
 	if _, code, dialErr := dial(); dialErr == nil || code != http.StatusForbidden {
 		t.Fatalf("revoked agent reconnected: %v %d", dialErr, code)

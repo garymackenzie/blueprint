@@ -79,8 +79,14 @@ type Bus struct {
 	cancel context.CancelFunc
 
 	mu   sync.Mutex
-	subs map[string]*nats.Subscription // per connected agent, by token key
+	subs map[string]agentSub // per connected agent, by token key
 	evts *nats.Subscription
+}
+
+// agentSub is the frame subscription for one tunnel session.
+type agentSub struct {
+	session string
+	sub     *nats.Subscription
 }
 
 var _ gateway.Events = (*Bus)(nil)
@@ -105,7 +111,7 @@ func Connect(ctx context.Context, url, replica string, log *slog.Logger) (*Bus, 
 		return nil, fmt.Errorf("creating %s bucket: %w", Bucket, err)
 	}
 	bctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	return &Bus{nc: nc, kv: kv, replica: replica, log: log, ctx: bctx, cancel: cancel, subs: map[string]*nats.Subscription{}}, nil
+	return &Bus{nc: nc, kv: kv, replica: replica, log: log, ctx: bctx, cancel: cancel, subs: map[string]agentSub{}}, nil
 }
 
 // Attach connects the bus to the local gateway and starts watching connect
@@ -117,13 +123,28 @@ func (b *Bus) Attach(gw Gateway) error {
 		if json.Unmarshal(m.Data, &ev) != nil || ev.Type != "connected" || ev.Replica == b.replica {
 			return
 		}
-		b.gw.Evict(&agentv1.Identity{Fleet: ev.Fleet, Site: ev.Site, Cluster: ev.Cluster, Node: ev.Node}, ev.Session)
+		id := &agentv1.Identity{Fleet: ev.Fleet, Site: ev.Site, Cluster: ev.Cluster, Node: ev.Node}
+		if b.routedHere(id) {
+			return // the agent has since come back to us: this event is stale
+		}
+		b.gw.Evict(id, ev.Session)
 	})
 	if err != nil {
 		return fmt.Errorf("subscribing to agent events: %w", err)
 	}
 	b.evts = sub
 	return nil
+}
+
+// routedHere reports whether the routing table says this replica holds id's
+// tunnel. NATS doesn't order events from different replicas, but the table
+// holds the last writer, so it decides whether a connected event is stale.
+// On a lookup error it returns false (evict: the newer tunnel wins).
+func (b *Bus) routedHere(id *agentv1.Identity) bool {
+	ctx, cancel := context.WithTimeout(b.ctx, sendTimeout)
+	defer cancel()
+	r, err := b.Lookup(ctx, id)
+	return err == nil && r.Replica == b.replica
 }
 
 // Close drains subscriptions and the connection.
@@ -154,23 +175,28 @@ func SubjectTo(id *agentv1.Identity) string { return ToPrefix + "." + tokens(id)
 // Connected implements gateway.Events.
 func (b *Bus) Connected(ctx context.Context, c gateway.Conn) {
 	key := tokens(c.Identity)
+	// Subscribe before advertising the route, so a frame sent as soon as the
+	// route appears isn't lost.
+	sub, err := b.nc.Subscribe(SubjectTo(c.Identity), func(m *nats.Msg) { b.forward(c.Identity, key, m) }) //nolint:contextcheck // runs long after Connected returns, so it uses the bus context, not the caller's
+	if err != nil {
+		b.log.WarnContext(ctx, "subscribing for agent frames failed", "agent", key, "err", err)
+	} else {
+		b.mu.Lock()
+		if old, ok := b.subs[key]; ok {
+			_ = old.sub.Unsubscribe()
+		}
+		b.subs[key] = agentSub{session: c.SessionID, sub: sub}
+		b.mu.Unlock()
+		if err = b.nc.FlushWithContext(ctx); err != nil {
+			b.log.WarnContext(ctx, "flushing agent subscription failed", "agent", key, "err", err)
+		}
+	}
 	route, err := json.Marshal(Route{Replica: b.replica, Session: c.SessionID, Since: c.Since})
 	if err == nil {
 		_, err = b.kv.Put(ctx, key, route)
 	}
 	if err != nil {
 		b.log.WarnContext(ctx, "recording agent route failed", "agent", key, "err", err)
-	}
-	sub, err := b.nc.Subscribe(SubjectTo(c.Identity), func(m *nats.Msg) { b.forward(c.Identity, key, m) }) //nolint:contextcheck // runs long after Connected returns, so it uses the bus context, not the caller's
-	if err != nil {
-		b.log.WarnContext(ctx, "subscribing for agent frames failed", "agent", key, "err", err)
-	} else {
-		b.mu.Lock()
-		if old := b.subs[key]; old != nil {
-			_ = old.Unsubscribe()
-		}
-		b.subs[key] = sub
-		b.mu.Unlock()
 	}
 	b.publish(ctx, c, "connected", "")
 }
@@ -193,8 +219,10 @@ func (b *Bus) forward(id *agentv1.Identity, key string, m *nats.Msg) {
 func (b *Bus) Disconnected(ctx context.Context, c gateway.Conn, reason string) {
 	key := tokens(c.Identity)
 	b.mu.Lock()
-	if sub := b.subs[key]; sub != nil {
-		_ = sub.Unsubscribe()
+	// Only this session's subscription: a fast reconnect may already have
+	// replaced it with the new session's.
+	if s, ok := b.subs[key]; ok && s.session == c.SessionID {
+		_ = s.sub.Unsubscribe()
 		delete(b.subs, key)
 	}
 	b.mu.Unlock()

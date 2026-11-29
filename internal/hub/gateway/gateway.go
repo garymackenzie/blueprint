@@ -384,9 +384,16 @@ func (g *Gateway) unregister(ctx context.Context, t *tunnel, reason string) {
 	}
 	g.mu.Unlock()
 	if current {
-		g.cfg.Events.Disconnected(ctx, t.info, reason)
+		// ctx is the tunnel's own context, already cancelled by now: give the
+		// event sink a short-lived one so it can still record the disconnect.
+		ectx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventTimeout)
+		defer cancel()
+		g.cfg.Events.Disconnected(ectx, t.info, reason)
 	}
 }
+
+// eventTimeout bounds recording a disconnect (e.g. in NATS).
+const eventTimeout = 5 * time.Second
 
 // Send delivers a frame to a connected agent.
 func (g *Gateway) Send(ctx context.Context, id *agentv1.Identity, f *agentv1.Frame) error {

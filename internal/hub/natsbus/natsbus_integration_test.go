@@ -179,6 +179,41 @@ func TestRoutingEventsAndTakeover(t *testing.T) {
 	if _, err = a.Lookup(ctx, id); !errors.Is(err, jetstream.ErrKeyNotFound) && !errors.Is(err, jetstream.ErrKeyDeleted) {
 		t.Fatalf("route not removed: %v", err)
 	}
+
+	// The agent comes back to A (s3). A late "connected" for B's old s2,
+	// delivered after that, must not evict A's newer tunnel: the routing
+	// table says A holds it.
+	a.Connected(ctx, gateway.Conn{Identity: id, SessionID: "s3", Since: time.Now()})
+	next()
+	_, before := gwA.counts()
+	late, err := json.Marshal(Event{Type: "connected", Fleet: id.GetFleet(), Site: id.GetSite(), Node: id.GetNode(), Replica: "replica-b", Session: "s2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = watcher.Publish(EventsPrefix+"."+tokens(id)+".connected", late); err != nil {
+		t.Fatal(err)
+	}
+	next() // the late event itself
+	if err = a.nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if _, after := gwA.counts(); len(after) != len(before) {
+		t.Fatalf("stale connected event evicted the newer tunnel: %v", after)
+	}
+
+	// A late disconnect of an older session on the same replica keeps the
+	// new session's frame subscription.
+	a.Disconnected(ctx, gateway.Conn{Identity: id, SessionID: "s1"}, "late")
+	next()
+	sentBefore, _ := gwA.counts()
+	if err = watcher.Publish(SubjectTo(id), frame); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "frame still delivered to s3", func() bool { n, _ := gwA.counts(); return n == sentBefore+1 })
+	a.Disconnected(ctx, gateway.Conn{Identity: id, SessionID: "s3"}, "bye")
+	next()
+
 	if SubjectTo(&agentv1.Identity{Fleet: "f", Site: "s", Cluster: "c"}) != "bp.agent.to.f.s.c._" {
 		t.Fatal("subject for a cluster agent")
 	}

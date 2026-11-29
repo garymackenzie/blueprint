@@ -87,7 +87,7 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 	}
 	gw := gateway.New(gcfg)
 	if bus != nil {
-		if err = bus.Attach(gw); err != nil {
+		if err = bus.Attach(gw); err != nil { //nolint:contextcheck // Attach only registers NATS callbacks, which use the bus context
 			bus.Close()
 			_ = raw.Close()
 			return nil, err
