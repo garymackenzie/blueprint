@@ -582,3 +582,65 @@ func TestClientRefusesPlainHTTP(t *testing.T) {
 		t.Fatalf("redirect: %v", err)
 	}
 }
+
+func TestCheckChainPathAndPinnedRoot(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	newCA := func(name string) (*pki.CA, *pki.CA) {
+		root, err := pki.NewRootCA(name+" root", pki.RootValidity, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inter, err := root.NewIntermediate(name+" inter", pki.IntermediateValidity, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return root, inter
+	}
+	_, real := newCA("real")
+	evilRootCA, evil := newCA("evil")
+	id := &agentv1.Identity{Fleet: "lab", Site: "bench", Node: "pi-1"}
+	key, err := pki.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := pki.NewCSR(key, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr, _, _, err := pki.ParseCSR(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := real.IssueAgent(csr, pki.AgentValidity, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := real.ChainFor(leaf)
+	// The hub sends leaf + its CA certificate; that last one is the anchor.
+	realRoot, evilRoot := good[len(good)-1], evilRootCA.Cert
+
+	if err = checkChain(good, key, id, nil, now); err != nil {
+		t.Fatalf("good chain on first use: %v", err)
+	}
+	if err = checkChain(good, key, id, realRoot, now); err != nil {
+		t.Fatalf("good chain with the pinned root: %v", err)
+	}
+	tests := map[string]struct {
+		chain  []*x509.Certificate
+		pinned *x509.Certificate
+	}{
+		"attacker root appended":       {append(append([]*x509.Certificate{}, good...), evilRoot), nil},
+		"leaf only":                    {good[:1], nil},
+		"intermediate from another CA": {[]*x509.Certificate{leaf, evil.Cert, evilRoot}, nil},
+		"different root than pinned":   {good, evil.Cert},
+	}
+	for name, tt := range tests {
+		if err = checkChain(tt.chain, key, id, tt.pinned, now); !errors.Is(err, ErrHub) {
+			t.Errorf("%s: accepted (%v)", name, err)
+		}
+	}
+	if err = checkChain(good, key, id, nil, now.Add(2*pki.AgentValidity)); !errors.Is(err, ErrHub) {
+		t.Errorf("expired leaf accepted: %v", err)
+	}
+}

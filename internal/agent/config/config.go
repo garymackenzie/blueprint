@@ -41,8 +41,8 @@ type Config struct {
 	// ("blueprint" TLS mode); otherwise the system roots are used.
 	HubCAFile string
 	// AllowInsecureHub permits a plain http:// hub URL to another machine.
-	// Labs only: the registration token travels unencrypted. The tunnel is
-	// still mutual TLS.
+	// Labs only: the registration token travels unencrypted, and the agent
+	// trusts the root of whichever hub answers its first registration.
 	AllowInsecureHub bool
 	// HTTPAddr serves /healthz, /readyz and /metrics.
 	HTTPAddr  string

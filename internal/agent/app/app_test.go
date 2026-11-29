@@ -265,8 +265,17 @@ func TestHubRoots(t *testing.T) {
 	if _, err = inter.Cert.Verify(x509.VerifyOptions{Roots: pool}); err != nil {
 		t.Fatalf("blueprint root not trusted: %v", err)
 	}
-	bare := hubRoots(nil, []*x509.Certificate{inter.Cert}) // not self-signed: not added
-	if _, err = inter.Cert.Verify(x509.VerifyOptions{Roots: bare}); err == nil {
-		t.Fatal("an intermediate was trusted as a root")
+	// The hub's chain ends at its CA (an intermediate): that is the anchor.
+	key, err := pki.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw, err := inter.IssueServer([]string{"hub.lab"}, key.Public(), time.Hour, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchored := hubRoots(nil, []*x509.Certificate{inter.Cert})
+	if _, err = gw.Verify(x509.VerifyOptions{Roots: anchored, DNSName: "hub.lab"}); err != nil {
+		t.Fatalf("gateway certificate from the anchor not trusted: %v", err)
 	}
 }

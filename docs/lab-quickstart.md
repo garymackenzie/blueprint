@@ -40,7 +40,7 @@ BP_REGISTRATION_TOKEN=bpr_...
 BP_ALLOW_INSECURE_HUB=true
 ```
 
-`BP_ALLOW_INSECURE_HUB=true` is for labs only. Without it the agent refuses a plain `http://` hub on another machine, because the registration token would cross your network unencrypted. Once a machine has joined, its tunnel to the hub is always encrypted and both sides check each other's certificates. For anything beyond a lab, use HTTPS instead (see the end of this section) and leave this setting out.
+`BP_ALLOW_INSECURE_HUB=true` is for labs only. Without it the agent refuses a plain `http://` hub on another machine, for two reasons. The registration token would cross your network unencrypted. And the machine can't be sure that whoever answers its first registration is really your hub, so it trusts the first answer it gets. After that its tunnel is encrypted, both sides check certificates, and later certificates must come from that same hub. For anything beyond a lab on a network you trust, use HTTPS instead (see the end of this section) and leave this setting out.
 
 When a machine built from the image boots, its agent:
 

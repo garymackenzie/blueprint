@@ -203,7 +203,7 @@ func (m *Manager) collect(ctx context.Context, st State, status Status) (State, 
 	case err != nil:
 		return State{}, err
 	default:
-		if err = checkChain(chain, st.Key, id); err != nil {
+		if err = checkChain(chain, st.Key, id, anchor(st.Chain), m.Now()); err != nil {
 			return State{}, err
 		}
 		st.Chain = chain
@@ -261,7 +261,7 @@ func (m *Manager) renew(ctx context.Context, st State, id *agentv1.Identity) (St
 		}
 		chain, err := m.Hub.Renew(ctx, st.Key, st.Next, id)
 		if err == nil {
-			if err = checkChain(chain, st.Next, id); err == nil {
+			if err = checkChain(chain, st.Next, id, anchor(st.Chain), m.Now()); err == nil {
 				renewed := State{Key: st.Next, Chain: chain}
 				if err = m.Store.Save(ctx, renewed); err != nil {
 					return State{}, err
@@ -287,11 +287,25 @@ func (m *Manager) renew(ctx context.Context, st State, id *agentv1.Identity) (St
 	}
 }
 
-// checkChain makes sure the hub returned a certificate for the key we hold
-// and exactly the identity we asked for, before it is saved.
-func checkChain(chain []*x509.Certificate, key crypto.Signer, id *agentv1.Identity) error {
+// anchor is the last certificate of a chain (the root the hub's CA chains
+// to), or nil for none.
+func anchor(chain []*x509.Certificate) *x509.Certificate {
 	if len(chain) == 0 {
-		return fmt.Errorf("%w: empty certificate chain", ErrHub)
+		return nil
+	}
+	return chain[len(chain)-1]
+}
+
+// checkChain makes sure the hub returned a certificate for the key we hold
+// and the identity we asked for, and that the chain is exactly one path:
+// each certificate signed by the next, ending at an anchor. That anchor is
+// pinned: once an agent has a chain, a new one must end at the same root
+// (the tunnel trusts it for the gateway, so a tampered reply, e.g. over a
+// lab's plain http, must not be able to swap or add a root). A new root
+// needs re-registration.
+func checkChain(chain []*x509.Certificate, key crypto.Signer, id *agentv1.Identity, pinned *x509.Certificate, now time.Time) error {
+	if len(chain) < 2 {
+		return fmt.Errorf("%w: certificate chain must include the CA", ErrHub)
 	}
 	want, err := pki.Fingerprint(key.Public())
 	if err != nil {
@@ -301,8 +315,22 @@ func checkChain(chain []*x509.Certificate, key crypto.Signer, id *agentv1.Identi
 	if err != nil || got != want {
 		return fmt.Errorf("%w: certificate is not for this agent's key", ErrHub)
 	}
-	st := State{Chain: chain}
-	if gotID, _, ok := st.Identity(); !ok || gotID.GetFleet() != id.GetFleet() || gotID.GetSite() != id.GetSite() ||
+	for i := 0; i < len(chain)-1; i++ {
+		if err = chain[i].CheckSignatureFrom(chain[i+1]); err != nil {
+			return fmt.Errorf("%w: certificate chain is not a single path (certificate %d): %w", ErrHub, i, err)
+		}
+	}
+	root := chain[len(chain)-1]
+	if pinned != nil && !root.Equal(pinned) {
+		return fmt.Errorf("%w: certificate chain ends at a different root than before", ErrHub)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+	gotID, _, err := pki.VerifyAgent(chain[0], chain[1:len(chain)-1], roots, now)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrHub, err)
+	}
+	if gotID.GetFleet() != id.GetFleet() || gotID.GetSite() != id.GetSite() ||
 		gotID.GetCluster() != id.GetCluster() || gotID.GetNode() != id.GetNode() {
 		return fmt.Errorf("%w: certificate is not for the requested identity", ErrHub)
 	}

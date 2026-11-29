@@ -3,7 +3,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -230,9 +229,10 @@ func modeName(cfg config.Config) string {
 
 // hubRoots is what the tunnel trusts for the gateway when no BP_HUB_CA is
 // given: the system roots (a Let's Encrypt or company certificate) plus the
-// Blueprint root at the end of the agent's own chain (the gateway's lab
-// certificate). With BP_HUB_CA the tunnel already trusts exactly that, so this
-// returns nil.
+// anchor at the end of the agent's own chain, the Blueprint CA that issues
+// the gateway's lab certificate. The identity manager verified that chain as
+// one path and pins its anchor across renewals. With BP_HUB_CA the tunnel
+// already trusts exactly that, so this returns nil.
 func hubRoots(caPEM []byte, chain []*x509.Certificate) *x509.CertPool {
 	if len(caPEM) > 0 || len(chain) == 0 {
 		return nil
@@ -241,8 +241,6 @@ func hubRoots(caPEM []byte, chain []*x509.Certificate) *x509.CertPool {
 	if err != nil {
 		pool = x509.NewCertPool()
 	}
-	if root := chain[len(chain)-1]; bytes.Equal(root.RawIssuer, root.RawSubject) {
-		pool.AddCert(root)
-	}
+	pool.AddCert(chain[len(chain)-1])
 	return pool
 }
