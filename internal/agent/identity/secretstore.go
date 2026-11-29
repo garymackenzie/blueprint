@@ -25,6 +25,7 @@ const (
 	saDir           = "/var/run/secrets/kubernetes.io/serviceaccount"
 	secretKeyField  = "key.pem"
 	secretCertField = "cert.pem"
+	secretNextField = "key.next.pem" //nolint:gosec // a field name in the Secret, not a credential
 )
 
 // SecretStore keeps the cluster agent's key and certificate in one Secret in
@@ -145,35 +146,56 @@ func (s *SecretStore) Load(ctx context.Context) (State, error) {
 			return State{}, fmt.Errorf("parsing certificate: %w", err)
 		}
 	}
+	if nextPEM := secret.Data[secretNextField]; len(nextPEM) > 0 {
+		if st.Next, err = pki.ParseKeyPEM(nextPEM); err != nil {
+			return State{}, fmt.Errorf("parsing pending renewal key: %w", err)
+		}
+	}
 	return st, nil
 }
 
-// Save implements KeyStore (one merge-patch: key and certificate together).
+// Save implements KeyStore. One merge-patch updates key, certificate and the
+// pending next key together, so the Secret never holds a mixed state.
 func (s *SecretStore) Save(ctx context.Context, st State) error {
 	keyPEM, err := pki.EncodeKeyPEM(st.Key)
 	if err != nil {
 		return err
 	}
-	var certPEM []byte
+	var certPEM, nextPEM []byte
 	if len(st.Chain) > 0 {
 		certPEM = pki.EncodeCertsPEM(st.Chain...)
 	}
+	if st.Next != nil {
+		if nextPEM, err = pki.EncodeKeyPEM(st.Next); err != nil {
+			return err
+		}
+	}
+	want := map[string][]byte{secretKeyField: keyPEM, secretCertField: certPEM, secretNextField: nextPEM}
 	s.mu.Lock()
-	unchanged := bytes.Equal(s.last[secretKeyField], keyPEM) && bytes.Equal(s.last[secretCertField], certPEM)
+	unchanged := true
+	for k, v := range want {
+		if !bytes.Equal(s.last[k], v) {
+			unchanged = false
+		}
+	}
 	s.mu.Unlock()
 	if unchanged {
 		return nil
 	}
-	data := map[string]any{secretKeyField: keyPEM, secretCertField: nil}
-	if certPEM != nil {
-		data[secretCertField] = certPEM
+	data := map[string]any{}
+	for k, v := range want {
+		if v == nil {
+			data[k] = nil // merge-patch: delete the field
+		} else {
+			data[k] = v
+		}
 	}
-	return s.patch(ctx, data, map[string][]byte{secretKeyField: keyPEM, secretCertField: certPEM})
+	return s.patch(ctx, data, want)
 }
 
 // Clear implements KeyStore.
 func (s *SecretStore) Clear(ctx context.Context) error {
-	return s.patch(ctx, map[string]any{secretKeyField: nil, secretCertField: nil}, map[string][]byte{})
+	return s.patch(ctx, map[string]any{secretKeyField: nil, secretCertField: nil, secretNextField: nil}, map[string][]byte{})
 }
 
 func (s *SecretStore) patch(ctx context.Context, data map[string]any, now map[string][]byte) error {

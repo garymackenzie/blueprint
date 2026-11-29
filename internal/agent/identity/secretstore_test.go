@@ -102,9 +102,32 @@ func TestSecretStore(t *testing.T) {
 		t.Fatalf("unchanged save wrote to the API: %v (%d patches)", err, api.patches)
 	}
 	got, err = s.Load(ctx)
-	if err != nil || len(got.Chain) == 0 {
+	if err != nil || len(got.Chain) == 0 || got.Next != nil {
 		t.Fatalf("with chain: %v", err)
 	}
+	// A pending renewal key is saved with the rest (lost-reply safety) and
+	// removed once the renewal is stored.
+	next, err := pki.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Save(ctx, State{Key: key, Chain: chain, Next: next}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = s.Load(ctx); err != nil || got.Next == nil || fp(t, got.Next) != fp(t, next) {
+		t.Fatalf("pending next key not stored: %v", err)
+	}
+	if err = s.Save(ctx, State{Key: next, Chain: chain}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = s.Load(ctx); err != nil || got.Next != nil || fp(t, got.Key) != fp(t, next) {
+		t.Fatalf("next key not cleared after renewal: %v", err)
+	}
+	api.data[secretNextField] = []byte("garbage")
+	if _, err = s.Load(ctx); err == nil {
+		t.Fatal("garbage next key accepted")
+	}
+	delete(api.data, secretNextField)
 	if id, _, ok := got.Identity(); !ok || id.GetNode() != "pi-1" {
 		t.Fatal("identity not read from stored certificate")
 	}
