@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nats-io/nats.go"
 	"google.golang.org/protobuf/proto"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
@@ -63,13 +64,51 @@ func TestTunnelEndToEnd(t *testing.T) {
 	api := "http://" + ln.Addr().String()
 	tunnelAddr := freeAddr(t)
 	caDir := filepath.Join(t.TempDir(), "ca")
+	// With NATS available, the hub publishes connect/disconnect events there.
+	natsURL := os.Getenv("BP_TEST_NATS_URL")
+	var natsEvents chan *nats.Msg
+	if natsURL != "" {
+		nc, natsErr := nats.Connect(natsURL)
+		if natsErr != nil {
+			t.Fatal(natsErr)
+		}
+		t.Cleanup(nc.Close)
+		natsEvents = make(chan *nats.Msg, 16)
+		if _, natsErr = nc.ChanSubscribe("bp.agent.events.lab.bench.>", natsEvents); natsErr != nil {
+			t.Fatal(natsErr)
+		}
+		if natsErr = nc.Flush(); natsErr != nil {
+			t.Fatal(natsErr)
+		}
+	}
+	expectEvent := func(typ, node string) {
+		t.Helper()
+		if natsEvents == nil {
+			return
+		}
+		timeout := time.After(10 * time.Second)
+		for {
+			select {
+			case m := <-natsEvents:
+				var ev struct{ Type, Replica, Node string }
+				if json.Unmarshal(m.Data, &ev) == nil && ev.Type == typ && ev.Replica == "it-hub" && ev.Node == node {
+					return
+				}
+			case <-timeout:
+				t.Fatalf("no %s event on NATS", typ)
+			}
+		}
+	}
 	hubCtx, stopHub := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
 		done <- Serve(hubCtx, config.Config{
 			HTTPAddr: ln.Addr().String(), DatabaseURL: dbURL, ShutdownTimeout: 5 * time.Second, DevAPIToken: "it-token",
 			CA: ca.Config{Mode: ca.ModeLab, Dir: caDir}, AutoApprove: true, MaxOffline: time.Hour,
-			Tunnel: config.Tunnel{Addr: tunnelAddr, Hostnames: []string{"127.0.0.1"}, Heartbeat: time.Second, Revalidate: 200 * time.Millisecond},
+			Tunnel: config.Tunnel{
+				Addr: tunnelAddr, Hostnames: []string{"127.0.0.1"}, Heartbeat: time.Second, Revalidate: 200 * time.Millisecond,
+				NATSURL: natsURL, ReplicaID: "it-hub",
+			},
 		}, log, ln)
 	}()
 	t.Cleanup(func() {
@@ -185,6 +224,7 @@ func TestTunnelEndToEnd(t *testing.T) {
 	if err = proto.Unmarshal(data, ack); err != nil || ack.GetHelloAck().GetSessionId() == "" || ack.GetHelloAck().GetHeartbeatInterval().AsDuration() != time.Second {
 		t.Fatalf("hello ack: %v %v", ack, err)
 	}
+	expectEvent("connected", host)
 
 	// Revoking the agent closes its live tunnel at the next re-validation.
 	if code, b := post("/api/v1/agents/revoke", `{"fleet":"lab","site":"bench","node":"`+host+`"}`); code != http.StatusNoContent {
@@ -195,6 +235,7 @@ func TestTunnelEndToEnd(t *testing.T) {
 	if _, _, err = ws.Read(readCtx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 		t.Fatalf("revoked tunnel not closed: %v", err)
 	}
+	expectEvent("disconnected", host)
 	// And it can't reconnect.
 	if _, code, dialErr := dial(); dialErr == nil || code != http.StatusForbidden {
 		t.Fatalf("revoked agent reconnected: %v %d", dialErr, code)

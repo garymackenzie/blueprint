@@ -15,6 +15,7 @@ import (
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/hub/config"
 	"github.com/garymackenzie/blueprint/internal/hub/gateway"
+	"github.com/garymackenzie/blueprint/internal/hub/natsbus"
 	"github.com/garymackenzie/blueprint/internal/hub/registration"
 	"github.com/garymackenzie/blueprint/internal/hub/servertls"
 	"github.com/garymackenzie/blueprint/internal/hub/store"
@@ -38,6 +39,7 @@ func (d agentDirectory) CurrentKey(ctx context.Context, id *agentv1.Identity) (s
 // tunnelServer is the agent gateway and its mutual-TLS listener.
 type tunnelServer struct {
 	gw  *gateway.Gateway
+	bus *natsbus.Bus // nil without NATS
 	srv *http.Server
 	ln  net.Listener
 }
@@ -68,15 +70,34 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 	if err != nil {
 		return nil, fmt.Errorf("listening for agent tunnels on %s: %w", cfg.Tunnel.Addr, err)
 	}
-	gw := gateway.New(gateway.Config{
+	gcfg := gateway.Config{
 		Anchor: authority.Cert, Directory: agentDirectory{store: &store.Registrations{Pool: pool}},
 		Logger: log, Heartbeat: cfg.Tunnel.Heartbeat, Revalidate: cfg.Tunnel.Revalidate,
-	})
+	}
+	var bus *natsbus.Bus
+	if cfg.Tunnel.NATSURL != "" {
+		if bus, err = natsbus.Connect(ctx, cfg.Tunnel.NATSURL, cfg.Tunnel.ReplicaID, log); err != nil {
+			_ = raw.Close()
+			return nil, err
+		}
+		gcfg.Events = bus
+		log.InfoContext(ctx, "agent events and routing via NATS", "replica", cfg.Tunnel.ReplicaID)
+	} else {
+		log.InfoContext(ctx, "no NATS configured: single gateway replica, events logged")
+	}
+	gw := gateway.New(gcfg)
+	if bus != nil {
+		if err = bus.Attach(gw); err != nil {
+			bus.Close()
+			_ = raw.Close()
+			return nil, err
+		}
+	}
 	mux := http.NewServeMux()
 	mux.Handle("GET "+gateway.Path, gw)
 	log.InfoContext(ctx, "agent tunnel gateway listening", "addr", raw.Addr().String())
 	return &tunnelServer{
-		gw: gw, ln: tls.NewListener(raw, tlsCfg),
+		gw: gw, bus: bus, ln: tls.NewListener(raw, tlsCfg),
 		// IdleTimeout closes keep-alive connections that never become tunnels;
 		// no ReadTimeout, which would carry over into hijacked tunnels.
 		srv: &http.Server{
@@ -107,5 +128,9 @@ func (t *tunnelServer) run(ctx context.Context) error {
 	t.gw.CloseAll(5 * time.Second)
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return t.srv.Shutdown(sctx)
+	err := t.srv.Shutdown(sctx)
+	if t.bus != nil {
+		t.bus.Close() // after the disconnect events have been published
+	}
+	return err
 }

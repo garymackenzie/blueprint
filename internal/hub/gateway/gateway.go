@@ -303,7 +303,7 @@ func (g *Gateway) serve(ctx context.Context, t *tunnel) string {
 	if errors.Is(err, errShutdown) {
 		status = websocket.StatusGoingAway
 	}
-	if errors.Is(err, errReplaced) || errors.Is(err, errInvalidated) || errors.Is(err, errViolation) {
+	if errors.Is(err, errReplaced) || errors.Is(err, errTakenOver) || errors.Is(err, errInvalidated) || errors.Is(err, errViolation) {
 		status = websocket.StatusPolicyViolation
 	}
 	if errors.Is(err, errDead) {
@@ -420,6 +420,20 @@ func (g *Gateway) CloseAll(wait time.Duration) {
 	select {
 	case <-done:
 	case <-time.After(wait):
+	}
+}
+
+// errTakenOver closes a tunnel when the same agent connected to another replica.
+var errTakenOver = errors.New("agent connected to another gateway replica")
+
+// Evict closes this replica's tunnel for id unless it is session (the agent
+// reconnected elsewhere: the newer connection wins across replicas too).
+func (g *Gateway) Evict(id *agentv1.Identity, session string) {
+	g.mu.Lock()
+	t := g.conns[identityKey(id)]
+	g.mu.Unlock()
+	if t != nil && t.info.SessionID != session {
+		t.cancel(errTakenOver)
 	}
 }
 

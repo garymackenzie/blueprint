@@ -10,3 +10,9 @@ Migrations run automatically at start-up; concurrent replicas are serialised by 
 
 WARNING: the database URL was provided via values (database.url). Prefer database.existingSecret in production.
 {{- end }}
+{{- if and (gt (int .Values.replicaCount) 1) (ne .Values.ca.mode "off") (not .Values.nats.url) }}
+
+WARNING: {{ .Values.replicaCount }} replicas accept agent tunnels but nats.url is empty, so the
+replicas can't route messages to each other's agents or close a stale tunnel when an agent moves.
+Set nats.url (NATS with JetStream), or run a single replica.
+{{- end }}

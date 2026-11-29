@@ -63,6 +63,12 @@ tunnel:
   heartbeat: 30s
   revalidate: 5m
 
+# NATS with JetStream (ADR-0004): agent connect/disconnect events, and routing
+# so a hub component can reach an agent whichever replica holds its tunnel.
+# Required for more than one hub replica; empty runs a single replica.
+nats:
+  url: ""   # e.g. nats://nats.nats.svc:4222
+
 # Approve every registration automatically. Lab use only.
 autoApprove: false
 

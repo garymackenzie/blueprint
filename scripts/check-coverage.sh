@@ -4,7 +4,8 @@
 # Packages marked "db" in the thresholds file are only covered properly by their
 # Postgres integration tests. When BP_TEST_DATABASE_URL is set (CI always sets it)
 # the suite runs with -tags integration and every threshold is enforced; without
-# it, "db" packages are reported but not enforced.
+# it, "db" packages are reported but not enforced. Packages marked "nats" also
+# need BP_TEST_NATS_URL (a NATS server with JetStream; CI always sets it).
 set -euo pipefail
 
 module="$(go list -m)"
@@ -36,9 +37,13 @@ while read -r status pkg rest; do
   case "$rel" in cmd/* | test/*) continue ;; esac
   min="$(awk -v p="$rel" '$1==p{print $2}' "$thresholds")"
   min="${min:-$default_min}"
-  needs_db="$(awk -v p="$rel" '$1==p && $3=="db"{print "yes"}' "$thresholds")"
-  if [[ "$needs_db" == "yes" && "$with_db" == 0 ]]; then
+  marker="$(awk -v p="$rel" '$1==p{print $3}' "$thresholds")"
+  if [[ "$marker" == "db" && "$with_db" == 0 ]]; then
     echo "skip coverage: $rel ${pct}% (needs Postgres; min ${min}% enforced in CI)"
+    continue
+  fi
+  if [[ "$marker" == "nats" && ( "$with_db" == 0 || -z "${BP_TEST_NATS_URL:-}" ) ]]; then
+    echo "skip coverage: $rel ${pct}% (needs NATS and the integration tag; min ${min}% enforced in CI)"
     continue
   fi
   if awk -v a="$pct" -v b="$min" 'BEGIN{exit !(a+0 < b+0)}'; then

@@ -22,8 +22,8 @@ services:
       retries: 30
 
   nats:
-    # JetStream enabled (ADR-0004). The hub doesn't use NATS yet (#26); it's here
-    # so the dev stack matches the target architecture from the start.
+    # JetStream enabled (ADR-0004): agent connect/disconnect events and the
+    # agent-routes table that lets several hub replicas share the tunnels.
     image: nats:2-alpine
     command: ["-js", "-sd", "/data", "-m", "8222"]
     ports:
@@ -52,6 +52,7 @@ services:
       # Agent tunnels (ADR-0009): mutual TLS with a certificate from the lab CA.
       BP_TUNNEL_ADDR: ":8443"
       BP_TUNNEL_HOSTNAMES: "localhost,127.0.0.1,hub,host.k3d.internal"
+      BP_NATS_URL: nats://nats:4222
     ports:
       - "127.0.0.1:8080:8080"
       - "127.0.0.1:8443:8443"

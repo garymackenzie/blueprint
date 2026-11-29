@@ -1,7 +1,7 @@
 # Minimum statement coverage per package (percent). Packages listed here are enforced
 # once they exist; entries for packages not yet written are ignored.
 # Never lower a threshold to make CI pass (see CLAUDE.md).
-# <import path relative to module>   <min %>   [db = needs Postgres integration tests]
+# <import path relative to module>   <min %>   [db = needs Postgres integration tests; nats = needs NATS (BP_TEST_NATS_URL) too]
 internal/version                       90
 internal/protocol                      90
 internal/pki                           90
@@ -14,6 +14,7 @@ internal/hub/servertls                 85
 internal/cli                           85
 internal/hub/store                     80     db
 internal/hub/app                       70     db
+internal/hub/natsbus                   75     nats
 internal/agent/config                  90
 internal/agent/identity                80
 internal/agent/metrics                 85
