@@ -118,23 +118,23 @@ func TestIdentityManagerSetup(t *testing.T) {
 	t.Parallel()
 	log := slog.New(slog.DiscardHandler)
 	cfg := testConfig()
-	if m, err := identityManager(cfg, log); m != nil || err != nil {
+	if m, _, err := identityManager(cfg, log); m != nil || err != nil {
 		t.Fatalf("no hub: %v, %v", m, err)
 	}
 	cluster := cfg
 	cluster.Mode, cluster.HubURL = agentv1.AgentMode_AGENT_MODE_CLUSTER, "https://hub"
 	cluster.Identity = &agentv1.Identity{Fleet: "retail", Site: "s", Cluster: "edge-1"}
-	if _, err := identityManager(cluster, log); err == nil {
+	if _, _, err := identityManager(cluster, log); err == nil {
 		t.Fatal("cluster agent outside Kubernetes should fail to build its Secret store")
 	}
 	bad := cfg
 	bad.HubURL = "ftp://hub"
-	if _, err := identityManager(bad, log); err == nil {
+	if _, _, err := identityManager(bad, log); err == nil {
 		t.Fatal("bad hub URL accepted")
 	}
 	missingCA := cfg
 	missingCA.HubURL, missingCA.HubCAFile = "https://hub", filepath.Join(t.TempDir(), "nope.pem")
-	if _, err := identityManager(missingCA, log); err == nil {
+	if _, _, err := identityManager(missingCA, log); err == nil {
 		t.Fatal("missing CA file accepted")
 	}
 	badCA := cfg
@@ -142,12 +142,12 @@ func TestIdentityManagerSetup(t *testing.T) {
 	if err := os.WriteFile(badCA.HubCAFile, []byte("not a cert"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := identityManager(badCA, log); err == nil {
+	if _, _, err := identityManager(badCA, log); err == nil {
 		t.Fatal("bad CA bundle accepted")
 	}
 	ok := cfg
 	ok.HubURL, ok.StateDir, ok.RegistrationToken = "wss://hub.example.com/tunnel", t.TempDir(), "bpr_x"
-	m, err := identityManager(ok, log)
+	m, _, err := identityManager(ok, log)
 	if err != nil || m == nil || m.Token != "bpr_x" {
 		t.Fatalf("node with hub: %v, %v", m, err)
 	}
@@ -229,11 +229,11 @@ func TestInsecureHubDisablesRegistration(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig()
 	cfg.HubURL, cfg.StateDir = "ws://hub.internal:8080/tunnel", t.TempDir()
-	if m, err := identityManager(cfg, slog.New(slog.DiscardHandler)); m != nil || err != nil {
+	if m, _, err := identityManager(cfg, slog.New(slog.DiscardHandler)); m != nil || err != nil {
 		t.Fatalf("plain-http hub without a token should disable registration without failing: %v, %v", m, err)
 	}
 	cfg.RegistrationToken = "bpr_x"
-	if _, err := identityManager(cfg, slog.New(slog.DiscardHandler)); !errors.Is(err, identity.ErrInsecureHub) {
+	if _, _, err := identityManager(cfg, slog.New(slog.DiscardHandler)); !errors.Is(err, identity.ErrInsecureHub) {
 		t.Fatalf("plain-http hub with a token must fail: %v", err)
 	}
 }

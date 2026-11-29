@@ -1,0 +1,336 @@
+// Package tunnel is the agent's side of the hub tunnel (ADR-0009): one
+// long-lived WebSocket over mutual TLS that the agent opens and keeps open.
+// It reconnects with exponential backoff and full jitter (so a fleet doesn't
+// reconnect in lockstep after a hub restart), works through HTTPS proxies,
+// presents the agent's current certificate, and reconnects after renewal.
+//
+// It must not import hub code (CLAUDE.md invariant 6).
+package tunnel
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
+
+	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/protocol"
+)
+
+// Credentials are the agent's current certificate and identity.
+type Credentials struct {
+	Certificate tls.Certificate
+	Identity    *agentv1.Identity
+	Mode        agentv1.AgentMode
+}
+
+// ErrNotConnected is returned by Send while there is no tunnel.
+var ErrNotConnected = errors.New("tunnel not connected")
+
+// errRenewed ends a connection so the agent reconnects with its new certificate.
+var errRenewed = errors.New("certificate renewed: reconnecting")
+
+// Client keeps the agent's tunnel open.
+type Client struct {
+	// URL is the gateway address, e.g. wss://hub.example.com:8443/v1/tunnel.
+	URL string
+	// RootCAs trusted for the hub's certificate; nil means the system roots.
+	RootCAs *x509.CertPool
+	// Version is the agent build version sent in Hello.
+	Version string
+	// OnFrame receives frames from the hub other than HelloAck.
+	OnFrame func(ctx context.Context, f *agentv1.Frame)
+	Log     *slog.Logger
+	// MinBackoff and MaxBackoff bound reconnect delays (default 1s and 5m).
+	MinBackoff, MaxBackoff time.Duration
+	// Sleep and Jitter are replaceable in tests.
+	Sleep  func(ctx context.Context, d time.Duration) error
+	Jitter func(max time.Duration) time.Duration
+
+	mu      sync.Mutex
+	creds   *Credentials
+	have    chan struct{} // closed once credentials exist
+	renewed chan struct{}
+	conn    *conn
+	start   time.Time
+}
+
+type conn struct {
+	ws      *websocket.Conn
+	mu      sync.Mutex
+	seq     uint64
+	id      *agentv1.Identity
+	session string
+}
+
+func (c *Client) init() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.have == nil {
+		c.have = make(chan struct{})
+		c.renewed = make(chan struct{}, 1)
+		c.start = time.Now()
+	}
+	if c.MinBackoff <= 0 {
+		c.MinBackoff = time.Second
+	}
+	if c.MaxBackoff <= 0 {
+		c.MaxBackoff = 5 * time.Minute
+	}
+	if c.Log == nil {
+		c.Log = slog.New(slog.DiscardHandler)
+	}
+	if c.OnFrame == nil {
+		c.OnFrame = func(context.Context, *agentv1.Frame) {}
+	}
+	if c.Sleep == nil {
+		c.Sleep = func(ctx context.Context, d time.Duration) error {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-t.C:
+				return nil
+			}
+		}
+	}
+	if c.Jitter == nil {
+		c.Jitter = func(max time.Duration) time.Duration { return time.Duration(rand.Int64N(int64(max) + 1)) } //nolint:gosec // jitter, not security
+	}
+}
+
+// SetCredentials installs the agent's current certificate. After the first
+// call the tunnel connects; later calls (renewals) make it reconnect so the
+// hub sees the new certificate.
+func (c *Client) SetCredentials(cr Credentials) {
+	c.init()
+	c.mu.Lock()
+	first := c.creds == nil
+	c.creds = &cr
+	c.mu.Unlock()
+	if first {
+		close(c.have)
+		return
+	}
+	select {
+	case c.renewed <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Client) credentials() *Credentials {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.creds
+}
+
+// Connected reports whether the tunnel is up.
+func (c *Client) Connected() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conn != nil
+}
+
+// Run keeps the tunnel open until ctx ends.
+func (c *Client) Run(ctx context.Context) error {
+	c.init()
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-c.have:
+	}
+	attempt := 0
+	for {
+		began := time.Now()
+		err := c.session(ctx)
+		if ctx.Err() != nil {
+			return nil //nolint:nilerr // stopping: the session ended because ctx was cancelled
+		}
+		if time.Since(began) > c.MaxBackoff { // a long, healthy session resets the backoff
+			attempt = 0
+		}
+		delay := c.backoff(attempt)
+		if errors.Is(err, errRenewed) {
+			delay = 0
+		} else {
+			attempt++
+			c.Log.WarnContext(ctx, "tunnel down; reconnecting", "err", err, "in", delay.Round(time.Millisecond))
+		}
+		if c.Sleep(ctx, delay) != nil {
+			return nil //nolint:nilerr // stopping during the backoff wait (ctx cancelled)
+		}
+	}
+}
+
+// backoff is "full jitter": a random delay up to min(Max, Min·2^attempt).
+func (c *Client) backoff(attempt int) time.Duration {
+	ceiling := c.MinBackoff
+	for i := 0; i < attempt && ceiling < c.MaxBackoff; i++ {
+		ceiling *= 2
+	}
+	ceiling = min(ceiling, c.MaxBackoff)
+	return c.Jitter(ceiling)
+}
+
+func (c *Client) dial(ctx context.Context) (*websocket.Conn, error) {
+	tlsCfg := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    c.RootCAs,
+		NextProtos: []string{"http/1.1"},
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			cr := c.credentials()
+			return &cr.Certificate, nil
+		},
+	}
+	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: tlsCfg, ForceAttemptHTTP2: false}
+	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	ws, resp, err := websocket.Dial(dctx, c.URL, &websocket.DialOptions{
+		HTTPClient:      &http.Client{Transport: tr},
+		Subprotocols:    []string{protocol.ID},
+		CompressionMode: websocket.CompressionNoContextTakeover,
+	})
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		if resp != nil {
+			return nil, fmt.Errorf("dialling hub (HTTP %d): %w", resp.StatusCode, err)
+		}
+		return nil, fmt.Errorf("dialling hub: %w", err)
+	}
+	if ws.Subprotocol() != protocol.ID {
+		_ = ws.Close(websocket.StatusPolicyViolation, "subprotocol")
+		return nil, fmt.Errorf("hub did not accept subprotocol %s", protocol.ID)
+	}
+	return ws, nil
+}
+
+// session runs one connection: dial, handshake, heartbeats and reads.
+func (c *Client) session(ctx context.Context) error {
+	cr := c.credentials()
+	ws, err := c.dial(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ws.CloseNow() }()
+	ws.SetReadLimit(4 << 20)
+	cn := &conn{ws: ws, id: cr.Identity}
+	if err = cn.send(ctx, &agentv1.Frame{Body: &agentv1.Frame_Hello{Hello: &agentv1.Hello{
+		Mode: cr.Mode, AgentVersion: c.Version, ProtocolVersions: protocol.Supported(),
+	}}}); err != nil {
+		return err
+	}
+	hctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ack, err := read(hctx, ws)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("waiting for HelloAck: %w", err)
+	}
+	ha := ack.GetHelloAck()
+	if ha == nil {
+		return errors.New("hub's first frame was not HelloAck")
+	}
+	cn.session = ha.GetSessionId()
+	interval := ha.GetHeartbeatInterval().AsDuration()
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	c.mu.Lock()
+	c.conn = cn
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		if c.conn == cn {
+			c.conn = nil
+		}
+		c.mu.Unlock()
+	}()
+	c.Log.InfoContext(ctx, "tunnel connected", "session", cn.session, "heartbeat", interval)
+
+	sctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	go func() { // reads; the read context is never cancelled (see the gateway)
+		for {
+			f, readErr := read(context.WithoutCancel(sctx), ws)
+			if readErr != nil {
+				stop(readErr)
+				return
+			}
+			c.OnFrame(sctx, f)
+		}
+	}()
+	for {
+		// Heartbeats at the hub's interval, ±10% jitter so a fleet spreads out.
+		wait := interval - interval/10 + c.Jitter(interval/5)
+		t := time.NewTimer(wait)
+		select {
+		case <-sctx.Done():
+			t.Stop()
+			err = context.Cause(sctx)
+			if ctx.Err() != nil {
+				_ = ws.Close(websocket.StatusGoingAway, "agent stopping")
+			}
+			return err
+		case <-c.renewed:
+			t.Stop()
+			_ = ws.Close(websocket.StatusNormalClosure, "certificate renewed")
+			return errRenewed
+		case <-t.C:
+		}
+		if err = cn.send(sctx, &agentv1.Frame{Body: &agentv1.Frame_Heartbeat{Heartbeat: &agentv1.Heartbeat{
+			Uptime: durationpb.New(time.Since(c.start)),
+		}}}); err != nil {
+			return err
+		}
+	}
+}
+
+// Send delivers a frame to the hub over the current tunnel.
+func (c *Client) Send(ctx context.Context, f *agentv1.Frame) error {
+	c.mu.Lock()
+	cn := c.conn
+	c.mu.Unlock()
+	if cn == nil {
+		return ErrNotConnected
+	}
+	return cn.send(ctx, f)
+}
+
+func (cn *conn) send(ctx context.Context, f *agentv1.Frame) error {
+	cn.mu.Lock()
+	defer cn.mu.Unlock()
+	cn.seq++
+	f.Seq, f.Origin = cn.seq, cn.id
+	data, err := proto.Marshal(f)
+	if err != nil {
+		return err
+	}
+	return cn.ws.Write(ctx, websocket.MessageBinary, data)
+}
+
+func read(ctx context.Context, ws *websocket.Conn) (*agentv1.Frame, error) {
+	typ, data, err := ws.Read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if typ != websocket.MessageBinary {
+		return nil, errors.New("hub sent a text message")
+	}
+	f := &agentv1.Frame{}
+	if err = proto.Unmarshal(data, f); err != nil {
+		return nil, fmt.Errorf("decoding frame: %w", err)
+	}
+	return f, nil
+}

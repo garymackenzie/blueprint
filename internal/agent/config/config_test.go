@@ -133,3 +133,25 @@ func TestRegistrationSettings(t *testing.T) {
 		t.Fatalf("token without hub: %v", err)
 	}
 }
+
+func TestTunnelURL(t *testing.T) {
+	t.Parallel()
+	for hub, want := range map[string]string{
+		"https://hub.example.com":      "wss://hub.example.com:8443/v1/tunnel",
+		"https://hub.example.com:9443": "wss://hub.example.com:8443/v1/tunnel",
+		"ws://hub:8080/tunnel":         "wss://hub:8443/v1/tunnel",
+		"http://[::1]:8080":            "wss://[::1]:8443/v1/tunnel",
+	} {
+		if got, err := (Config{HubURL: hub}).TunnelURL(); err != nil || got != want {
+			t.Errorf("%s -> %q, %v; want %q", hub, got, err, want)
+		}
+	}
+	if got, err := (Config{HubURL: "https://x", TunnelURLOverride: "wss://lb.example.com:443/v1/tunnel"}).TunnelURL(); err != nil || got != "wss://lb.example.com:443/v1/tunnel" {
+		t.Errorf("override: %q, %v", got, err)
+	}
+	for _, bad := range []Config{{HubURL: "not a url"}, {HubURL: "https://x", TunnelURLOverride: "ws://plain:8443/v1/tunnel"}} {
+		if _, err := bad.TunnelURL(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%+v accepted", bad)
+		}
+	}
+}
