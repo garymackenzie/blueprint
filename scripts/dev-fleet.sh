@@ -14,6 +14,8 @@ SITES="${SITES:-18}"
 K3D="${K3D:-k3d}"
 compose=(docker compose -f deploy/compose/compose.yaml --profile fleet)
 prefix="bp-dev"
+network="blueprint-dev_default"     # the compose project's network
+hub_container="blueprint-dev-hub-1"
 
 # site_token creates a registration token for a dev site through the dev API
 # (the lab hub auto-approves, so the real agent gets its identity at once).
@@ -44,6 +46,11 @@ up() {
   echo "--- building agent image"
   docker build --build-arg BINARY=bp-agent -t bp-agent:dev .
 
+  # Real agents reach the hub over the compose network (the hub's ports are
+  # published on 127.0.0.1 only): each k3d node joins it, and the agent pod
+  # resolves "hub" (a name in the hub's tunnel certificate) to its address.
+  hub_ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"${network}\").IPAddress}}" "${hub_container}")"
+
   for i in $(seq 1 "${REAL}"); do
     name="${prefix}-${i}"
     if ! "${K3D}" cluster list -o json | grep -q "\"name\":\"${name}\""; then
@@ -51,14 +58,15 @@ up() {
       "${K3D}" cluster create "${name}" --no-lb --wait --timeout 180s \
         --k3s-arg "--disable=traefik@server:0" >/dev/null
     fi
+    docker network connect "${network}" "k3d-${name}-server-0" 2>/dev/null || true # already connected
     "${K3D}" image import bp-agent:dev --cluster "${name}" >/dev/null
     token="$(site_token "real-$(printf '%04d' "${i}")")" || exit 1
     helm upgrade --install bp-agent deploy/helm/agent \
       --kube-context "k3d-${name}" --namespace blueprint-system --create-namespace \
       --set image.repository=bp-agent --set image.tag=dev --set image.pullPolicy=Never \
       --set identity.fleet=dev --set identity.site="real-$(printf '%04d' "${i}")" --set identity.cluster="${name}" \
-      --set hubURL=http://host.k3d.internal:8080 \
-      --set tunnelURL=wss://host.k3d.internal:8443/v1/tunnel \
+      --set hubURL=http://hub:8080 --set tunnelURL=wss://hub:8443/v1/tunnel \
+      --set "hostAliases[0].ip=${hub_ip}" --set "hostAliases[0].hostnames[0]=hub" \
       --set registration.token="${token}" \
       --set registration.allowInsecureHub=true \
       --wait --timeout 180s >/dev/null

@@ -63,6 +63,11 @@ resources:
   limits:
     memory: 96Mi
 
+# Extra /etc/hosts entries, e.g. a lab hub without DNS:
+#   - ip: 172.18.0.5
+#     hostnames: [hub]
+hostAliases: []
+
 nodeSelector: {}
 tolerations: []
 affinity: {}
