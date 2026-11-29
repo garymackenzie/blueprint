@@ -32,3 +32,4 @@ helm upgrade --install bp-agent deploy/helm/agent -n blueprint-system \
 
 - The agent keeps its key and certificate in the Secret `bp-agent-identity` (created empty by the chart). A namespaced Role lets it get and patch that one Secret by name; it still can't list Secrets or read any other (`scripts/e2e-agent.sh` checks this).
 - The hub URL must be `https://` (plain `http://` only to localhost): the agent never sends its token in clear text, and with an insecure URL it logs a warning and runs without registering.
+- The identity Secret is kept on `helm uninstall` (`helm.sh/resource-policy: keep`), so reinstalling the agent keeps its identity. Delete it by hand to make the agent register again.

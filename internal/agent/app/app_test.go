@@ -230,6 +230,10 @@ func TestInsecureHubDisablesRegistration(t *testing.T) {
 	cfg := testConfig()
 	cfg.HubURL, cfg.StateDir = "ws://hub.internal:8080/tunnel", t.TempDir()
 	if m, err := identityManager(cfg, slog.New(slog.DiscardHandler)); m != nil || err != nil {
-		t.Fatalf("plain-http hub should disable registration without failing: %v, %v", m, err)
+		t.Fatalf("plain-http hub without a token should disable registration without failing: %v, %v", m, err)
+	}
+	cfg.RegistrationToken = "bpr_x"
+	if _, err := identityManager(cfg, slog.New(slog.DiscardHandler)); !errors.Is(err, identity.ErrInsecureHub) {
+		t.Fatalf("plain-http hub with a token must fail: %v", err)
 	}
 }

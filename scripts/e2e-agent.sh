@@ -51,11 +51,34 @@ for _ in $(seq 1 30); do
       echo "agent RSS ${rss} outside budget" >&2
       exit 1
     fi
+    metrics_ok=1
+    break
+  fi
+  sleep 1
+done
+if [[ -z "${metrics_ok:-}" ]]; then
+  echo "agent metrics never became reachable" >&2
+  kubectl -n "${ns}" logs deploy/bp-agent-blueprint-agent --tail=50 >&2 || true
+  exit 1
+fi
+
+echo "--- checking the identity Secret store against the real API server"
+# With a token, the agent saves its new key in bp-agent-identity before it
+# contacts the hub (the hub here doesn't exist): proves get + merge-patch work
+# under the chart's one-Secret RBAC.
+kill "${pf}" 2>/dev/null || true
+helm upgrade bp-agent deploy/helm/agent --namespace "${ns}" --reuse-values \
+  --set hubURL=https://hub.invalid.example --set registration.token=bpr_e2e_dummy \
+  --wait --timeout 180s
+kubectl -n "${ns}" rollout status deploy/bp-agent-blueprint-agent --timeout=120s
+for _ in $(seq 1 60); do
+  if [[ -n "$(kubectl -n "${ns}" get secret bp-agent-identity -o jsonpath='{.data.key\.pem}')" ]]; then
+    echo "agent stored its key in bp-agent-identity"
     echo "--- agent e2e passed"
     exit 0
   fi
   sleep 1
 done
-echo "agent metrics never became reachable" >&2
+echo "agent never stored its key in bp-agent-identity" >&2
 kubectl -n "${ns}" logs deploy/bp-agent-blueprint-agent --tail=50 >&2 || true
 exit 1

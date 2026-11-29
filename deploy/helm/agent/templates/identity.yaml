@@ -6,6 +6,10 @@ apiVersion: v1
 kind: Secret
 metadata:
   name: {{ .Values.identitySecret }}
+  annotations:
+    # The agent's private key lives here: keep it across helm uninstall and
+    # reinstall, so the agent doesn't have to register (and be approved) again.
+    helm.sh/resource-policy: keep
   labels:
     {{- include "agent.labels" . | nindent 4 }}
 type: Opaque

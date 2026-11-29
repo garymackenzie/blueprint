@@ -123,6 +123,11 @@ func identityManager(cfg config.Config, log *slog.Logger) (*identity.Manager, er
 		}
 	}
 	client, err := identity.NewClient(base, caPEM)
+	if errors.Is(err, identity.ErrInsecureHub) && cfg.RegistrationToken != "" {
+		// A token was given, so registration was intended: fail loudly rather
+		// than run unregistered (the token is never sent in clear text).
+		return nil, err
+	}
 	if errors.Is(err, identity.ErrInsecureHub) {
 		// Never send a token in clear text, but keep running (health and
 		// metrics) so the operator sees the warning.
@@ -174,7 +179,7 @@ func runIdentity(ctx context.Context, mgr *identity.Manager, log *slog.Logger) e
 		err := mgr.Run(ctx)
 		switch {
 		case ctx.Err() != nil:
-			return nil //nolint:nilerr // no token: stop registering quietly, the agent keeps serving
+			return nil //nolint:nilerr // shutting down: the manager's context error isn't a failure
 		case errors.Is(err, identity.ErrNoToken):
 			log.WarnContext(ctx, "not registering with the hub", "reason", err.Error())
 			return nil
