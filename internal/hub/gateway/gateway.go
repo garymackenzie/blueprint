@@ -303,7 +303,7 @@ func (g *Gateway) serve(ctx context.Context, t *tunnel) string {
 	if errors.Is(err, errShutdown) {
 		status = websocket.StatusGoingAway
 	}
-	if errors.Is(err, errReplaced) || errors.Is(err, errInvalidated) || errors.Is(err, errViolation) {
+	if errors.Is(err, errReplaced) || errors.Is(err, errTakenOver) || errors.Is(err, errInvalidated) || errors.Is(err, errViolation) {
 		status = websocket.StatusPolicyViolation
 	}
 	if errors.Is(err, errDead) {
@@ -384,9 +384,16 @@ func (g *Gateway) unregister(ctx context.Context, t *tunnel, reason string) {
 	}
 	g.mu.Unlock()
 	if current {
-		g.cfg.Events.Disconnected(ctx, t.info, reason)
+		// ctx is the tunnel's own context, already cancelled by now: give the
+		// event sink a short-lived one so it can still record the disconnect.
+		ectx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventTimeout)
+		defer cancel()
+		g.cfg.Events.Disconnected(ectx, t.info, reason)
 	}
 }
+
+// eventTimeout bounds recording a disconnect (e.g. in NATS).
+const eventTimeout = 5 * time.Second
 
 // Send delivers a frame to a connected agent.
 func (g *Gateway) Send(ctx context.Context, id *agentv1.Identity, f *agentv1.Frame) error {
@@ -420,6 +427,20 @@ func (g *Gateway) CloseAll(wait time.Duration) {
 	select {
 	case <-done:
 	case <-time.After(wait):
+	}
+}
+
+// errTakenOver closes a tunnel when the same agent connected to another replica.
+var errTakenOver = errors.New("agent connected to another gateway replica")
+
+// Evict closes this replica's tunnel for id unless it is session (the agent
+// reconnected elsewhere: the newer connection wins across replicas too).
+func (g *Gateway) Evict(id *agentv1.Identity, session string) {
+	g.mu.Lock()
+	t := g.conns[identityKey(id)]
+	g.mu.Unlock()
+	if t != nil && t.info.SessionID != session {
+		t.cancel(errTakenOver)
 	}
 }
 

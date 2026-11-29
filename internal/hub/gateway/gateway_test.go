@@ -53,14 +53,16 @@ func (d *fakeDir) set(id *agentv1.Identity, fp string, revoked bool) {
 
 // recEvents records events.
 type recEvents struct {
-	mu   sync.Mutex
-	log  []string
-	done chan string
+	mu       sync.Mutex
+	log      []string
+	sessions []string
+	done     chan string
 }
 
 func (r *recEvents) Connected(_ context.Context, c Conn) {
 	r.mu.Lock()
 	r.log = append(r.log, "connected "+identityKey(c.Identity))
+	r.sessions = append(r.sessions, c.SessionID)
 	r.mu.Unlock()
 }
 
@@ -385,6 +387,38 @@ func TestTunnelReplacedAndRevalidated(t *testing.T) {
 	cancel()
 	if err := h.gw.Run(runCtx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEvictedWhenAgentMovesReplica(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t, time.Minute)
+	a := h.newAgent(h.ca, "pi-1", true)
+	c := h.connect(ctx, a)
+	waitFor(t, func() bool { return h.gw.Connections() == 1 })
+	h.events.mu.Lock()
+	own := h.events.sessions[0]
+	h.events.mu.Unlock()
+
+	h.gw.Evict(a.id, own)                                                                            // our own connect event echoed back: kept
+	h.gw.Evict(&agentv1.Identity{Fleet: a.id.GetFleet(), Site: a.id.GetSite(), Node: "other"}, "s9") // not held here: ignored
+	time.Sleep(50 * time.Millisecond)
+	if h.gw.Connections() != 1 {
+		t.Fatal("evicted for its own session or another agent")
+	}
+
+	h.gw.Evict(a.id, "session-on-another-replica")
+	if _, err := c.recv(ctx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		t.Fatalf("stale tunnel not closed: %v", err)
+	}
+	select {
+	case reason := <-h.events.done:
+		if !strings.Contains(reason, "another gateway replica") {
+			t.Fatalf("closed for %q", reason)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no disconnect event")
 	}
 }
 
