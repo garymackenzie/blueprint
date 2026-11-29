@@ -44,6 +44,20 @@ type Config struct {
 	MaxOffline time.Duration
 	// TLS is the hub's own server certificate (ADR-0008).
 	TLS servertls.Config
+	// Tunnel is the agent gateway (ADR-0009), enabled with a CA mode.
+	Tunnel Tunnel
+}
+
+// Tunnel configures the agent gateway listener.
+type Tunnel struct {
+	// Addr is where agents connect (mutual TLS); empty disables the gateway.
+	Addr string
+	// Hostnames for the gateway's own certificate when --tls-mode is off.
+	Hostnames []string
+	// Heartbeat is the ping/heartbeat interval sent to agents.
+	Heartbeat time.Duration
+	// Revalidate is how often open tunnels are re-checked against revocation.
+	Revalidate time.Duration
 }
 
 // Load parses args (without the program name) using getenv for BP_* defaults.
@@ -79,6 +93,14 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&c.TLS.CertFile, "tls-cert", envOr("BP_TLS_CERT", ""), "provided: certificate chain PEM [BP_TLS_CERT]")
 	fs.StringVar(&c.TLS.KeyFile, "tls-key", envOr("BP_TLS_KEY", ""), "provided: private key PEM [BP_TLS_KEY]")
 
+	fs.StringVar(&c.Tunnel.Addr, "tunnel-addr", envOr("BP_TUNNEL_ADDR", ":8443"), "agent tunnel listener (mutual TLS; needs a CA mode); empty disables [BP_TUNNEL_ADDR]")
+	tunnelHosts := envOr("BP_TUNNEL_HOSTNAMES", "localhost,127.0.0.1")
+	fs.StringVar(&tunnelHosts, "tunnel-hostnames", tunnelHosts, "names/IPs for the tunnel certificate when --tls-mode is off [BP_TUNNEL_HOSTNAMES]")
+	tunnelHeartbeat := envOr("BP_TUNNEL_HEARTBEAT", "30s")
+	fs.StringVar(&tunnelHeartbeat, "tunnel-heartbeat", tunnelHeartbeat, "tunnel ping/heartbeat interval [BP_TUNNEL_HEARTBEAT]")
+	tunnelRevalidate := envOr("BP_TUNNEL_REVALIDATE", "5m")
+	fs.StringVar(&tunnelRevalidate, "tunnel-revalidate", tunnelRevalidate, "how often open tunnels are re-checked for revocation [BP_TUNNEL_REVALIDATE]")
+
 	maxOffline := envOr("BP_MAX_OFFLINE", "2160h")
 	fs.StringVar(&maxOffline, "max-offline", maxOffline, "how long after expiry an agent may still renew, e.g. 8760h for ships [BP_MAX_OFFLINE]")
 
@@ -98,9 +120,14 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	}
 	c.ShutdownTimeout = d
 
-	for _, h := range strings.Split(hostnames, ",") {
-		if h = strings.TrimSpace(h); h != "" {
-			c.TLS.Hostnames = append(c.TLS.Hostnames, h)
+	c.TLS.Hostnames = splitList(hostnames)
+	c.Tunnel.Hostnames = splitList(tunnelHosts)
+	for name, v := range map[string]struct {
+		raw string
+		dst *time.Duration
+	}{"tunnel heartbeat": {tunnelHeartbeat, &c.Tunnel.Heartbeat}, "tunnel revalidate": {tunnelRevalidate, &c.Tunnel.Revalidate}} {
+		if *v.dst, err = time.ParseDuration(v.raw); err != nil || *v.dst <= 0 {
+			return Config{}, fmt.Errorf("%w: %s %q must be a positive duration", ErrInvalid, name, v.raw)
 		}
 	}
 	if c.MaxOffline, err = time.ParseDuration(maxOffline); err != nil || c.MaxOffline <= 0 {
@@ -149,4 +176,14 @@ func (c Config) RedactedDatabaseURL() string {
 		return "<unparseable>"
 	}
 	return u.Redacted()
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, h := range strings.Split(s, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			out = append(out, h)
+		}
+	}
+	return out
 }

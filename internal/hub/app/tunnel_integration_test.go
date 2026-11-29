@@ -1,0 +1,202 @@
+//go:build integration
+
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"google.golang.org/protobuf/proto"
+
+	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/agent/identity"
+	"github.com/garymackenzie/blueprint/internal/hub/ca"
+	"github.com/garymackenzie/blueprint/internal/hub/config"
+	"github.com/garymackenzie/blueprint/internal/logging"
+	"github.com/garymackenzie/blueprint/internal/protocol"
+)
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	var lc net.ListenConfig
+	l, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	_ = l.Close()
+	return addr
+}
+
+// TestTunnelEndToEnd: an agent gets its identity from bp-hub, opens a tunnel
+// with it, completes the handshake, and is disconnected once revoked.
+func TestTunnelEndToEnd(t *testing.T) {
+	dbURL := os.Getenv("BP_TEST_DATABASE_URL")
+	if dbURL == "" {
+		if os.Getenv("BP_REQUIRE_POSTGRES") == "1" {
+			t.Fatal("BP_TEST_DATABASE_URL is not set but BP_REQUIRE_POSTGRES=1")
+		}
+		t.Skip("BP_TEST_DATABASE_URL not set")
+	}
+	log, err := logging.New(io.Discard, "info", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := "http://" + ln.Addr().String()
+	tunnelAddr := freeAddr(t)
+	caDir := filepath.Join(t.TempDir(), "ca")
+	hubCtx, stopHub := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(hubCtx, config.Config{
+			HTTPAddr: ln.Addr().String(), DatabaseURL: dbURL, ShutdownTimeout: 5 * time.Second, DevAPIToken: "it-token",
+			CA: ca.Config{Mode: ca.ModeLab, Dir: caDir}, AutoApprove: true, MaxOffline: time.Hour,
+			Tunnel: config.Tunnel{Addr: tunnelAddr, Hostnames: []string{"127.0.0.1"}, Heartbeat: time.Second, Revalidate: 200 * time.Millisecond},
+		}, log, ln)
+	}()
+	t.Cleanup(func() {
+		stopHub()
+		if serveErr := <-done; serveErr != nil {
+			t.Errorf("serve: %v", serveErr)
+		}
+	})
+	plain := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	post := func(path string, body string) (int, []byte) {
+		req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodPost, api+path, strings.NewReader(body))
+		if reqErr != nil {
+			t.Fatal(reqErr)
+		}
+		req.Header.Set("Authorization", "Bearer it-token")
+		resp, doErr := plain.Do(req)
+		if doErr != nil {
+			return 0, nil
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+	var tok struct{ Token string }
+	deadline := time.Now().Add(30 * time.Second)
+	for tok.Token == "" {
+		if code, b := post("/api/v1/registration-tokens", `{"fleet":"lab","site":"bench"}`); code == http.StatusCreated {
+			_ = json.Unmarshal(b, &tok)
+		} else if time.Now().After(deadline) {
+			t.Fatalf("token: %d", code)
+		} else {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+
+	// The agent gets its identity over the registration API (plain http is
+	// allowed to localhost).
+	suffix := make([]byte, 4)
+	if _, err = rand.Read(suffix); err != nil {
+		t.Fatal(err)
+	}
+	host := "tun-" + hex.EncodeToString(suffix)
+	client, err := identity.NewClient(api, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idCtx, gotIdentity := context.WithTimeout(context.Background(), 30*time.Second)
+	defer gotIdentity()
+	var st identity.State
+	m := &identity.Manager{
+		Store: identity.FileStore{Dir: t.TempDir()}, Hub: client, Mode: agentv1.AgentMode_AGENT_MODE_NODE, Token: tok.Token,
+		Facts:      func() identity.Facts { return identity.Facts{Hostname: host, Serial: "T-" + host} },
+		Backoff:    identity.Backoff{Min: 20 * time.Millisecond, Max: 100 * time.Millisecond},
+		OnIdentity: func(s identity.State) { st = s; gotIdentity() },
+	}
+	_ = m.Run(idCtx)
+	if len(st.Chain) == 0 {
+		t.Fatal("agent got no identity")
+	}
+	id, _, _ := st.Identity()
+
+	rootPEM, err := os.ReadFile(filepath.Join(caDir, "root.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(rootPEM)
+	var raw [][]byte
+	for _, c := range st.Chain {
+		raw = append(raw, c.Raw)
+	}
+	dial := func() (*websocket.Conn, int, error) {
+		hc := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{
+			RootCAs: roots, MinVersion: tls.VersionTLS12,
+			Certificates: []tls.Certificate{{Certificate: raw, PrivateKey: st.Key, Leaf: st.Chain[0]}},
+		}}}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		conn, resp, dialErr := websocket.Dial(ctx, "wss://"+tunnelAddr+"/v1/tunnel", &websocket.DialOptions{
+			HTTPClient: hc, Subprotocols: []string{protocol.ID}, CompressionMode: websocket.CompressionNoContextTakeover,
+		})
+		code := 0
+		if resp != nil {
+			code = resp.StatusCode
+			if resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+		}
+		return conn, code, dialErr
+	}
+	ws, _, err := dial()
+	if err != nil {
+		t.Fatalf("tunnel dial: %v", err)
+	}
+	if ws.Subprotocol() != protocol.ID {
+		t.Fatalf("subprotocol %q", ws.Subprotocol())
+	}
+	data, err := proto.Marshal(&agentv1.Frame{Seq: 1, Origin: id, Body: &agentv1.Frame_Hello{Hello: &agentv1.Hello{
+		Mode: agentv1.AgentMode_AGENT_MODE_NODE, AgentVersion: "it", ProtocolVersions: protocol.Supported(),
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err = ws.Write(ctx, websocket.MessageBinary, data); err != nil {
+		t.Fatal(err)
+	}
+	_, data, err = ws.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack := &agentv1.Frame{}
+	if err = proto.Unmarshal(data, ack); err != nil || ack.GetHelloAck().GetSessionId() == "" || ack.GetHelloAck().GetHeartbeatInterval().AsDuration() != time.Second {
+		t.Fatalf("hello ack: %v %v", ack, err)
+	}
+
+	// Revoking the agent closes its live tunnel at the next re-validation.
+	if code, b := post("/api/v1/agents/revoke", `{"fleet":"lab","site":"bench","node":"`+host+`"}`); code != http.StatusNoContent {
+		t.Fatalf("revoke: %d %s", code, b)
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, _, err = ws.Read(readCtx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		t.Fatalf("revoked tunnel not closed: %v", err)
+	}
+	// And it can't reconnect.
+	if _, code, dialErr := dial(); dialErr == nil || code != http.StatusForbidden {
+		t.Fatalf("revoked agent reconnected: %v %d", dialErr, code)
+	}
+}

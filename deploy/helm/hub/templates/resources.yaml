@@ -13,6 +13,29 @@ spec:
       port: {{ .Values.service.port }}
       targetPort: http
       protocol: TCP
+{{- if ne .Values.ca.mode "off" }}
+---
+# Agent tunnels: TCP pass-through (mutual TLS ends at the hub, ADR-0009).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "hub.fullname" . }}-tunnel
+  labels:
+    {{- include "hub.labels" . | nindent 4 }}
+  {{- with .Values.tunnel.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.tunnel.service.type }}
+  selector:
+    {{- include "hub.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: tunnel
+      port: {{ .Values.tunnel.port }}
+      targetPort: tunnel
+      protocol: TCP
+{{- end }}
 {{- if .Values.serviceAccount.create }}
 ---
 apiVersion: v1

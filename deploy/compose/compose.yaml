@@ -49,8 +49,12 @@ services:
       BP_CA_MODE: lab
       BP_CA_DIR: /var/lib/bp-hub/ca
       BP_AUTO_APPROVE: "true"
+      # Agent tunnels (ADR-0009): mutual TLS with a certificate from the lab CA.
+      BP_TUNNEL_ADDR: ":8443"
+      BP_TUNNEL_HOSTNAMES: "localhost,127.0.0.1,hub,host.k3d.internal"
     ports:
       - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8443:8443"
     volumes:
       - hubstate:/var/lib/bp-hub
     depends_on:

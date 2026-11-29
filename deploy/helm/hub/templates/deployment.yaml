@@ -13,6 +13,9 @@
 {{- if and (eq .Values.tls.mode "provided") (not .Values.tls.existingSecret) }}
 {{- fail "tls.existingSecret is required when tls.mode is provided" }}
 {{- end }}
+{{- if and (ne .Values.ca.mode "off") (eq .Values.tls.mode "off") (not .Values.tunnel.hostnames) }}
+{{- fail "tunnel.hostnames is required with a CA mode: the names agents use to reach the tunnel load balancer (its certificate covers them)" }}
+{{- end }}
 {{- if and .Values.autoApprove (eq .Values.ca.mode "off") }}
 {{- fail "autoApprove needs ca.mode managed or external" }}
 {{- end }}
@@ -91,6 +94,21 @@ spec:
               value: {{ .Values.autoApprove | quote }}
             - name: BP_TLS_MODE
               value: {{ .Values.tls.mode | quote }}
+            {{- if ne .Values.ca.mode "off" }}
+            - name: BP_TUNNEL_ADDR
+              value: ":{{ .Values.tunnel.port }}"
+            - name: BP_TUNNEL_HEARTBEAT
+              value: {{ .Values.tunnel.heartbeat | quote }}
+            - name: BP_TUNNEL_REVALIDATE
+              value: {{ .Values.tunnel.revalidate | quote }}
+            {{- with .Values.tunnel.hostnames }}
+            - name: BP_TUNNEL_HOSTNAMES
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- else }}
+            - name: BP_TUNNEL_ADDR
+              value: ""
+            {{- end }}
             {{- if eq .Values.tls.mode "blueprint" }}
             - name: BP_TLS_HOSTNAMES
               value: {{ join "," .Values.tls.hostnames | quote }}
@@ -118,6 +136,11 @@ spec:
             - name: http
               containerPort: {{ .Values.service.port }}
               protocol: TCP
+            {{- if ne .Values.ca.mode "off" }}
+            - name: tunnel
+              containerPort: {{ .Values.tunnel.port }}
+              protocol: TCP
+            {{- end }}
           startupProbe:
             httpGet:
               path: /healthz

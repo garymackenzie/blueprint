@@ -91,6 +91,12 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 			"terminate TLS in front of the hub or set --tls-mode")
 	}
 
+	tunnel, err := newTunnel(ctx, cfg, log, authority, tlsCfg, pool)
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 
@@ -112,6 +118,9 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	}
 
 	g, gctx := errgroup.WithContext(ctx)
+	if tunnel != nil {
+		g.Go(func() error { return tunnel.run(gctx) })
+	}
 	g.Go(func() error {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("http server: %w", err)
