@@ -15,8 +15,8 @@ import (
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 )
 
-// Sink receives the frames simulated agents send. Until the tunnel exists (#20)
-// the simulator uses a CountingSink; #20 plugs in a sink that dials the hub.
+// Sink receives the frames simulated agents send: a CountingSink offline, or
+// a TunnelSink that sends them to a real hub.
 type Sink interface {
 	Send(ctx context.Context, f *agentv1.Frame) error
 }
@@ -218,6 +218,11 @@ func (r *Runner) WriteMetrics(w io.Writer) error {
 			fmt.Fprintf(b, "bp_sim_frames_total{type=%q} %d\n", k, cs.Frames(k))
 		}
 		fmt.Fprintf(b, "# TYPE bp_sim_frame_bytes_total counter\nbp_sim_frame_bytes_total %d\n", cs.Bytes())
+	}
+	if ts, ok := r.sink.(*TunnelSink); ok {
+		fmt.Fprintf(b, "# TYPE bp_sim_tunnels_connected gauge\nbp_sim_tunnels_connected %d\n", ts.Connected())
+		fmt.Fprintf(b, "# TYPE bp_sim_frames_sent_total counter\nbp_sim_frames_sent_total %d\n", ts.Sent())
+		fmt.Fprintf(b, "# TYPE bp_sim_frames_dropped_total counter\nbp_sim_frames_dropped_total %d\n", ts.Dropped())
 	}
 	_, err := io.WriteString(w, b.String())
 	return err

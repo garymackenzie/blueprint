@@ -76,10 +76,20 @@ services:
     environment:
       BP_FLEET: dev
       BP_LOG_FORMAT: text
-      # The simulator connects to the hub once the tunnel exists (#20).
-      BP_HUB_URL: ws://hub:8080/tunnel
+      # Every simulated agent registers with the hub and keeps its own tunnel
+      # (#20). Lab only: plain http inside the compose network.
+      BP_HUB_URL: http://hub:8080
+      BP_TUNNEL_URL: wss://hub:8443/v1/tunnel
+      BP_DEV_API_TOKEN: dev-token
+      BP_ALLOW_INSECURE_HUB: "true"
+      # Keys and certificates survive restarts, like a real agent's.
+      # (The image's writable directory, owned by the runtime user.)
+      BP_SIM_STATE_DIR: /var/lib/bp-hub/sim
+    volumes:
+      - simstate:/var/lib/bp-hub
     ports:
       - "127.0.0.1:9091:9091"
+    restart: on-failure # e.g. started before the hub was ready
     depends_on:
       - hub
 
@@ -87,3 +97,4 @@ volumes:
   pgdata:
   natsdata:
   hubstate:
+  simstate:

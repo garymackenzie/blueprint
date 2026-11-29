@@ -15,6 +15,22 @@ K3D="${K3D:-k3d}"
 compose=(docker compose -f deploy/compose/compose.yaml --profile fleet)
 prefix="bp-dev"
 
+# site_token creates a registration token for a dev site through the dev API
+# (the lab hub auto-approves, so the real agent gets its identity at once).
+site_token() {
+  local out
+  for _ in $(seq 1 30); do
+    if out="$(curl -fsS -X POST -H 'Authorization: Bearer dev-token' -H 'Content-Type: application/json' \
+      -d "{\"fleet\":\"dev\",\"site\":\"$1\",\"description\":\"dev fleet\"}" localhost:8080/api/v1/registration-tokens 2>/dev/null)"; then
+      sed -E 's/.*"token":"([^"]+)".*/\1/' <<<"${out}"
+      return
+    fi
+    sleep 2
+  done
+  echo "dev-fleet: could not create a registration token (is the hub up?)" >&2
+  exit 1
+}
+
 need() { command -v "$1" >/dev/null 2>&1 || { echo "dev-fleet: '$1' not found${2:+ ($2)}" >&2; exit 1; }; }
 
 up() {
@@ -37,7 +53,10 @@ up() {
       --kube-context "k3d-${name}" --namespace blueprint-system --create-namespace \
       --set image.repository=bp-agent --set image.tag=dev --set image.pullPolicy=Never \
       --set identity.fleet=dev --set identity.site="real-$(printf '%04d' "${i}")" --set identity.cluster="${name}" \
-      --set hubURL=ws://host.k3d.internal:8080/tunnel \
+      --set hubURL=http://host.k3d.internal:8080 \
+      --set tunnelURL=wss://host.k3d.internal:8443/v1/tunnel \
+      --set registration.token="$(site_token "real-$(printf '%04d' "${i}")")" \
+      --set registration.allowInsecureHub=true \
       --wait --timeout 180s >/dev/null
     echo "    ${name}: agent ready"
   done
@@ -58,7 +77,8 @@ status() {
   echo "hub:       http://localhost:8080  (/readyz, /metrics; API token: dev-token)"
   echo "simulator: http://localhost:9091/metrics"
   curl -fsS localhost:8080/readyz 2>/dev/null && echo || echo "hub not ready yet"
-  curl -fsS localhost:9091/metrics 2>/dev/null | grep -E '^bp_sim_(sites|agents)' || echo "simulator not ready yet"
+  curl -fsS localhost:9091/metrics 2>/dev/null | grep -E '^bp_sim_(sites|agents|tunnels_connected)' || echo "simulator not ready yet"
+  curl -fsS localhost:8080/metrics 2>/dev/null | grep -E '^bp_hub_tunnels' || true
   "${K3D}" cluster list 2>/dev/null | grep -E "NAME|${prefix}" || true
 }
 
