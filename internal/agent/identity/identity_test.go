@@ -550,10 +550,13 @@ func TestClientRefusesPlainHTTP(t *testing.T) {
 			t.Errorf("%s refused: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"http://hub.example.com", "http://10.0.0.5:8080", "not a url"} {
-		if _, err := NewClient(bad, nil); err == nil {
-			t.Errorf("%s accepted", bad)
+	for _, bad := range []string{"http://hub.example.com", "http://10.0.0.5:8080"} {
+		if _, err := NewClient(bad, nil); !errors.Is(err, ErrInsecureHub) {
+			t.Errorf("%s: %v", bad, err)
 		}
+	}
+	if _, err := NewClient("not a url", nil); err == nil {
+		t.Error("garbage URL accepted")
 	}
 	// Redirects are not followed (one to http would resend the token).
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

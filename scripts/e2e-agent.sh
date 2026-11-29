@@ -30,6 +30,12 @@ if [[ "$(kubectl auth can-i get secrets --all-namespaces --as "${sa}")" != "no" 
   exit 1
 fi
 [[ "$(kubectl auth can-i list pods --all-namespaces --as "${sa}")" == "yes" ]]
+# Its own identity Secret only (ADR-0008): get/patch by name, nothing else.
+[[ "$(kubectl auth can-i get secret/bp-agent-identity -n "${ns}" --as "${sa}")" == "yes" ]]
+[[ "$(kubectl auth can-i patch secret/bp-agent-identity -n "${ns}" --as "${sa}")" == "yes" ]]
+[[ "$(kubectl auth can-i get secret/some-other-secret -n "${ns}" --as "${sa}")" == "no" ]]
+[[ "$(kubectl auth can-i list secrets -n "${ns}" --as "${sa}")" == "no" ]]
+[[ "$(kubectl auth can-i delete secret/bp-agent-identity -n "${ns}" --as "${sa}")" == "no" ]]
 [[ "$(kubectl auth can-i delete pods --all-namespaces --as "${sa}")" == "no" ]]
 
 echo "--- checking /metrics"
@@ -45,11 +51,34 @@ for _ in $(seq 1 30); do
       echo "agent RSS ${rss} outside budget" >&2
       exit 1
     fi
+    metrics_ok=1
+    break
+  fi
+  sleep 1
+done
+if [[ -z "${metrics_ok:-}" ]]; then
+  echo "agent metrics never became reachable" >&2
+  kubectl -n "${ns}" logs deploy/bp-agent-blueprint-agent --tail=50 >&2 || true
+  exit 1
+fi
+
+echo "--- checking the identity Secret store against the real API server"
+# With a token, the agent saves its new key in bp-agent-identity before it
+# contacts the hub (the hub here doesn't exist): proves get + merge-patch work
+# under the chart's one-Secret RBAC.
+kill "${pf}" 2>/dev/null || true
+helm upgrade bp-agent deploy/helm/agent --namespace "${ns}" --reuse-values \
+  --set hubURL=https://hub.invalid.example --set registration.token=bpr_e2e_dummy \
+  --wait --timeout 180s
+kubectl -n "${ns}" rollout status deploy/bp-agent-blueprint-agent --timeout=120s
+for _ in $(seq 1 60); do
+  if [[ -n "$(kubectl -n "${ns}" get secret bp-agent-identity -o jsonpath='{.data.key\.pem}')" ]]; then
+    echo "agent stored its key in bp-agent-identity"
     echo "--- agent e2e passed"
     exit 0
   fi
   sleep 1
 done
-echo "agent metrics never became reachable" >&2
+echo "agent never stored its key in bp-agent-identity" >&2
 kubectl -n "${ns}" logs deploy/bp-agent-blueprint-agent --tail=50 >&2 || true
 exit 1

@@ -6,8 +6,21 @@ identity:
   site: ""
   cluster: ""
 
-# Hub tunnel URL (used from #20).
+# Hub address, e.g. https://hub.example.com (ws(s)://.../tunnel also accepted).
 hubURL: ""
+
+# Machine registration (ADR-0008): with a token, the agent registers and gets
+# its own identity; identity.cluster is the cluster name it asks for. Its key
+# and certificate live in the Secret below, which only this agent can read.
+registration:
+  # Existing Secret holding the registration token (preferred), and its key.
+  tokenSecret: ""
+  tokenSecretKey: token
+  # Or the token itself (the chart then creates a Secret for it).
+  token: ""
+  # PEM bundle trusted for the hub certificate (hub --tls-mode blueprint).
+  hubCA: ""
+identitySecret: bp-agent-identity
 
 image:
   repository: ghcr.io/garymackenzie/blueprint/bp-agent

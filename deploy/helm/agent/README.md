@@ -16,3 +16,20 @@ helm install bp-agent deploy/helm/agent --namespace blueprint-system --create-na
 | `resources` | 10m / 32Mi request, 96Mi limit | Budget is 50 MiB / 50m at steady state |
 
 The hardened defaults are: non-root user 65532, read-only root filesystem, all capabilities dropped and `RuntimeDefault` seccomp. There is one replica; leader election for HA arrives with the relay (#22).
+
+## Registration (ADR-0008)
+
+With a registration token, the cluster agent registers with the hub and gets its own identity; `identity.cluster` is the cluster name it asks for.
+
+```bash
+kubectl -n blueprint-system create secret generic bp-registration --from-literal=token=bpr_...
+helm upgrade --install bp-agent deploy/helm/agent -n blueprint-system \
+  --set hubURL=https://hub.example.com \
+  --set identity.fleet=retail --set identity.site=store-0042 --set identity.cluster=edge-1 \
+  --set registration.tokenSecret=bp-registration
+# hub using its own (blueprint) certificate: also --set-file registration.hubCA=root.pem
+```
+
+- The agent keeps its key and certificate in the Secret `bp-agent-identity` (created empty by the chart). A namespaced Role lets it get and patch that one Secret by name; it still can't list Secrets or read any other (`scripts/e2e-agent.sh` checks this).
+- The hub URL must be `https://` (plain `http://` only to localhost): the agent never sends its token in clear text, and with an insecure URL it logs a warning and runs without registering.
+- The identity Secret is kept on `helm uninstall` (`helm.sh/resource-policy: keep`), so reinstalling the agent keeps its identity. Delete it by hand to make the agent register again.

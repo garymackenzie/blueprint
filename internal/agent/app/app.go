@@ -85,18 +85,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 
 	g, gctx := errgroup.WithContext(ctx)
 	if mgr != nil {
-		g.Go(func() error {
-			err := mgr.Run(gctx)
-			switch {
-			case errors.Is(err, identity.ErrNoToken):
-				// Keep serving health and metrics; the operator can add a token.
-				log.WarnContext(ctx, "not registering with the hub", "reason", err.Error())
-				return nil
-			case errors.Is(err, context.Canceled):
-				return nil
-			}
-			return err
-		})
+		g.Go(func() error { return runIdentity(gctx, mgr, log) })
 	}
 	g.Go(func() error {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -123,10 +112,6 @@ func identityManager(cfg config.Config, log *slog.Logger) (*identity.Manager, er
 	if cfg.HubURL == "" {
 		return nil, nil //nolint:nilnil // no hub: nothing to register with
 	}
-	if cfg.Mode != agentv1.AgentMode_AGENT_MODE_NODE {
-		log.Info("cluster agent registration is not enabled yet; using the configured identity")
-		return nil, nil //nolint:nilnil // see above
-	}
 	base, err := cfg.RegistrationURL()
 	if err != nil {
 		return nil, err
@@ -138,19 +123,41 @@ func identityManager(cfg config.Config, log *slog.Logger) (*identity.Manager, er
 		}
 	}
 	client, err := identity.NewClient(base, caPEM)
+	if errors.Is(err, identity.ErrInsecureHub) && cfg.RegistrationToken != "" {
+		// A token was given, so registration was intended: fail loudly rather
+		// than run unregistered (the token is never sent in clear text).
+		return nil, err
+	}
+	if errors.Is(err, identity.ErrInsecureHub) {
+		// Never send a token in clear text, but keep running (health and
+		// metrics) so the operator sees the warning.
+		log.Warn("not registering with the hub", "reason", err.Error())
+		return nil, nil //nolint:nilnil // insecure hub URL: registration disabled (warned); the agent keeps running
+	}
 	if err != nil {
 		return nil, err
 	}
+	var store identity.KeyStore = identity.FileStore{Dir: cfg.StateDir}
+	facts := func() identity.Facts {
+		return identity.CollectFacts(identity.FactSources{
+			Root: os.DirFS("/"), Hostname: os.Hostname, Interfaces: identity.SystemInterfaces,
+		})
+	}
+	if cfg.Mode == agentv1.AgentMode_AGENT_MODE_CLUSTER {
+		secretStore, storeErr := identity.InClusterSecretStore(cfg.IdentitySecret)
+		if storeErr != nil {
+			return nil, storeErr
+		}
+		store = secretStore
+		requested := cfg.Identity.GetCluster() // the cluster name this agent asks for
+		facts = func() identity.Facts { return identity.Facts{Cluster: requested} }
+	}
 	return &identity.Manager{
-		Store: identity.FileStore{Dir: cfg.StateDir},
+		Store: store,
 		Hub:   client,
 		Mode:  cfg.Mode,
 		Token: cfg.RegistrationToken,
-		Facts: func() identity.Facts {
-			return identity.CollectFacts(identity.FactSources{
-				Root: os.DirFS("/"), Hostname: os.Hostname, Interfaces: identity.SystemInterfaces,
-			})
-		},
+		Facts: facts,
 		OnIdentity: func(st identity.State) {
 			if id, _, ok := st.Identity(); ok {
 				log.Info("agent identity ready", "fleet", id.GetFleet(), "site", id.GetSite(),
@@ -159,6 +166,33 @@ func identityManager(cfg config.Config, log *slog.Logger) (*identity.Manager, er
 		},
 		Log: log,
 	}, nil
+}
+
+// identityRetry is how long to wait before retrying after an identity error.
+const identityRetry = time.Minute
+
+// runIdentity keeps the identity manager running. Without a token it stops
+// quietly; other failures (say, the Secret's RBAC is wrong) are logged and
+// retried, so the agent keeps serving health and metrics meanwhile.
+func runIdentity(ctx context.Context, mgr *identity.Manager, log *slog.Logger) error {
+	for {
+		err := mgr.Run(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return nil //nolint:nilerr // shutting down: the manager's context error isn't a failure
+		case errors.Is(err, identity.ErrNoToken):
+			log.WarnContext(ctx, "not registering with the hub", "reason", err.Error())
+			return nil
+		}
+		log.ErrorContext(ctx, "agent identity failed; retrying", "err", err, "retry_in", identityRetry)
+		t := time.NewTimer(identityRetry)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil
+		case <-t.C:
+		}
+	}
 }
 
 func modeName(cfg config.Config) string {

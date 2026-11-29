@@ -53,6 +53,19 @@ spec:
               value: {{ $id.cluster | quote }}
             - name: BP_HUB_URL
               value: {{ .Values.hubURL | quote }}
+            - name: BP_IDENTITY_SECRET
+              value: {{ .Values.identitySecret | quote }}
+            {{- if or .Values.registration.tokenSecret .Values.registration.token }}
+            - name: BP_REGISTRATION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.registration.tokenSecret | default (printf "%s-registration" (include "agent.fullname" .)) }}
+                  key: {{ if .Values.registration.tokenSecret }}{{ .Values.registration.tokenSecretKey }}{{ else }}token{{ end }}
+            {{- end }}
+            {{- if .Values.registration.hubCA }}
+            - name: BP_HUB_CA
+              value: /etc/blueprint/hub-ca.pem
+            {{- end }}
             - name: BP_HTTP_ADDR
               value: ":{{ .Values.metricsPort }}"
             - name: BP_LOG_LEVEL
@@ -75,11 +88,23 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+          {{- if .Values.registration.hubCA }}
+          volumeMounts:
+            - name: hub-ca
+              mountPath: /etc/blueprint
+              readOnly: true
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+      {{- if .Values.registration.hubCA }}
+      volumes:
+        - name: hub-ca
+          configMap:
+            name: {{ include "agent.fullname" . }}-hub-ca
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

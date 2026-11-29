@@ -29,6 +29,9 @@ type Config struct {
 	RegistrationToken string
 	// StateDir keeps the agent's key and certificate (node agent).
 	StateDir string
+	// IdentitySecret is the Secret in the agent's namespace holding the cluster
+	// agent's key and certificate.
+	IdentitySecret string
 	// HubCAFile, if set, is the only root trusted for the hub's certificate
 	// ("blueprint" TLS mode); otherwise the system roots are used.
 	HubCAFile string
@@ -76,6 +79,9 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 	fs.StringVar(&c.HubURL, "hub-url", envOr("BP_HUB_URL", ""), "hub address, e.g. https://hub.example.com [BP_HUB_URL]")
 	fs.StringVar(&c.RegistrationToken, "registration-token", envOr("BP_REGISTRATION_TOKEN", ""), "registration token for first boot [BP_REGISTRATION_TOKEN]")
 	fs.StringVar(&c.HubCAFile, "hub-ca", envOr("BP_HUB_CA", ""), "PEM bundle trusted for the hub certificate, instead of the system roots [BP_HUB_CA]")
+	if mode == agentv1.AgentMode_AGENT_MODE_CLUSTER {
+		fs.StringVar(&c.IdentitySecret, "identity-secret", envOr("BP_IDENTITY_SECRET", "bp-agent-identity"), "Secret holding the agent's key and certificate [BP_IDENTITY_SECRET]")
+	}
 	if mode == agentv1.AgentMode_AGENT_MODE_NODE {
 		fs.StringVar(&c.StateDir, "state-dir", envOr("BP_STATE_DIR", "/var/lib/blueprint/identity"), "where the agent keeps its key and certificate [BP_STATE_DIR]")
 	}
