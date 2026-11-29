@@ -91,6 +91,21 @@ spec:
               value: {{ .Values.autoApprove | quote }}
             - name: BP_TLS_MODE
               value: {{ .Values.tls.mode | quote }}
+            {{- if ne .Values.ca.mode "off" }}
+            - name: BP_TUNNEL_ADDR
+              value: ":{{ .Values.tunnel.port }}"
+            - name: BP_TUNNEL_HEARTBEAT
+              value: {{ .Values.tunnel.heartbeat | quote }}
+            - name: BP_TUNNEL_REVALIDATE
+              value: {{ .Values.tunnel.revalidate | quote }}
+            {{- with .Values.tunnel.hostnames }}
+            - name: BP_TUNNEL_HOSTNAMES
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- else }}
+            - name: BP_TUNNEL_ADDR
+              value: ""
+            {{- end }}
             {{- if eq .Values.tls.mode "blueprint" }}
             - name: BP_TLS_HOSTNAMES
               value: {{ join "," .Values.tls.hostnames | quote }}
@@ -118,6 +133,11 @@ spec:
             - name: http
               containerPort: {{ .Values.service.port }}
               protocol: TCP
+            {{- if ne .Values.ca.mode "off" }}
+            - name: tunnel
+              containerPort: {{ .Values.tunnel.port }}
+              protocol: TCP
+            {{- end }}
           startupProbe:
             httpGet:
               path: /healthz

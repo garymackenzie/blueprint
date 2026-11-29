@@ -61,3 +61,7 @@ helm upgrade ... --set tls.mode=blueprint --set 'tls.hostnames={hub.example.com}
 ```
 
 Outside Kubernetes, a single hub can also use `--tls-mode letsencrypt --tls-hostnames hub.example.com`, which needs the hub to be reachable on port 443 at that name.
+
+## Agent tunnels
+
+With a CA mode set, the hub also listens for agent tunnels on port 8443 (ADR-0009), exposed by the `<release>-tunnel` Service (type `LoadBalancer` by default). Agents authenticate with mutual TLS, so this must be **TCP pass-through**: point agents straight at the load balancer, not at an HTTP ingress.

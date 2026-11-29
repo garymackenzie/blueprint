@@ -141,3 +141,22 @@ func TestLoadTLS(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadTunnel(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{"BP_DATABASE_URL": dbURL}
+	c, err := Load(nil, env(base))
+	if err != nil || c.Tunnel.Addr != ":8443" || c.Tunnel.Heartbeat != 30*time.Second || c.Tunnel.Revalidate != 5*time.Minute ||
+		strings.Join(c.Tunnel.Hostnames, ",") != "localhost,127.0.0.1" {
+		t.Fatalf("defaults: %+v, %v", c.Tunnel, err)
+	}
+	c, err = Load([]string{"--tunnel-addr", "", "--tunnel-hostnames", "hub.lab, 10.0.0.5", "--tunnel-heartbeat", "10s"}, env(base))
+	if err != nil || c.Tunnel.Addr != "" || len(c.Tunnel.Hostnames) != 2 || c.Tunnel.Heartbeat != 10*time.Second {
+		t.Fatalf("flags: %+v, %v", c.Tunnel, err)
+	}
+	for _, args := range [][]string{{"--tunnel-heartbeat", "soon"}, {"--tunnel-revalidate", "0s"}} {
+		if _, err := Load(args, env(base)); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+}

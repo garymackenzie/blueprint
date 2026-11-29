@@ -1,0 +1,68 @@
+# ADR-0009: Agent tunnel and gateway
+
+- **Status:** accepted
+- **Date:** 2026-11-29
+- **Issue:** #20
+- **Plan:** §3.1, §3.8
+
+## In plain English
+
+Every agent opens one long-lived, encrypted connection to the hub and keeps it open, reconnecting by itself when the link drops. Everything the hub and agent say to each other later travels over it: state, MCP tool calls and signed actions. The hub never connects to a site.
+
+Both sides prove who they are on that connection. The agent uses the certificate it got when it registered (ADR-0008). A machine that was revoked, or that is still using an old key after renewing, is refused, and an already-open connection is closed.
+
+## Decision
+
+### Transport
+
+- WebSocket over TLS 1.2+ with **mutual TLS**: the agent presents its Blueprint client certificate.
+- The path is `/v1/tunnel` and the WebSocket subprotocol is `blueprint.agent.v1alpha1`. A connection that doesn't negotiate it is closed.
+- Each binary message carries one `Frame` (ADR-0007).
+- `permessage-deflate` **without context takeover** on both sides (ADR-0007). Library: `github.com/coder/websocket`, which is small and context-aware.
+- Agents dial out and honour `HTTPS_PROXY`. The hub never dials in (CLAUDE.md invariant 5).
+
+### Gateway placement
+
+- The gateway is its own package (`internal/hub/gateway`). For now it is served by `bp-hub` on its own port (`--tunnel-addr`, default `:8443`), and can become a separate binary without changing agents.
+- It **terminates TLS itself**, because it needs the client certificate. In front of it goes an **L4 (TCP pass-through) load balancer**, not an HTTP ingress.
+- The server certificate comes from the hub's TLS mode (`--tls-mode`, ADR-0008). If that is `off`, the gateway issues itself one from the agent CA for `--tunnel-hostnames`, so agents trust it through the Blueprint root.
+
+### Who may connect
+
+A connection is accepted only if all of these hold. This is the gateway rule from ADR-0008:
+1. The client certificate chain verifies, **anchored at the Blueprint intermediate** in every CA mode (including `external`), and the certificate is a Blueprint agent certificate with exactly one SPIFFE identity.
+2. Its public key is the identity's **current** key in `agents`.
+3. That agent is not revoked.
+
+Then:
+- **Every frame's `origin` must equal the certificate's identity**: one agent can't speak for another. Site relays (P1 relay work) will extend this with an explicit list of identities a relay may carry.
+- Open tunnels are **re-validated** on an interval (default 5 minutes). A tunnel whose agent was revoked, or whose key was superseded by a renewal, is closed. A renewing agent reconnects with its new certificate.
+- If the same identity connects twice, the **newer connection wins** and the older is closed.
+
+### Handshake and liveness
+
+- The agent's first frame must be `Hello` within 10 seconds. The gateway negotiates the protocol and replies `HelloAck` with a session ID and the heartbeat interval: configurable, default 30 seconds. Agents add jitter.
+- WebSocket ping/pong runs every heartbeat interval. **Three missed pongs** close the connection (dead-connection detection), and messages are limited to 4 MiB.
+
+### Routing and events
+
+- Each gateway replica holds only its own tunnels. Other hub components reach an agent through NATS (ADR-0004): the replica holding the tunnel records `identity → replica` in a NATS key-value bucket and subscribes to that agent's subject.
+- Connect and disconnect events are published.
+- Without NATS (a simple lab), the gateway runs as a single replica and logs events instead. This arrives in a follow-up PR.
+
+### Agent reconnects
+
+- Exponential backoff with **full jitter**, from 1 second up to 5 minutes, so 20k sites don't reconnect in lockstep after a hub restart.
+- The agent reconnects with its new certificate after each renewal.
+
+## Alternatives considered
+
+- **HTTP ingress terminating TLS, forwarding the client certificate in a header:** it works with ordinary ingresses, but the hub would have to trust a header, and ingress-specific configuration would become a security boundary. Rejected; a TCP pass-through load balancer is standard and simpler to reason about.
+- **gRPC bidirectional streams:** a good fit inside a datacentre, but less friendly to HTTP proxies and corporate middleboxes at edge sites, and heavier on the agent. ADR-0002 already chose WebSocket.
+- **Re-checking revocation on every frame:** too costly at 20k tunnels. Re-checking on connect plus a periodic re-check bounds exposure to the interval. NATS revocation events can make it immediate later.
+
+## Consequences
+
+- Load balancer configuration matters: TCP pass-through on the tunnel port. The Helm chart exposes it as its own Service.
+- Rotating the Blueprint intermediate needs care: agents' certificates must be reissued (renewal at half-life does this) before the old intermediate is retired. Anchoring at the intermediate is the price of supporting enterprise roots without trusting everything the enterprise root signs.
+- Memory per tunnel is a goroutine pair plus buffers. The load test in #20 records the real figure.

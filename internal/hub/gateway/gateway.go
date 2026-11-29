@@ -1,0 +1,461 @@
+// Package gateway accepts agent tunnels (ADR-0009): WebSocket over mutual TLS,
+// one per agent. It authenticates the agent's Blueprint certificate (anchored
+// at the Blueprint intermediate), enforces the ADR-0008 gateway rule (current
+// key, not revoked), checks that every frame comes from the certificate's
+// identity, keeps tunnels alive with pings and re-validates them periodically.
+package gateway
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/pki"
+	"github.com/garymackenzie/blueprint/internal/protocol"
+)
+
+// Path is where agents open their tunnel.
+const Path = "/v1/tunnel"
+
+// Limits.
+const (
+	maxMessage   = 4 << 20 // bytes per frame
+	helloTimeout = 10 * time.Second
+	missedPongs  = 3
+)
+
+// Errors.
+var (
+	ErrNotConnected = errors.New("agent is not connected to this gateway")
+)
+
+// Directory answers the ADR-0008 gateway rule: the identity's current key
+// fingerprint and whether it is revoked (ErrUnknownAgent if there is none).
+type Directory interface {
+	CurrentKey(ctx context.Context, id *agentv1.Identity) (fingerprint string, revoked bool, err error)
+}
+
+// ErrUnknownAgent is returned by a Directory for an identity with no agent.
+var ErrUnknownAgent = errors.New("unknown agent")
+
+// Conn describes one connected agent.
+type Conn struct {
+	Identity  *agentv1.Identity
+	Mode      agentv1.AgentMode
+	SessionID string
+	Remote    string
+	Since     time.Time
+	Hello     *agentv1.Hello
+}
+
+// Events is told about tunnels coming and going (NATS in production).
+type Events interface {
+	Connected(ctx context.Context, c Conn)
+	Disconnected(ctx context.Context, c Conn, reason string)
+}
+
+// FrameHandler receives every frame other than Hello and Heartbeat.
+type FrameHandler func(ctx context.Context, c Conn, f *agentv1.Frame)
+
+// Config configures a Gateway.
+type Config struct {
+	// Anchor is the Blueprint intermediate CA: agent chains must verify to it.
+	Anchor    *x509.Certificate
+	Directory Directory
+	Events    Events
+	OnFrame   FrameHandler
+	Logger    *slog.Logger
+	// Heartbeat is the ping and Heartbeat interval sent to agents (default 30s).
+	Heartbeat time.Duration
+	// Revalidate is how often open tunnels are re-checked (default 5m).
+	Revalidate time.Duration
+	Now        func() time.Time
+}
+
+// Gateway holds this replica's tunnels.
+type Gateway struct {
+	cfg   Config
+	roots *x509.CertPool
+
+	mu    sync.Mutex
+	conns map[string]*tunnel // by identity key
+}
+
+type tunnel struct {
+	info   Conn
+	ws     *websocket.Conn
+	cancel context.CancelCauseFunc
+	keyFP  string
+
+	sendMu sync.Mutex
+	seq    uint64
+}
+
+// New builds a Gateway.
+func New(cfg Config) *Gateway {
+	if cfg.Heartbeat <= 0 {
+		cfg.Heartbeat = 30 * time.Second
+	}
+	if cfg.Revalidate <= 0 {
+		cfg.Revalidate = 5 * time.Minute
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
+	if cfg.Events == nil {
+		cfg.Events = LogEvents{Logger: cfg.Logger}
+	}
+	if cfg.OnFrame == nil {
+		cfg.OnFrame = func(context.Context, Conn, *agentv1.Frame) {}
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(cfg.Anchor)
+	return &Gateway{cfg: cfg, roots: roots, conns: map[string]*tunnel{}}
+}
+
+func identityKey(id *agentv1.Identity) string {
+	return id.GetFleet() + "/" + id.GetSite() + "/" + id.GetCluster() + "/" + id.GetNode()
+}
+
+func sameIdentity(a, b *agentv1.Identity) bool { return identityKey(a) == identityKey(b) }
+
+// authenticate applies the gateway rule to the TLS client certificate.
+func (g *Gateway) authenticate(r *http.Request) (*agentv1.Identity, agentv1.AgentMode, string, error) {
+	none := agentv1.AgentMode_AGENT_MODE_UNSPECIFIED
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return nil, none, "", errors.New("no client certificate")
+	}
+	certs := r.TLS.PeerCertificates
+	id, mode, err := pki.VerifyAgent(certs[0], certs[1:], g.roots, g.cfg.Now())
+	if err != nil {
+		return nil, none, "", err
+	}
+	fp, err := pki.Fingerprint(certs[0].PublicKey)
+	if err != nil {
+		return nil, none, "", err
+	}
+	current, revoked, err := g.cfg.Directory.CurrentKey(r.Context(), id)
+	if err != nil {
+		return nil, none, "", err
+	}
+	if revoked || current != fp {
+		return nil, none, "", errors.New("certificate key is not the agent's current key, or the agent is revoked")
+	}
+	return id, mode, fp, nil
+}
+
+// ServeHTTP accepts a tunnel.
+func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	id, mode, fp, err := g.authenticate(r)
+	if err != nil {
+		g.cfg.Logger.WarnContext(r.Context(), "tunnel refused", "remote", r.RemoteAddr, "err", err)
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		Subprotocols:    []string{protocol.ID},
+		CompressionMode: websocket.CompressionNoContextTakeover,
+	})
+	if err != nil {
+		g.cfg.Logger.WarnContext(r.Context(), "websocket accept failed", "err", err)
+		return
+	}
+	defer func() { _ = ws.CloseNow() }()
+	if ws.Subprotocol() != protocol.ID {
+		_ = ws.Close(websocket.StatusPolicyViolation, "subprotocol "+protocol.ID+" required")
+		return
+	}
+	ws.SetReadLimit(maxMessage)
+	ctx, cancel := context.WithCancelCause(context.WithoutCancel(r.Context()))
+	defer cancel(nil)
+
+	t := &tunnel{ws: ws, cancel: cancel, keyFP: fp, info: Conn{Identity: id, Mode: mode, Remote: r.RemoteAddr, Since: g.cfg.Now()}}
+	if err = g.handshake(ctx, t); err != nil {
+		g.cfg.Logger.WarnContext(ctx, "tunnel handshake failed", "identity", identityKey(id), "err", err)
+		_ = ws.Close(websocket.StatusPolicyViolation, "handshake failed")
+		return
+	}
+	g.register(ctx, t)
+	reason := g.serve(ctx, t)
+	g.unregister(ctx, t, reason)
+}
+
+func (g *Gateway) handshake(ctx context.Context, t *tunnel) error {
+	hctx, cancel := context.WithTimeout(ctx, helloTimeout)
+	defer cancel()
+	f, err := g.read(hctx, t)
+	if err != nil {
+		return err
+	}
+	hello := f.GetHello()
+	if hello == nil {
+		return errors.New("first frame must be Hello")
+	}
+	if hello.GetMode() != t.info.Mode {
+		return fmt.Errorf("hello mode %v does not match the certificate", hello.GetMode())
+	}
+	chosen, err := protocol.Negotiate(hello.GetProtocolVersions(), protocol.Supported())
+	if err != nil {
+		return err
+	}
+	t.info.SessionID = newSessionID()
+	t.info.Hello = hello
+	return g.send(ctx, t, &agentv1.Frame{Body: &agentv1.Frame_HelloAck{HelloAck: &agentv1.HelloAck{
+		ProtocolVersion:   chosen,
+		SessionId:         t.info.SessionID,
+		HeartbeatInterval: durationpb.New(g.cfg.Heartbeat),
+		ServerTime:        timestamppb.New(g.cfg.Now()),
+		SnapshotRequired:  true, // no resume until state sync (#23)
+	}}})
+}
+
+// read reads one frame and checks it is well formed and from this agent.
+func (g *Gateway) read(ctx context.Context, t *tunnel) (*agentv1.Frame, error) {
+	typ, data, err := t.ws.Read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if typ != websocket.MessageBinary {
+		return nil, errors.New("text messages are not allowed")
+	}
+	f := &agentv1.Frame{}
+	if err = proto.Unmarshal(data, f); err != nil {
+		return nil, fmt.Errorf("decoding frame: %w", err)
+	}
+	if err = protocol.ValidateFrame(f); err != nil {
+		return nil, err
+	}
+	if !sameIdentity(f.GetOrigin(), t.info.Identity) {
+		return nil, fmt.Errorf("frame origin %s is not the certificate's identity %s", identityKey(f.GetOrigin()), identityKey(t.info.Identity))
+	}
+	return f, nil
+}
+
+func (g *Gateway) send(ctx context.Context, t *tunnel, f *agentv1.Frame) error {
+	t.sendMu.Lock()
+	defer t.sendMu.Unlock()
+	t.seq++
+	f.Seq = t.seq
+	f.Origin = t.info.Identity
+	data, err := proto.Marshal(f)
+	if err != nil {
+		return err
+	}
+	return t.ws.Write(ctx, websocket.MessageBinary, data)
+}
+
+// serve runs the read and ping loops until the tunnel ends; it returns why.
+func (g *Gateway) serve(ctx context.Context, t *tunnel) string {
+	errs := make(chan error, 2)
+	go func() { errs <- g.pingLoop(ctx, t) }()
+	// Reads use a context that is never cancelled: cancelling a coder/websocket
+	// read tears the connection down without a close frame. Closing the
+	// connection below ends the read instead, after a proper close handshake.
+	readCtx := context.WithoutCancel(ctx)
+	go func() {
+		for {
+			f, err := g.read(readCtx, t)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if f.GetHeartbeat() == nil {
+				g.cfg.OnFrame(ctx, t.info, f)
+			}
+		}
+	}()
+	var err error
+	select {
+	case err = <-errs:
+	case <-ctx.Done():
+		err = context.Cause(ctx)
+	}
+	t.cancel(err)
+	status := websocket.StatusNormalClosure
+	if errors.Is(err, errShutdown) {
+		status = websocket.StatusGoingAway
+	}
+	if errors.Is(err, errReplaced) || errors.Is(err, errInvalidated) || errors.Is(err, protocol.ErrInvalidFrame) {
+		status = websocket.StatusPolicyViolation
+	}
+	if errors.Is(err, errDead) {
+		_ = t.ws.CloseNow() // the peer isn't answering: no close handshake to wait for
+	} else {
+		_ = t.ws.Close(status, closeReason(err))
+	}
+	return closeReason(err)
+}
+
+func closeReason(err error) string {
+	if err == nil {
+		return "closed"
+	}
+	s := err.Error()
+	if len(s) > 100 { // close reasons are limited to 123 bytes
+		s = s[:100]
+	}
+	return s
+}
+
+func (g *Gateway) pingLoop(ctx context.Context, t *tunnel) error {
+	tick := time.NewTicker(g.cfg.Heartbeat)
+	defer tick.Stop()
+	missed := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-tick.C:
+		}
+		pctx, cancel := context.WithTimeout(ctx, g.cfg.Heartbeat)
+		err := t.ws.Ping(pctx)
+		cancel()
+		if err == nil {
+			missed = 0
+			continue
+		}
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		if missed++; missed >= missedPongs {
+			return fmt.Errorf("%w: %d missed pongs", errDead, missed)
+		}
+	}
+}
+
+var (
+	errDead        = errors.New("dead connection")
+	errReplaced    = errors.New("replaced by a newer connection from the same agent")
+	errInvalidated = errors.New("agent revoked or key superseded")
+)
+
+func (g *Gateway) register(ctx context.Context, t *tunnel) {
+	key := identityKey(t.info.Identity)
+	g.mu.Lock()
+	old := g.conns[key]
+	g.conns[key] = t
+	g.mu.Unlock()
+	if old != nil {
+		old.cancel(errReplaced)
+	}
+	g.cfg.Events.Connected(ctx, t.info)
+}
+
+func (g *Gateway) unregister(ctx context.Context, t *tunnel, reason string) {
+	key := identityKey(t.info.Identity)
+	g.mu.Lock()
+	current := g.conns[key] == t
+	if current {
+		delete(g.conns, key)
+	}
+	g.mu.Unlock()
+	if current {
+		g.cfg.Events.Disconnected(ctx, t.info, reason)
+	}
+}
+
+// Send delivers a frame to a connected agent.
+func (g *Gateway) Send(ctx context.Context, id *agentv1.Identity, f *agentv1.Frame) error {
+	g.mu.Lock()
+	t := g.conns[identityKey(id)]
+	g.mu.Unlock()
+	if t == nil {
+		return ErrNotConnected
+	}
+	return g.send(ctx, t, f)
+}
+
+// errShutdown closes tunnels when the hub stops; agents reconnect elsewhere.
+var errShutdown = errors.New("hub shutting down")
+
+// CloseAll closes every tunnel (hub shutdown). Agents reconnect with backoff.
+func (g *Gateway) CloseAll() {
+	g.mu.Lock()
+	all := make([]*tunnel, 0, len(g.conns))
+	for _, t := range g.conns {
+		all = append(all, t)
+	}
+	g.mu.Unlock()
+	for _, t := range all {
+		t.cancel(errShutdown)
+	}
+}
+
+// Connections returns how many tunnels this replica holds.
+func (g *Gateway) Connections() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.conns)
+}
+
+// Run re-validates open tunnels on the configured interval until ctx ends.
+func (g *Gateway) Run(ctx context.Context) error {
+	tick := time.NewTicker(g.cfg.Revalidate)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-tick.C:
+			g.Revalidate(ctx)
+		}
+	}
+}
+
+// Revalidate closes tunnels whose agent was revoked or whose key was
+// superseded since they connected.
+func (g *Gateway) Revalidate(ctx context.Context) {
+	g.mu.Lock()
+	all := make([]*tunnel, 0, len(g.conns))
+	for _, t := range g.conns {
+		all = append(all, t)
+	}
+	g.mu.Unlock()
+	for _, t := range all {
+		current, revoked, err := g.cfg.Directory.CurrentKey(ctx, t.info.Identity)
+		switch {
+		case errors.Is(err, ErrUnknownAgent) || (err == nil && (revoked || current != t.keyFP)):
+			g.cfg.Logger.InfoContext(ctx, "closing tunnel", "identity", identityKey(t.info.Identity), "reason", errInvalidated)
+			t.cancel(errInvalidated)
+		case err != nil:
+			g.cfg.Logger.WarnContext(ctx, "could not re-validate tunnel; keeping it", "identity", identityKey(t.info.Identity), "err", err)
+		}
+	}
+}
+
+func newSessionID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b) // crypto/rand never fails on supported platforms
+	return hex.EncodeToString(b)
+}
+
+// LogEvents logs tunnel events (single-replica labs without NATS).
+type LogEvents struct{ Logger *slog.Logger }
+
+// Connected implements Events.
+func (l LogEvents) Connected(ctx context.Context, c Conn) {
+	l.Logger.InfoContext(ctx, "agent connected", "identity", identityKey(c.Identity), "session", c.SessionID, "remote", c.Remote,
+		"agent_version", c.Hello.GetAgentVersion())
+}
+
+// Disconnected implements Events.
+func (l LogEvents) Disconnected(ctx context.Context, c Conn, reason string) {
+	l.Logger.InfoContext(ctx, "agent disconnected", "identity", identityKey(c.Identity), "session", c.SessionID, "reason", reason,
+		"connected_for", time.Since(c.Since).Round(time.Second))
+}

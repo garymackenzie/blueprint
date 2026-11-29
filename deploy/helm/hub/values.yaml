@@ -49,6 +49,18 @@ tls:
   # provided: Secret with tls.crt and tls.key
   existingSecret: ""
 
+# Agent tunnels (ADR-0009): mutual TLS, so put a TCP pass-through (L4) load
+# balancer in front, never an HTTP ingress. Enabled when ca.mode is set.
+tunnel:
+  port: 8443
+  service:
+    type: LoadBalancer
+    annotations: {}
+  # Names/IPs agents use, for the tunnel certificate when tls.mode is off.
+  hostnames: []
+  heartbeat: 30s
+  revalidate: 5m
+
 # Approve every registration automatically. Lab use only.
 autoApprove: false
 
