@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"strings"
 
@@ -24,6 +25,9 @@ type Config struct {
 	// HubURL is the hub's address for machines (registration now, the tunnel
 	// from #20). A ws(s)://host/tunnel form is accepted for compatibility.
 	HubURL string
+	// TunnelURLOverride is the gateway address; empty derives it from HubURL
+	// (wss://<hub host>:8443/v1/tunnel).
+	TunnelURLOverride string
 	// RegistrationToken lets a machine with no identity register (ADR-0008).
 	// Never written to disk.
 	RegistrationToken string
@@ -77,6 +81,7 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 		fs.StringVar(&c.Identity.Node, "node", envOr("BP_NODE", ""), "node name; defaults to the lower-cased hostname [BP_NODE]")
 	}
 	fs.StringVar(&c.HubURL, "hub-url", envOr("BP_HUB_URL", ""), "hub address, e.g. https://hub.example.com [BP_HUB_URL]")
+	fs.StringVar(&c.TunnelURLOverride, "tunnel-url", envOr("BP_TUNNEL_URL", ""), "hub tunnel address; default wss://<hub host>:8443/v1/tunnel [BP_TUNNEL_URL]")
 	fs.StringVar(&c.RegistrationToken, "registration-token", envOr("BP_REGISTRATION_TOKEN", ""), "registration token for first boot [BP_REGISTRATION_TOKEN]")
 	fs.StringVar(&c.HubCAFile, "hub-ca", envOr("BP_HUB_CA", ""), "PEM bundle trusted for the hub certificate, instead of the system roots [BP_HUB_CA]")
 	if mode == agentv1.AgentMode_AGENT_MODE_CLUSTER {
@@ -145,4 +150,23 @@ func (c Config) RegistrationURL() (string, error) {
 	u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), "/tunnel")
 	u.RawQuery, u.Fragment = "", ""
 	return strings.TrimRight(u.String(), "/"), nil
+}
+
+// TunnelURL is the gateway address (ADR-0009): BP_TUNNEL_URL, or the hub's
+// host on port 8443 with path /v1/tunnel.
+func (c Config) TunnelURL() (string, error) {
+	raw := c.TunnelURLOverride
+	if raw == "" {
+		base, err := url.Parse(c.HubURL)
+		if err != nil || base.Hostname() == "" {
+			return "", fmt.Errorf("%w: hub URL %q is not a URL", ErrInvalid, c.HubURL)
+		}
+		return "wss://" + net.JoinHostPort(base.Hostname(), "8443") + "/v1/tunnel", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "wss" && u.Scheme != "https") {
+		return "", fmt.Errorf("%w: tunnel URL must be wss://host:port/v1/tunnel, got %q", ErrInvalid, raw)
+	}
+	u.Scheme = "wss"
+	return u.String(), nil
 }

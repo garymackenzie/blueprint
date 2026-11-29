@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/identity"
+	"github.com/garymackenzie/blueprint/internal/agent/tunnel"
 	"github.com/garymackenzie/blueprint/internal/hub/ca"
 	"github.com/garymackenzie/blueprint/internal/hub/config"
 	"github.com/garymackenzie/blueprint/internal/logging"
@@ -198,5 +200,149 @@ func TestTunnelEndToEnd(t *testing.T) {
 	// And it can't reconnect.
 	if _, code, dialErr := dial(); dialErr == nil || code != http.StatusForbidden {
 		t.Fatalf("revoked agent reconnected: %v %d", dialErr, code)
+	}
+}
+
+// TestAgentTunnelClientEndToEnd runs the real agent tunnel client against the
+// real gateway: it connects with its registered certificate, and after a
+// renewal (which retires the old key at the hub) reconnects with the new one.
+func TestAgentTunnelClientEndToEnd(t *testing.T) {
+	dbURL := os.Getenv("BP_TEST_DATABASE_URL")
+	if dbURL == "" {
+		if os.Getenv("BP_REQUIRE_POSTGRES") == "1" {
+			t.Fatal("BP_TEST_DATABASE_URL is not set but BP_REQUIRE_POSTGRES=1")
+		}
+		t.Skip("BP_TEST_DATABASE_URL not set")
+	}
+	log, err := logging.New(io.Discard, "info", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := "http://" + ln.Addr().String()
+	tunnelAddr := freeAddr(t)
+	caDir := filepath.Join(t.TempDir(), "ca")
+	hubCtx, stopHub := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(hubCtx, config.Config{
+			HTTPAddr: ln.Addr().String(), DatabaseURL: dbURL, ShutdownTimeout: 5 * time.Second, DevAPIToken: "it-token",
+			CA: ca.Config{Mode: ca.ModeLab, Dir: caDir}, AutoApprove: true, MaxOffline: time.Hour,
+			Tunnel: config.Tunnel{Addr: tunnelAddr, Hostnames: []string{"127.0.0.1"}, Heartbeat: 200 * time.Millisecond, Revalidate: 200 * time.Millisecond},
+		}, log, ln)
+	}()
+	t.Cleanup(func() {
+		stopHub()
+		if serveErr := <-done; serveErr != nil {
+			t.Errorf("serve: %v", serveErr)
+		}
+	})
+	plain := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	var tok struct{ Token string }
+	deadline := time.Now().Add(30 * time.Second)
+	for tok.Token == "" {
+		req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodPost, api+"/api/v1/registration-tokens", strings.NewReader(`{"fleet":"lab","site":"bench"}`))
+		if reqErr != nil {
+			t.Fatal(reqErr)
+		}
+		req.Header.Set("Authorization", "Bearer it-token")
+		if resp, doErr := plain.Do(req); doErr == nil {
+			_ = json.NewDecoder(resp.Body).Decode(&tok)
+			_ = resp.Body.Close()
+		}
+		if tok.Token == "" {
+			if time.Now().After(deadline) {
+				t.Fatal("token")
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	rootPEM, err := os.ReadFile(filepath.Join(caDir, "root.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(rootPEM)
+
+	suffix := make([]byte, 4)
+	if _, err = rand.Read(suffix); err != nil {
+		t.Fatal(err)
+	}
+	host := "tc-" + hex.EncodeToString(suffix)
+	idClient, err := identity.NewClient(api, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun := &tunnel.Client{
+		URL: "wss://" + tunnelAddr + "/v1/tunnel", RootCAs: roots, Version: "it",
+		MinBackoff: 20 * time.Millisecond, MaxBackoff: 200 * time.Millisecond,
+	}
+	var (
+		mu      sync.Mutex
+		renewed = make(chan struct{})
+		count   int
+	)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := &identity.Manager{
+		Store: identity.FileStore{Dir: t.TempDir()}, Hub: idClient, Mode: agentv1.AgentMode_AGENT_MODE_NODE, Token: tok.Token,
+		Facts:   func() identity.Facts { return identity.Facts{Hostname: host, Serial: "TC-" + host} },
+		Backoff: identity.Backoff{Min: 20 * time.Millisecond, Max: 100 * time.Millisecond},
+		// Cap waits so the first renewal happens ~300ms after the certificate
+		// arrives instead of at half its 7-day life.
+		Sleep: func(ctx context.Context, d time.Duration) error {
+			t := time.NewTimer(min(d, 300*time.Millisecond))
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-t.C:
+				return nil
+			}
+		},
+		OnIdentity: func(st identity.State) {
+			id, mode, _ := st.Identity()
+			raw := make([][]byte, 0, len(st.Chain))
+			for _, c := range st.Chain {
+				raw = append(raw, c.Raw)
+			}
+			tun.SetCredentials(tunnel.Credentials{Certificate: tls.Certificate{Certificate: raw, PrivateKey: st.Key, Leaf: st.Chain[0]}, Identity: id, Mode: mode})
+			mu.Lock()
+			count++
+			if count == 2 {
+				close(renewed)
+			}
+			mu.Unlock()
+		},
+	}
+	go func() { _ = m.Run(ctx) }()
+	go func() { _ = tun.Run(ctx) }()
+
+	waitUntil := func(what string, cond func() bool) {
+		t.Helper()
+		end := time.Now().Add(20 * time.Second)
+		for !cond() {
+			if time.Now().After(end) {
+				t.Fatalf("timed out waiting for %s", what)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	waitUntil("tunnel up", tun.Connected)
+	select {
+	case <-renewed:
+	case <-time.After(20 * time.Second):
+		t.Fatal("no renewal")
+	}
+	// The old key is now retired at the hub, so being connected again means
+	// the client reconnected with the renewed certificate.
+	time.Sleep(500 * time.Millisecond) // past a re-validation of any old tunnel
+	waitUntil("tunnel up with the renewed certificate", tun.Connected)
+	if err = tun.Send(ctx, &agentv1.Frame{Body: &agentv1.Frame_Ack{Ack: &agentv1.Ack{Seq: 1}}}); err != nil {
+		t.Fatalf("send over renewed tunnel: %v", err)
 	}
 }

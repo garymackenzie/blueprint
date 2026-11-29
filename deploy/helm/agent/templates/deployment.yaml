@@ -53,6 +53,10 @@ spec:
               value: {{ $id.cluster | quote }}
             - name: BP_HUB_URL
               value: {{ .Values.hubURL | quote }}
+            {{- with .Values.tunnelURL }}
+            - name: BP_TUNNEL_URL
+              value: {{ . | quote }}
+            {{- end }}
             - name: BP_IDENTITY_SECRET
               value: {{ .Values.identitySecret | quote }}
             {{- if or .Values.registration.tokenSecret .Values.registration.token }}
