@@ -16,7 +16,9 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -38,7 +40,19 @@ type Credentials struct {
 var ErrNotConnected = errors.New("tunnel not connected")
 
 // errRenewed ends a connection so the agent reconnects with its new certificate.
-var errRenewed = errors.New("certificate renewed: reconnecting")
+var (
+	errRenewed = errors.New("certificate renewed: reconnecting")
+	// errHubSilent: nothing (frame or ping) heard from the hub for
+	// silentAfter heartbeat intervals, so the connection is presumed dead.
+	errHubSilent = errors.New("nothing heard from the hub: connection presumed dead")
+	// ErrHTTPSProxy is returned for an https:// proxy, which isn't supported
+	// (the hub's TLS settings would wrongly apply to the proxy hop).
+	ErrHTTPSProxy = errors.New("https:// proxies are not supported: use an http:// proxy URL (the hub connection inside it is still TLS)")
+)
+
+// silentAfter is how many heartbeat intervals without hearing from the hub
+// end a session. The gateway pings once per interval.
+const silentAfter = 3
 
 // Client keeps the agent's tunnel open.
 type Client struct {
@@ -167,10 +181,29 @@ func (c *Client) Run(ctx context.Context) error {
 			attempt++
 			c.Log.WarnContext(ctx, "tunnel down; reconnecting", "err", err, "in", delay.Round(time.Millisecond))
 		}
-		if c.Sleep(ctx, delay) != nil {
+		if c.wait(ctx, delay) != nil {
 			return nil //nolint:nilerr // stopping during the backoff wait (ctx cancelled)
 		}
 	}
+}
+
+// wait sleeps for the backoff, ending early if the certificate is renewed
+// (the gateway refuses the superseded key, so waiting longer is pointless).
+// It returns an error only when ctx ends.
+func (c *Client) wait(ctx context.Context, d time.Duration) error {
+	wctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	defer func() { cancel(); <-done }()
+	go func() { // owned by wait: ends when wctx is cancelled
+		defer close(done)
+		select {
+		case <-c.renewed:
+			cancel()
+		case <-wctx.Done():
+		}
+	}()
+	_ = c.Sleep(wctx, d)
+	return ctx.Err()
 }
 
 // backoff is "full jitter": a random delay up to min(Max, Min·2^attempt).
@@ -183,7 +216,19 @@ func (c *Client) backoff(attempt int) time.Duration {
 	return c.Jitter(ceiling)
 }
 
-func (c *Client) dial(ctx context.Context) (*websocket.Conn, error) {
+// refuseHTTPS wraps a proxy chooser (http.ProxyFromEnvironment) so an
+// https:// proxy fails with ErrHTTPSProxy.
+func refuseHTTPS(next func(*http.Request) (*url.URL, error)) func(*http.Request) (*url.URL, error) {
+	return func(r *http.Request) (*url.URL, error) {
+		u, err := next(r)
+		if err == nil && u != nil && u.Scheme == "https" {
+			return nil, ErrHTTPSProxy
+		}
+		return u, err
+	}
+}
+
+func (c *Client) dial(ctx context.Context, heard *atomic.Int64) (*websocket.Conn, error) {
 	tlsCfg := &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		RootCAs:    c.RootCAs,
@@ -193,13 +238,17 @@ func (c *Client) dial(ctx context.Context) (*websocket.Conn, error) {
 			return &cr.Certificate, nil
 		},
 	}
-	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: tlsCfg, ForceAttemptHTTP2: false}
+	tr := &http.Transport{Proxy: refuseHTTPS(http.ProxyFromEnvironment), TLSClientConfig: tlsCfg, ForceAttemptHTTP2: false}
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	ws, resp, err := websocket.Dial(dctx, c.URL, &websocket.DialOptions{
 		HTTPClient:      &http.Client{Transport: tr},
 		Subprotocols:    []string{protocol.ID},
 		CompressionMode: websocket.CompressionNoContextTakeover,
+		OnPingReceived: func(context.Context, []byte) bool {
+			heard.Store(time.Now().UnixNano())
+			return true // reply with a pong
+		},
 	})
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
@@ -219,8 +268,13 @@ func (c *Client) dial(ctx context.Context) (*websocket.Conn, error) {
 
 // session runs one connection: dial, handshake, heartbeats and reads.
 func (c *Client) session(ctx context.Context) error {
+	select { // a renewal signalled before this dial is already covered by it
+	case <-c.renewed:
+	default:
+	}
 	cr := c.credentials()
-	ws, err := c.dial(ctx)
+	var heard atomic.Int64
+	ws, err := c.dial(ctx, &heard)
 	if err != nil {
 		return err
 	}
@@ -258,6 +312,7 @@ func (c *Client) session(ctx context.Context) error {
 		c.mu.Unlock()
 	}()
 	c.Log.InfoContext(ctx, "tunnel connected", "session", cn.session, "heartbeat", interval)
+	heard.Store(time.Now().UnixNano())
 
 	sctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
@@ -268,6 +323,7 @@ func (c *Client) session(ctx context.Context) error {
 				stop(readErr)
 				return
 			}
+			heard.Store(time.Now().UnixNano())
 			c.OnFrame(sctx, f)
 		}
 	}()
@@ -288,6 +344,11 @@ func (c *Client) session(ctx context.Context) error {
 			_ = ws.Close(websocket.StatusNormalClosure, "certificate renewed")
 			return errRenewed
 		case <-t.C:
+		}
+		// The agent checks liveness itself: a hub that vanished without a FIN
+		// would otherwise go unnoticed until TCP gives up (~15 minutes).
+		if time.Since(time.Unix(0, heard.Load())) > silentAfter*interval {
+			return errHubSilent
 		}
 		if err = cn.send(sctx, &agentv1.Frame{Body: &agentv1.Frame_Heartbeat{Heartbeat: &agentv1.Heartbeat{
 			Uptime: durationpb.New(time.Since(c.start)),

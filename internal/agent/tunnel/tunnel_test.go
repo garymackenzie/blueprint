@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -33,6 +34,7 @@ type fakeGateway struct {
 	serials    []string // client certificate serial per connection
 	frames     chan *agentv1.Frame
 	live       *websocket.Conn
+	silent     bool // never ping (a hub that vanished without closing)
 }
 
 func newFakeGateway(t *testing.T, ca *pki.CA, root *x509.Certificate) *fakeGateway {
@@ -89,6 +91,18 @@ func (g *fakeGateway) serve(w http.ResponseWriter, r *http.Request) {
 		}}})
 		if ws.Write(ctx, websocket.MessageBinary, ack) != nil {
 			return
+		}
+		if !g.silent { // like the real gateway: ping once per heartbeat interval
+			pctx, stop := context.WithCancel(ctx)
+			pinged := make(chan struct{})
+			defer func() { stop(); <-pinged }()
+			go func() {
+				defer close(pinged)
+				for pctx.Err() == nil {
+					time.Sleep(50 * time.Millisecond)
+					_ = ws.Ping(pctx)
+				}
+			}()
 		}
 		for {
 			_, data, err = ws.Read(ctx)
@@ -278,5 +292,96 @@ func TestRunWithoutCredentialsWaits(t *testing.T) {
 	c := &Client{URL: "wss://127.0.0.1:1/v1/tunnel"}
 	if err := c.Run(ctx); err != nil || c.Connected() {
 		t.Fatalf("run: %v", err)
+	}
+}
+
+func TestTunnelDetectsSilentHub(t *testing.T) {
+	t.Parallel()
+	ca, root := testCA(t)
+	g := newFakeGateway(t, ca, root)
+	g.silent = true
+	c := &Client{
+		URL: strings.Replace(g.srv.URL, "https://", "wss://", 1) + "/v1/tunnel", RootCAs: g.roots,
+		MinBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+	c.SetCredentials(agentCreds(t, ca))
+	// Heartbeat writes still succeed, but nothing comes back: after three
+	// intervals (150 ms) the agent gives up on the session and redials.
+	waitFor(t, "redial after a silent hub", func() bool { n, _, _ := g.stats(); return n >= 2 })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStaleRenewalDoesNotCauseExtraReconnect(t *testing.T) {
+	t.Parallel()
+	ca, root := testCA(t)
+	g := newFakeGateway(t, ca, root)
+	c := &Client{URL: strings.Replace(g.srv.URL, "https://", "wss://", 1) + "/v1/tunnel", RootCAs: g.roots}
+	c.SetCredentials(agentCreds(t, ca))
+	c.SetCredentials(agentCreds(t, ca)) // renewed before the first dial: that dial already uses it
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+	waitFor(t, "heartbeats", func() bool { _, hb, _ := g.stats(); return hb >= 4 })
+	if n, _, _ := g.stats(); n != 1 {
+		t.Fatalf("%d connections, want 1", n)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRenewalEndsBackoffEarly(t *testing.T) {
+	t.Parallel()
+	ca, _ := testCA(t)
+	c := &Client{Sleep: func(ctx context.Context, _ time.Duration) error { <-ctx.Done(); return ctx.Err() }}
+	c.SetCredentials(agentCreds(t, ca))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waited := make(chan error, 1)
+	go func() { waited <- c.wait(ctx, time.Hour) }()
+	c.SetCredentials(agentCreds(t, ca))
+	select {
+	case err := <-waited:
+		if err != nil {
+			t.Fatalf("wait: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("renewal did not end the backoff")
+	}
+	go func() { waited <- c.wait(ctx, time.Hour) }()
+	cancel()
+	if err := <-waited; !errors.Is(err, context.Canceled) {
+		t.Fatalf("wait after cancel: %v", err)
+	}
+}
+
+func TestHTTPSProxyRefused(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://hub.example:8443/v1/tunnel", nil)
+	tests := []struct {
+		proxy   string
+		wantErr bool
+	}{{"", false}, {"http://proxy.corp:3128", false}, {"https://proxy.corp:443", true}}
+	for _, tt := range tests {
+		pick := refuseHTTPS(func(*http.Request) (*url.URL, error) {
+			if tt.proxy == "" {
+				return nil, nil
+			}
+			return url.Parse(tt.proxy)
+		})
+		u, err := pick(req)
+		if tt.wantErr != errors.Is(err, ErrHTTPSProxy) {
+			t.Fatalf("%q: %v", tt.proxy, err)
+		}
+		if !tt.wantErr && tt.proxy != "" && u.String() != tt.proxy {
+			t.Fatalf("%q: got %v", tt.proxy, u)
+		}
 	}
 }
