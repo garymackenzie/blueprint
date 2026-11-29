@@ -4,6 +4,8 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +22,7 @@ import (
 	"github.com/garymackenzie/blueprint/internal/agent/config"
 	"github.com/garymackenzie/blueprint/internal/agent/identity"
 	"github.com/garymackenzie/blueprint/internal/agent/metrics"
+	"github.com/garymackenzie/blueprint/internal/agent/tunnel"
 	"github.com/garymackenzie/blueprint/internal/version"
 )
 
@@ -68,7 +71,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	if cfg.HubURL == "" {
 		log.InfoContext(ctx, "no hub URL configured; running without a hub")
 	}
-	mgr, err := identityManager(cfg, log)
+	mgr, tun, err := identityManager(cfg, log)
 	if err != nil {
 		_ = ln.Close()
 		return err
@@ -86,6 +89,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	g, gctx := errgroup.WithContext(ctx)
 	if mgr != nil {
 		g.Go(func() error { return runIdentity(gctx, mgr, log) })
+		g.Go(func() error { return tun.Run(gctx) })
 	}
 	g.Go(func() error {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -108,34 +112,34 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 
 // identityManager returns the identity manager for a node agent with a hub, or
 // nil. The cluster agent's Secret-backed store arrives with the chart changes.
-func identityManager(cfg config.Config, log *slog.Logger) (*identity.Manager, error) {
+func identityManager(cfg config.Config, log *slog.Logger) (*identity.Manager, *tunnel.Client, error) {
 	if cfg.HubURL == "" {
-		return nil, nil //nolint:nilnil // no hub: nothing to register with
+		return nil, nil, nil //nolint:nilnil // no hub: nothing to register with
 	}
 	base, err := cfg.RegistrationURL()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var caPEM []byte
 	if cfg.HubCAFile != "" {
 		if caPEM, err = os.ReadFile(cfg.HubCAFile); err != nil {
-			return nil, fmt.Errorf("reading hub CA bundle: %w", err)
+			return nil, nil, fmt.Errorf("reading hub CA bundle: %w", err)
 		}
 	}
 	client, err := identity.NewClient(base, caPEM)
 	if errors.Is(err, identity.ErrInsecureHub) && cfg.RegistrationToken != "" {
 		// A token was given, so registration was intended: fail loudly rather
 		// than run unregistered (the token is never sent in clear text).
-		return nil, err
+		return nil, nil, err
 	}
 	if errors.Is(err, identity.ErrInsecureHub) {
 		// Never send a token in clear text, but keep running (health and
 		// metrics) so the operator sees the warning.
 		log.Warn("not registering with the hub", "reason", err.Error())
-		return nil, nil //nolint:nilnil // insecure hub URL: registration disabled (warned); the agent keeps running
+		return nil, nil, nil //nolint:nilnil // insecure hub URL: registration disabled (warned); the agent keeps running
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var store identity.KeyStore = identity.FileStore{Dir: cfg.StateDir}
 	facts := func() identity.Facts {
@@ -146,12 +150,22 @@ func identityManager(cfg config.Config, log *slog.Logger) (*identity.Manager, er
 	if cfg.Mode == agentv1.AgentMode_AGENT_MODE_CLUSTER {
 		secretStore, storeErr := identity.InClusterSecretStore(cfg.IdentitySecret)
 		if storeErr != nil {
-			return nil, storeErr
+			return nil, nil, storeErr
 		}
 		store = secretStore
 		requested := cfg.Identity.GetCluster() // the cluster name this agent asks for
 		facts = func() identity.Facts { return identity.Facts{Cluster: requested} }
 	}
+	tunnelURL, err := cfg.TunnelURL()
+	if err != nil {
+		return nil, nil, err
+	}
+	var roots *x509.CertPool
+	if len(caPEM) > 0 {
+		roots = x509.NewCertPool()
+		roots.AppendCertsFromPEM(caPEM)
+	}
+	tun := &tunnel.Client{URL: tunnelURL, RootCAs: roots, Version: version.Get().Version, Log: log}
 	return &identity.Manager{
 		Store: store,
 		Hub:   client,
@@ -159,13 +173,24 @@ func identityManager(cfg config.Config, log *slog.Logger) (*identity.Manager, er
 		Token: cfg.RegistrationToken,
 		Facts: facts,
 		OnIdentity: func(st identity.State) {
-			if id, _, ok := st.Identity(); ok {
-				log.Info("agent identity ready", "fleet", id.GetFleet(), "site", id.GetSite(),
-					"cluster", id.GetCluster(), "node", id.GetNode(), "not_after", st.Chain[0].NotAfter)
+			id, mode, ok := st.Identity()
+			if !ok {
+				return
 			}
+			log.Info("agent identity ready", "fleet", id.GetFleet(), "site", id.GetSite(),
+				"cluster", id.GetCluster(), "node", id.GetNode(), "not_after", st.Chain[0].NotAfter)
+			// The tunnel connects (or, after a renewal, reconnects) with this certificate.
+			raw := make([][]byte, 0, len(st.Chain))
+			for _, c := range st.Chain {
+				raw = append(raw, c.Raw)
+			}
+			tun.SetCredentials(tunnel.Credentials{
+				Certificate: tls.Certificate{Certificate: raw, PrivateKey: st.Key, Leaf: st.Chain[0]},
+				Identity:    id, Mode: mode,
+			})
 		},
 		Log: log,
-	}, nil
+	}, tun, nil
 }
 
 // identityRetry is how long to wait before retrying after an identity error.

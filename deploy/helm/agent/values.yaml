@@ -8,6 +8,9 @@ identity:
 
 # Hub address, e.g. https://hub.example.com (ws(s)://.../tunnel also accepted).
 hubURL: ""
+# Tunnel address (ADR-0009). Empty: wss://<hubURL host>:8443/v1/tunnel. Set it
+# when the tunnel load balancer has its own name.
+tunnelURL: ""
 
 # Machine registration (ADR-0008): with a token, the agent registers and gets
 # its own identity; identity.cluster is the cluster name it asks for. Its key
