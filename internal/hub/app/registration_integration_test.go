@@ -349,7 +349,7 @@ func TestAgentIdentityAgainstHub(t *testing.T) {
 		}
 	}
 	base := "https://" + ln.Addr().String()
-	client, err := identity.NewClient(base, rootPEM)
+	client, err := identity.NewClient(base, rootPEM, false)
 	if err != nil {
 		t.Fatal(err)
 	}

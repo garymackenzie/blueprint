@@ -35,7 +35,7 @@ var (
 	// ErrHub is any other failure: retry later.
 	ErrHub = errors.New("hub request failed")
 	// ErrInsecureHub: the hub URL isn't https (and not localhost).
-	ErrInsecureHub = errors.New("hub URL must use https (plain http is allowed only for localhost)")
+	ErrInsecureHub = errors.New("hub URL must use https (plain http is allowed only for localhost, or in a lab with BP_ALLOW_INSECURE_HUB=true)")
 )
 
 // Client talks to the hub's machine-facing registration API.
@@ -47,8 +47,10 @@ type Client struct {
 
 // NewClient builds a client. caPEM, if not empty, is the only root trusted
 // for the hub's certificate (ADR-0008 "blueprint" mode); otherwise the system
-// roots are used ("letsencrypt" and "provided" modes).
-func NewClient(base string, caPEM []byte) (*Client, error) {
+// roots are used ("letsencrypt" and "provided" modes). allowInsecure permits
+// plain http to any host: labs only, since the registration token then
+// travels unencrypted.
+func NewClient(base string, caPEM []byte, allowInsecure bool) (*Client, error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	if len(caPEM) > 0 {
@@ -65,7 +67,8 @@ func NewClient(base string, caPEM []byte) (*Client, error) {
 	}
 	// The token and certificates must never travel in clear text: plain HTTP
 	// only to a hub on this machine (tests, local labs).
-	if u.Scheme != "https" && !isLoopback(u.Hostname()) {
+	labHTTP := allowInsecure && u.Scheme == "http"
+	if u.Scheme != "https" && !isLoopback(u.Hostname()) && !labHTTP {
 		return nil, fmt.Errorf("%w: got %q", ErrInsecureHub, base)
 	}
 	return &Client{Base: strings.TrimRight(base, "/"), HTTP: &http.Client{

@@ -102,8 +102,13 @@ func TestTokenCreate(t *testing.T) {
 	}
 	// With an address other machines can reach, no warning.
 	_, out, _ = runBP(t, hub, "token", "create", "--fleet", "retail", "--agent-hub-url", "https://hub.example.com")
-	if !strings.Contains(out, "BP_HUB_URL=https://hub.example.com") || strings.Contains(out, "WARNING") {
+	if !strings.Contains(out, "BP_HUB_URL=https://hub.example.com") || strings.Contains(out, "WARNING") || strings.Contains(out, "BP_ALLOW_INSECURE_HUB") {
 		t.Errorf("agent hub url: %s", out)
+	}
+	// A plain-http address on the network: the lab switch is printed too.
+	_, out, _ = runBP(t, hub, "token", "create", "--fleet", "retail", "--agent-hub-url", "http://192.168.1.10:8080")
+	if !strings.Contains(out, "BP_ALLOW_INSECURE_HUB=true") || !strings.Contains(out, "lab only") {
+		t.Errorf("lab switch not printed: %s", out)
 	}
 }
 

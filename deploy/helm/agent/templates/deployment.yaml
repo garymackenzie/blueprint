@@ -70,6 +70,10 @@ spec:
             - name: BP_HUB_CA
               value: /etc/blueprint/hub-ca.pem
             {{- end }}
+            {{- if .Values.registration.allowInsecureHub }}
+            - name: BP_ALLOW_INSECURE_HUB
+              value: "true"
+            {{- end }}
             - name: BP_HTTP_ADDR
               value: ":{{ .Values.metricsPort }}"
             - name: BP_LOG_LEVEL

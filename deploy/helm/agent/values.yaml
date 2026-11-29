@@ -23,6 +23,9 @@ registration:
   token: ""
   # PEM bundle trusted for the hub certificate (hub --tls-mode blueprint).
   hubCA: ""
+  # Lab only: allow a plain http:// hubURL to another machine. The token then
+  # travels unencrypted; the tunnel itself is still mutual TLS.
+  allowInsecureHub: false
 identitySecret: bp-agent-identity
 
 image:

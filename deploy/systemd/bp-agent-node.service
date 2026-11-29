@@ -5,6 +5,7 @@
 #   BP_REGISTRATION_TOKEN=bpr_...
 #   BP_HUB_CA=/etc/blueprint/hub-ca.pem   # only for a hub using its own (blueprint) certificate
 #   BP_TUNNEL_URL=wss://tunnel.example.com:8443/v1/tunnel   # optional; default <hub host>:8443
+#   BP_ALLOW_INSECURE_HUB=true   # lab only, for an http:// hub URL (the token travels unencrypted)
 #
 # This skeleton is read-only and runs unprivileged with a hardened sandbox.
 # OS and firmware management (#24, P4, P6) will need specific privileges

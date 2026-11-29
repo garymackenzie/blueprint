@@ -132,6 +132,16 @@ func TestRegistrationSettings(t *testing.T) {
 	if _, err = Load(node, []string{"--registration-token", "bpr_x"}, env(map[string]string{"BP_FLEET": "f", "BP_SITE": "s"}), host("h")); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("token without hub: %v", err)
 	}
+	if c.AllowInsecureHub {
+		t.Fatal("insecure hub allowed by default")
+	}
+	lab := env(map[string]string{"BP_HUB_URL": "http://192.168.1.10:8080", "BP_ALLOW_INSECURE_HUB": "true"})
+	if c, err = Load(node, nil, lab, host("h")); err != nil || !c.AllowInsecureHub {
+		t.Fatalf("lab switch: %+v %v", c, err)
+	}
+	if _, err = Load(node, nil, env(map[string]string{"BP_HUB_URL": "http://h", "BP_ALLOW_INSECURE_HUB": "yes please"}), host("h")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad bool accepted: %v", err)
+	}
 }
 
 func TestTunnelURL(t *testing.T) {

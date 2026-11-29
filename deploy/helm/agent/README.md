@@ -11,7 +11,9 @@ helm install bp-agent deploy/helm/agent --namespace blueprint-system --create-na
 | Value | Default | Notes |
 |---|---|---|
 | `identity.fleet` / `site` / `cluster` | required | DNS-1123 labels |
-| `hubURL` | `""` | Tunnel URL (used from #20) |
+| `hubURL` | `""` | Hub address for registration, e.g. `https://hub.example.com` |
+| `tunnelURL` | `""` | Tunnel address; empty: `wss://<hubURL host>:8443/v1/tunnel` |
+| `registration.allowInsecureHub` | `false` | Lab only: allow an `http://` `hubURL` (the token travels unencrypted) |
 | `rbac.profile` | `read-only` | Get/list/watch on observed resources; **never Secrets** |
 | `resources` | 10m / 32Mi request, 96Mi limit | Budget is 50 MiB / 50m at steady state |
 
@@ -28,6 +30,7 @@ helm upgrade --install bp-agent deploy/helm/agent -n blueprint-system \
   --set identity.fleet=retail --set identity.site=store-0042 --set identity.cluster=edge-1 \
   --set registration.tokenSecret=bp-registration
 # hub using its own (blueprint) certificate: also --set-file registration.hubCA=root.pem
+# lab hub on plain http: also --set registration.allowInsecureHub=true
 ```
 
 - The agent keeps its key and certificate in the Secret `bp-agent-identity` (created empty by the chart). A namespaced Role lets it get and patch that one Secret by name; it still can't list Secrets or read any other (`scripts/e2e-agent.sh` checks this).

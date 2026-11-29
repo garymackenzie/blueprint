@@ -26,18 +26,21 @@ bp token create --fleet lab --site bench --description "lab image" \
   --agent-hub-url http://192.168.1.10:8080   # this computer's address on your network
 ```
 
-It prints two settings, `BP_HUB_URL` and `BP_REGISTRATION_TOKEN`. Put them in the image (for example in `/etc/blueprint/agent.env`). The token is shown once; treat it like a password.
+It prints the settings to give machines: `BP_HUB_URL`, `BP_REGISTRATION_TOKEN` and, because this lab hub uses plain `http://`, `BP_ALLOW_INSECURE_HUB=true`. Put them in the image (for example in `/etc/blueprint/agent.env`). The token is shown once; treat it like a password.
 
 `--agent-hub-url` is the address the machines use to reach the hub. The dev stack only listens on this computer (`127.0.0.1`), so for real machines on your network, change the hub's `ports` line in `deploy/compose/compose.yaml` to `"8080:8080"` and restart with `make dev-up`.
 
 ## 3. Machines join
 
-Install `bp-agent` and its systemd unit (`deploy/systemd/bp-agent-node.service`) in the image, and put the two settings in `/etc/blueprint/agent.env`:
+Install `bp-agent` and its systemd unit (`deploy/systemd/bp-agent-node.service`) in the image, and put the settings in `/etc/blueprint/agent.env`:
 
 ```bash
 BP_HUB_URL=http://192.168.1.10:8080
 BP_REGISTRATION_TOKEN=bpr_...
+BP_ALLOW_INSECURE_HUB=true
 ```
+
+`BP_ALLOW_INSECURE_HUB=true` is for labs only. Without it the agent refuses a plain `http://` hub on another machine, because the registration token would cross your network unencrypted. Once a machine has joined, its tunnel to the hub is always encrypted and both sides check each other's certificates. For anything beyond a lab, use HTTPS instead (see the end of this section) and leave this setting out.
 
 When a machine built from the image boots, its agent:
 
@@ -48,7 +51,7 @@ When a machine built from the image boots, its agent:
 
 In the lab, step 3 is immediate. Two machines with the same hostname, or a cloned disk, are held for you to check rather than approved. The token is never written to disk on the machine.
 
-If the hub serves HTTPS with its own certificate (`--tls-mode blueprint`), also copy the hub's `root.pem` into the image as `/etc/blueprint/hub-ca.pem` and add `BP_HUB_CA=/etc/blueprint/hub-ca.pem`, so machines know they are talking to the real hub.
+If the hub serves HTTPS with its own certificate (`--tls-mode blueprint`), use an `https://` hub URL, drop `BP_ALLOW_INSECURE_HUB`, copy the hub's `root.pem` into the image as `/etc/blueprint/hub-ca.pem`, and add `BP_HUB_CA=/etc/blueprint/hub-ca.pem`. That way machines know they are talking to the real hub.
 
 ## 4. See and approve machines
 

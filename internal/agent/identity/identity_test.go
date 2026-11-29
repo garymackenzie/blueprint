@@ -405,7 +405,7 @@ func TestClientStatusMapping(t *testing.T) {
 			w.WriteHeader(code)
 			_, _ = w.Write([]byte(`{"error":"x"}`))
 		}))
-		c, clientErr := NewClient(srv.URL, nil)
+		c, clientErr := NewClient(srv.URL, nil, false)
 		if clientErr != nil {
 			t.Fatal(clientErr)
 		}
@@ -419,10 +419,10 @@ func TestClientStatusMapping(t *testing.T) {
 		}
 		srv.Close()
 	}
-	if _, err = NewClient("https://hub", []byte("not a cert")); err == nil {
+	if _, err = NewClient("https://hub", []byte("not a cert"), false); err == nil {
 		t.Fatal("bad CA bundle accepted")
 	}
-	c, err := NewClient("http://127.0.0.1:1", nil)
+	c, err := NewClient("http://127.0.0.1:1", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,24 +546,31 @@ func TestManagerSurvivesLostRenewalReply(t *testing.T) {
 func TestClientRefusesPlainHTTP(t *testing.T) {
 	t.Parallel()
 	for _, ok := range []string{"https://hub.example.com", "http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080"} {
-		if _, err := NewClient(ok, nil); err != nil {
+		if _, err := NewClient(ok, nil, false); err != nil {
 			t.Errorf("%s refused: %v", ok, err)
 		}
 	}
 	for _, bad := range []string{"http://hub.example.com", "http://10.0.0.5:8080"} {
-		if _, err := NewClient(bad, nil); !errors.Is(err, ErrInsecureHub) {
+		if _, err := NewClient(bad, nil, false); !errors.Is(err, ErrInsecureHub) {
 			t.Errorf("%s: %v", bad, err)
 		}
 	}
-	if _, err := NewClient("not a url", nil); err == nil {
+	if _, err := NewClient("not a url", nil, false); err == nil {
 		t.Error("garbage URL accepted")
+	}
+	// The lab switch allows plain http to another machine, nothing else.
+	if _, err := NewClient("http://192.168.1.10:8080", nil, true); err != nil {
+		t.Errorf("lab switch: %v", err)
+	}
+	if _, err := NewClient("ftp://192.168.1.10", nil, true); !errors.Is(err, ErrInsecureHub) {
+		t.Errorf("lab switch allowed ftp: %v", err)
 	}
 	// Redirects are not followed (one to http would resend the token).
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://example.com/steal", http.StatusTemporaryRedirect)
 	}))
 	defer srv.Close()
-	c, err := NewClient(srv.URL, nil)
+	c, err := NewClient(srv.URL, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

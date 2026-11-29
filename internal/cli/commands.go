@@ -113,6 +113,10 @@ func tokenCreate(e env, args []string) error {
 		warning = fmt.Sprintf("\nWARNING: %s is this computer only; other machines can't reach it.\n"+
 			"Re-run with --agent-hub-url set to an address they can reach (e.g. http://192.168.1.10:8080).\n", machineHub)
 	}
+	lab := ""
+	if strings.HasPrefix(machineHub, "http://") && !isLoopback(machineHub) {
+		lab = "  BP_ALLOW_INSECURE_HUB=true   # lab only: the hub URL is plain http, so the token travels unencrypted\n"
+	}
 	expiry := "never"
 	if resp.ExpiresAt != nil {
 		expiry = resp.ExpiresAt.Format(time.RFC3339)
@@ -123,15 +127,15 @@ Shown once. Treat it like a password: anyone with it can ask to join fleet %q.
 
   %s
 
-Give every machine built from your image these two settings:
+Give every machine built from your image these settings:
 
   BP_HUB_URL=%s
   BP_REGISTRATION_TOKEN=%s
-
+%s
 Each machine then registers and gets its own identity (inventory match,
 approval with 'bp registrations approve', or automatically in a lab).
 Revoke with: bp token revoke %s
-%s`, resp.ID, expiry, *fleet, resp.Token, machineHub, resp.Token, resp.ID, warning)
+%s`, resp.ID, expiry, *fleet, resp.Token, machineHub, resp.Token, lab, resp.ID, warning)
 	return err
 }
 
