@@ -148,14 +148,14 @@ func (a *Agent) sortedKeys() []string {
 	return keys
 }
 
-// StateHash is a hash of the full observed state, as sent in heartbeats.
+// StateHash is the canonical hash of the full observed state (protocol.StateHash),
+// as sent in heartbeats and on the last snapshot chunk.
 func (a *Agent) StateHash() []byte {
-	h := sha256.New()
-	for _, k := range a.sortedKeys() {
-		r := a.resources[k]
-		_, _ = fmt.Fprintf(h, "%s\x00%s\x00", k, r.GetResourceVersion())
+	var h protocol.StateHash
+	for _, r := range a.resources {
+		h.Add(r.GetKey(), r.GetResourceVersion())
 	}
-	return h.Sum(nil)
+	return h.Bytes()
 }
 
 // Snapshot returns the full state as StateSnapshot frames of at most chunkSize resources.

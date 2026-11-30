@@ -25,6 +25,7 @@ internal/hub/drift                     90
 internal/hub/fingerprint               90
 internal/hub/policy                    90
 internal/hub/risk                      90
+internal/hub/state                     90
 internal/agent/envelope                90
 internal/agent/policy                  90
 internal/agent/tunnel                  75
