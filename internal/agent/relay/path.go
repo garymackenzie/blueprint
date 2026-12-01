@@ -1,0 +1,359 @@
+package relay
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"net"
+	"slices"
+	"sync"
+	"time"
+
+	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	relayv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/relay/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/agent/tunnel"
+)
+
+// Path timings (ADR-0019 §6).
+const (
+	// DefaultProbeInterval is how often a directly connected agent checks
+	// whether the relay is back.
+	DefaultProbeInterval = time.Minute
+	// minDirect is how long an agent that fell back stays direct at least.
+	minDirect = 2 * time.Minute
+	// retryJitter spreads the one retry of an unreachable relay.
+	retryJitter = 5 * time.Second
+	// fallbackJitter spreads a site's agents going direct, so a dead relay
+	// doesn't send them all at the hub at once.
+	fallbackJitter = 30 * time.Second
+	// probesToReturn is how many ready answers in a row bring an agent back.
+	probesToReturn = 2
+	lanDialTimeout = 5 * time.Second
+)
+
+// Route names for Via.
+const (
+	RouteDirect = "direct"
+	RouteLocal  = "local"
+)
+
+var errNotReady = errors.New("relay not ready")
+
+// Path decides how an agent's tunnel reaches the hub: through the site
+// relay or directly. Its DialContext is the tunnel's, its Report the
+// tunnel's OnSessionResult. The relay is tried first when one is known;
+// after it fails twice in a row the agent goes direct (after a random
+// delay) and stays direct for at least two minutes, then returns once the
+// relay answers two probes in a row, or at once when the hub names a new
+// relay. Relay addresses are hints only: the hub handshake decides.
+type Path struct {
+	// Configured relay addresses (BP_RELAY_ADDR), tried before the hub's.
+	Configured []string
+	// Direct turns the relay off (BP_RELAY_MODE=direct).
+	Direct bool
+	// Claimed is the identity sent in the preamble, for the relay's logs.
+	Claimed *agentv1.Identity
+	// ProbeInterval is how often a direct agent probes the relay (default 1m).
+	ProbeInterval time.Duration
+	// Reconnect makes the tunnel reconnect now (tunnel.Client.Reconnect).
+	Reconnect func()
+	Log       *slog.Logger
+
+	// Replaceable in tests.
+	Now    func() time.Time
+	Sleep  func(ctx context.Context, d time.Duration) error
+	Jitter func(max time.Duration) time.Duration
+	Dial   func(ctx context.Context, network, addr string) (net.Conn, error)
+
+	mu         sync.Mutex
+	advertised []string // from the hub's SiteRelay
+	epoch      uint64
+	local      func(ctx context.Context, network, addr string) (net.Conn, error)
+	localReady func() bool
+	fails      int  // relay failures in a row
+	down       bool // fell back: direct until the relay answers probes again
+	downSince  time.Time
+	probesOK   int
+	via        string // the route of the current or last connection
+	once       sync.Once
+}
+
+func (p *Path) init() {
+	p.once.Do(func() {
+		if p.ProbeInterval <= 0 {
+			p.ProbeInterval = DefaultProbeInterval
+		}
+		if p.Log == nil {
+			p.Log = slog.New(slog.DiscardHandler)
+		}
+		if p.Now == nil {
+			p.Now = time.Now
+		}
+		if p.Sleep == nil {
+			p.Sleep = func(ctx context.Context, d time.Duration) error {
+				t := time.NewTimer(d)
+				defer t.Stop()
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-t.C:
+					return nil
+				}
+			}
+		}
+		if p.Jitter == nil {
+			p.Jitter = func(max time.Duration) time.Duration { return time.Duration(rand.Int64N(int64(max) + 1)) } //nolint:gosec // jitter
+		}
+		if p.Dial == nil {
+			d := &net.Dialer{Timeout: lanDialTimeout, KeepAliveConfig: keepAlive}
+			p.Dial = d.DialContext
+		}
+	})
+}
+
+// Via is the route of the current (or last) connection: RouteDirect,
+// RouteLocal or a relay address.
+func (p *Path) Via() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.via
+}
+
+// SetLocal makes an in-process relay the preferred route (this agent is
+// the relay); nil removes it.
+func (p *Path) SetLocal(dial func(ctx context.Context, network, addr string) (net.Conn, error), ready func() bool) {
+	p.mu.Lock()
+	p.local, p.localReady = dial, ready
+	p.mu.Unlock()
+}
+
+// SetSiteRelay takes the hub's SiteRelay. A newer epoch replaces the
+// advertised addresses; an agent that is direct, or on a relay no longer
+// named, reconnects so it moves to the new relay.
+func (p *Path) SetSiteRelay(sr *agentv1.SiteRelay) {
+	p.init()
+	p.mu.Lock()
+	if sr.GetEpoch() <= p.epoch {
+		p.mu.Unlock()
+		return
+	}
+	p.epoch = sr.GetEpoch()
+	p.advertised = nil
+	if sr.GetRelay() != nil && !sr.GetYouAreRelay() {
+		p.advertised = slices.Clone(sr.GetAddresses())
+	}
+	moved := p.via != RouteLocal && (p.via == RouteDirect && len(p.advertised) > 0 ||
+		p.via != RouteDirect && p.via != "" && !slices.Contains(p.Configured, p.via) && !slices.Contains(p.advertised, p.via))
+	if moved {
+		p.down, p.fails, p.probesOK = false, 0, 0
+	}
+	p.mu.Unlock()
+	p.Log.Info("site relay assignment", "epoch", sr.GetEpoch(), "relay", sr.GetRelay().String(), "addresses", sr.GetAddresses(),
+		"you_are_relay", sr.GetYouAreRelay(), "trust", sr.GetTrust().String())
+	if moved && p.Reconnect != nil {
+		p.Reconnect()
+	}
+}
+
+// addresses is where to look for a relay, configured first.
+func (p *Path) addresses() []string {
+	out := slices.Clone(p.Configured)
+	for _, a := range p.advertised {
+		if !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// DialContext opens the tunnel's connection: through the relay when one is
+// known and usable, else directly to addr.
+func (p *Path) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	p.init()
+	p.mu.Lock()
+	local, ready := p.local, p.localReady
+	addrs, down, fails := p.addresses(), p.down, p.fails
+	p.mu.Unlock()
+
+	if !p.Direct && local != nil && ready != nil && ready() {
+		if c, err := local(ctx, network, addr); err == nil {
+			p.setVia(RouteLocal)
+			return c, nil
+		}
+	}
+	if !p.Direct && local == nil && !down && len(addrs) > 0 {
+		for try := 0; try < 2; try++ {
+			if try > 0 || fails > 0 {
+				if err := p.Sleep(ctx, p.Jitter(retryJitter)); err != nil {
+					return nil, err
+				}
+			}
+			for _, a := range addrs {
+				c, err := p.dialRelay(ctx, a)
+				if err == nil {
+					p.setVia(a)
+					return c, nil
+				}
+				p.Log.DebugContext(ctx, "relay not usable", "relay", a, "err", err)
+			}
+		}
+		p.fallBack("relay unreachable")
+		if err := p.Sleep(ctx, p.Jitter(fallbackJitter)); err != nil {
+			return nil, err
+		}
+	}
+	p.setVia(RouteDirect)
+	return p.Dial(ctx, network, addr)
+}
+
+func (p *Path) setVia(v string) {
+	p.mu.Lock()
+	p.via = v
+	p.mu.Unlock()
+}
+
+func (p *Path) fallBack(why string) {
+	p.mu.Lock()
+	already := p.down
+	p.down, p.downSince, p.probesOK = true, p.Now(), 0
+	p.mu.Unlock()
+	if !already {
+		p.Log.Warn("site relay unusable: connecting to the hub directly", "reason", why)
+	}
+}
+
+// Report takes how a tunnel session ended (tunnel.Client.OnSessionResult).
+// A session through a LAN relay that the hub didn't end counts against the
+// relay; two in a row and the agent goes direct.
+func (p *Path) Report(r tunnel.SessionResult) {
+	p.init()
+	p.mu.Lock()
+	viaRelay := p.via != "" && p.via != RouteDirect && p.via != RouteLocal
+	switch {
+	case !viaRelay:
+	case r.HubClosed:
+		p.fails = 0
+	case r.Established:
+		p.fails = 1 // the relay dropped a working session: retry it once
+	default:
+		p.fails++
+	}
+	failed := viaRelay && p.fails >= 2
+	p.mu.Unlock()
+	if failed {
+		p.fallBack("the hub handshake failed through the relay")
+	}
+}
+
+// Run probes the relay while the agent is direct, and moves it back once
+// the relay answers probesToReturn probes in a row after minDirect. It
+// returns when ctx ends.
+func (p *Path) Run(ctx context.Context) error {
+	p.init()
+	for {
+		d := p.ProbeInterval - p.ProbeInterval/10 + p.Jitter(p.ProbeInterval/5)
+		if err := p.Sleep(ctx, d); err != nil {
+			return nil //nolint:nilerr // stopping
+		}
+		p.probeOnce(ctx)
+	}
+}
+
+// probeOnce runs one probe round.
+func (p *Path) probeOnce(ctx context.Context) {
+	p.mu.Lock()
+	local, ready := p.local, p.localReady
+	addrs := p.addresses()
+	waiting := p.via == RouteDirect && (p.down || (local != nil && ready != nil))
+	early := p.down && p.Now().Sub(p.downSince) < minDirect
+	p.mu.Unlock()
+	if p.Direct || !waiting || early {
+		return
+	}
+	ok := false
+	if local != nil {
+		ok = ready != nil && ready()
+	} else {
+		for _, a := range addrs {
+			if p.probe(ctx, a) == nil {
+				ok = true
+				break
+			}
+		}
+	}
+	p.mu.Lock()
+	if ok {
+		p.probesOK++
+	} else {
+		p.probesOK = 0
+	}
+	back := p.probesOK >= probesToReturn
+	if back {
+		p.down, p.fails, p.probesOK = false, 0, 0
+	}
+	p.mu.Unlock()
+	if back {
+		p.Log.InfoContext(ctx, "site relay is back: reconnecting through it")
+		if p.Reconnect != nil {
+			p.Reconnect()
+		}
+	}
+}
+
+// dialRelay connects to a relay and completes the preamble.
+func (p *Path) dialRelay(ctx context.Context, addr string) (net.Conn, error) {
+	c, br, err := p.lanOpen(ctx, addr, &relayv1.LanOpen{Claimed: p.Claimed, BlindOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	return &bufConn{Conn: c, r: br}, nil
+}
+
+// probe asks a relay whether it is ready.
+func (p *Path) probe(ctx context.Context, addr string) error {
+	c, _, err := p.lanOpen(ctx, addr, &relayv1.LanOpen{Claimed: p.Claimed, Probe: true})
+	if err == nil {
+		_ = c.Close()
+	}
+	return err
+}
+
+func (p *Path) lanOpen(ctx context.Context, addr string, open *relayv1.LanOpen) (net.Conn, *bufio.Reader, error) {
+	dctx, cancel := context.WithTimeout(ctx, lanDialTimeout)
+	defer cancel()
+	c, err := p.Dial(dctx, "tcp", addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	_ = c.SetDeadline(time.Now().Add(lanDialTimeout))
+	br := bufio.NewReaderSize(c, 512)
+	reply, err := func() (*relayv1.LanReply, error) {
+		if werr := WriteOpen(c, open); werr != nil {
+			return nil, werr
+		}
+		return ReadReply(br)
+	}()
+	if err == nil && reply.GetStatus() != relayv1.LanReply_STATUS_READY {
+		err = fmt.Errorf("%w: %s %s", errNotReady, reply.GetStatus(), reply.GetMessage())
+	}
+	if err == nil && reply.GetTrust() != agentv1.RelayTrust_RELAY_TRUST_BLIND {
+		err = fmt.Errorf("%w: relay offers %s; this agent only uses blind relays", errNotReady, reply.GetTrust())
+	}
+	if err != nil {
+		_ = c.Close()
+		return nil, nil, err
+	}
+	_ = c.SetDeadline(time.Time{})
+	return c, br, nil
+}
+
+// bufConn reads what the preamble reader buffered before the connection.
+type bufConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *bufConn) Read(p []byte) (int, error) { return c.r.Read(p) }

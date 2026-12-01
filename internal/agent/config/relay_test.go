@@ -1,0 +1,55 @@
+package config
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestRelaySettings(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{"BP_FLEET": "retail", "BP_SITE": "store-1", "BP_NODE": "n1"}
+	with := func(kv ...string) map[string]string {
+		m := map[string]string{}
+		for k, v := range base {
+			m[k] = v
+		}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return m
+	}
+	c, err := Load(node, nil, env(base), host("n1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Relay{Eligible: true, Listen: ":8444", MaxStreams: 64, ProbeInterval: time.Minute}); c.Relay.Direct || !c.Relay.Eligible ||
+		c.Relay.Listen != want.Listen || c.Relay.MaxStreams != want.MaxStreams || c.Relay.ProbeInterval != want.ProbeInterval || c.Relay.Addr != nil {
+		t.Fatalf("defaults = %+v", c.Relay)
+	}
+
+	c, err = Load(node, []string{"--relay-addr", "10.0.0.5:8444,relay.lan:8444", "--relay-eligible=false"},
+		env(with("BP_RELAY_MODE", "direct", "BP_RELAY_ADVERTISE", "192.168.1.9:8444", "BP_RELAY_MAX_STREAMS", "20", "BP_RELAY_PROBE_INTERVAL", "30s")), host("n1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Relay.Direct || c.Relay.Eligible || !slices.Equal(c.Relay.Addr, []string{"10.0.0.5:8444", "relay.lan:8444"}) ||
+		!slices.Equal(c.Relay.Advertise, []string{"192.168.1.9:8444"}) || c.Relay.MaxStreams != 20 || c.Relay.ProbeInterval != 30*time.Second {
+		t.Fatalf("settings = %+v", c.Relay)
+	}
+
+	for name, m := range map[string]map[string]string{
+		"bad mode":             with("BP_RELAY_MODE", "sometimes"),
+		"bad eligible":         with("BP_RELAY_ELIGIBLE", "maybe"),
+		"zero streams":         with("BP_RELAY_MAX_STREAMS", "0"),
+		"too many streams":     with("BP_RELAY_MAX_STREAMS", "5000"),
+		"short probe":          with("BP_RELAY_PROBE_INTERVAL", "1s"),
+		"address without port": with("BP_RELAY_ADDR", "10.0.0.5"),
+		"bad listen":           with("BP_RELAY_LISTEN", "8444"),
+	} {
+		if _, err := Load(node, nil, env(m), host("n1")); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+		}
+	}
+}

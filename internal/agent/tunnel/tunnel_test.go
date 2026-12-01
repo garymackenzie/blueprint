@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -40,6 +41,7 @@ type fakeGateway struct {
 	snapshotRequired bool
 	lastHeartbeat    *agentv1.Heartbeat
 	capabilities     []string // from the last Hello
+	relayAddresses   []string // from the last Hello
 }
 
 func newFakeGateway(t *testing.T, ca *pki.CA, root *x509.Certificate) *fakeGateway {
@@ -93,6 +95,7 @@ func (g *fakeGateway) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		g.mu.Lock()
 		g.capabilities = hello.GetHello().GetCapabilities()
+		g.relayAddresses = hello.GetHello().GetRelayAddresses()
 		g.mu.Unlock()
 		ack, _ := proto.Marshal(&agentv1.Frame{Seq: 1, Origin: id, Body: &agentv1.Frame_HelloAck{HelloAck: &agentv1.HelloAck{
 			ProtocolVersion: protocol.ID, SessionId: "s1", HeartbeatInterval: durationpb.New(50 * time.Millisecond),
@@ -566,5 +569,75 @@ func TestSendWaitsForSnapshotInFlight(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReconnectSessionResultsAndRelayHooks(t *testing.T) {
+	t.Parallel()
+	ca, root := testCA(t)
+	g := newFakeGateway(t, ca, root)
+	var (
+		mu      sync.Mutex
+		results []SessionResult
+		creds   int
+		dialled atomic.Int32
+	)
+	c := &Client{
+		URL: strings.Replace(g.srv.URL, "https://", "wss://", 1) + "/v1/tunnel", RootCAs: g.roots,
+		MinBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond,
+		RelayAddresses:  func() []string { return []string{"10.0.0.5:8444"} },
+		OnCredentials:   func(Credentials) { mu.Lock(); creds++; mu.Unlock() },
+		OnSessionResult: func(r SessionResult) { mu.Lock(); results = append(results, r); mu.Unlock() },
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialled.Add(1)
+			var d net.Dialer
+			return d.DialContext(ctx, network, addr)
+		},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+	c.SetCredentials(agentCreds(t, ca))
+	waitFor(t, "connection", c.Connected)
+	g.mu.Lock()
+	addrs := g.relayAddresses
+	g.mu.Unlock()
+	if len(addrs) != 1 || addrs[0] != "10.0.0.5:8444" || dialled.Load() != 1 {
+		t.Fatalf("Hello relay addresses %v, custom dials %d", addrs, dialled.Load())
+	}
+
+	// Reconnect: a new connection at once, reported as a hub-closed session
+	// from the agent's own close (the hub echoes the close frame).
+	c.Reconnect()
+	waitFor(t, "reconnect", func() bool { n, _, _ := g.stats(); return n == 2 })
+	waitFor(t, "connected again", c.Connected)
+
+	// The hub closing with a close frame is reported as HubClosed; a dropped
+	// connection isn't.
+	g.mu.Lock()
+	live := g.live
+	g.mu.Unlock()
+	_ = live.Close(websocket.StatusGoingAway, "bye")
+	waitFor(t, "third connection", func() bool { n, _, _ := g.stats(); return n == 3 })
+	waitFor(t, "connected", c.Connected)
+	g.mu.Lock()
+	live = g.live
+	g.mu.Unlock()
+	_ = live.CloseNow()
+	waitFor(t, "fourth connection", func() bool { n, _, _ := g.stats(); return n == 4 })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if creds != 1 || len(results) < 3 {
+		t.Fatalf("credentials hook %d, results %v", creds, results)
+	}
+	if !results[1].Established || !results[1].HubClosed {
+		t.Fatalf("hub going away reported as %+v", results[1])
+	}
+	if !results[2].Established || results[2].HubClosed {
+		t.Fatalf("dropped connection reported as %+v", results[2])
 	}
 }

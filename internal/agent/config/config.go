@@ -59,6 +59,8 @@ type Config struct {
 	// MCPNeverAllowWrite is the site's local lock (ADR-0016): read-write MCP
 	// tools stay off even if the hub's tool policy allows them.
 	MCPNeverAllowWrite bool
+	// Relay configures the site relay (ADR-0019).
+	Relay Relay
 	// HTTPAddr serves /healthz, /readyz and /metrics.
 	HTTPAddr  string
 	LogLevel  string
@@ -127,6 +129,7 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 			return nil
 		})
 	}
+	relay := c.relayFlags(fs, envOr)
 	fs.StringVar(&c.HTTPAddr, "http-addr", envOr("BP_HTTP_ADDR", defaultAddr), "listen address for health and metrics [BP_HTTP_ADDR]")
 	fs.StringVar(&c.LogLevel, "log-level", envOr("BP_LOG_LEVEL", "info"), "debug|info|warn|error [BP_LOG_LEVEL]")
 	fs.StringVar(&c.LogFormat, "log-format", envOr("BP_LOG_FORMAT", "json"), "json|text [BP_LOG_FORMAT]")
@@ -146,7 +149,7 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 	if c.MCPNeverAllowWrite, err = strconv.ParseBool(neverWrite); err != nil {
 		return Config{}, fmt.Errorf("%w: BP_MCP_NEVER_ALLOW_WRITE must be true or false, got %q", ErrInvalid, neverWrite)
 	}
-	if err = c.applyInventory(interval); err != nil {
+	if err = errors.Join(c.applyInventory(interval), c.applyRelay(relay)); err != nil {
 		return Config{}, err
 	}
 

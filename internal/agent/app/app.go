@@ -116,7 +116,10 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		}
 	}
 
+	site := setupSiteRelay(cfg, mgr != nil, tun, log)
+
 	g, gctx := errgroup.WithContext(ctx)
+	site.start(gctx, g)
 	if mgr != nil {
 		g.Go(func() error { return runIdentity(gctx, mgr, log) })
 		g.Go(func() error {
