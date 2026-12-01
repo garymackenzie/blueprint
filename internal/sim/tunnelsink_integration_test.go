@@ -87,6 +87,7 @@ func startHub(t *testing.T) (api, tunnelURL string) {
 func runSink(t *testing.T, s *TunnelSink, r *Runner, whileConnected func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel() // also when a check fails
 	ready := make(chan struct{})
 	done := make(chan error, 1)
 	go func() { done <- s.Run(ctx, r.Agents(), ready) }()

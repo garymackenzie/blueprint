@@ -277,9 +277,15 @@ func TestRedactHelpers(t *testing.T) {
 		t.Errorf("env: %v", got)
 	}
 	for _, tc := range []struct{ in, want []any }{
-		{[]any{"--secret-file=/x", 7, "run"}, []any{"--secret-file=" + Redacted, 7, "run"}},
-		{[]any{"--token", "-abc"}, []any{"--token", Redacted}}, // a credential can start with "-"
+		{[]any{"--secret-file=/x", 7, "run"}, []any{"--secret-file=/x", 7, "run"}}, // a path to the secret, not the secret
+		{[]any{"--token", "-abc"}, []any{"--token", Redacted}},                     // a credential can start with "-"
 		{[]any{"--dsn", "u:p@tcp(db)/x"}, []any{"--dsn", Redacted}},
+		// Flags that merely mention auth or token keep themselves and the next flag.
+		{
+			[]any{"--anonymous-auth", "--bind-address=0.0.0.0", "--authorization-mode=Node,RBAC", "--enable-bootstrap-token-auth", "--secure-port=6443"},
+			[]any{"--anonymous-auth", "--bind-address=0.0.0.0", "--authorization-mode=Node,RBAC", "--enable-bootstrap-token-auth", "--secure-port=6443"},
+		},
+		{[]any{"--db-password-file=/etc/x", "--private-key", "k"}, []any{"--db-password-file=/etc/x", "--private-key", Redacted}},
 		{[]any{"mysecretvalue"}, []any{Redacted}},
 		{[]any{"--token", "abc", "serve"}, []any{"--token", Redacted, "serve"}},
 	} {
@@ -378,8 +384,26 @@ func TestSanitizeAndAnnotations(t *testing.T) {
 	if redactAnnotation("rke2.io/node-args", "not json") != Redacted || redactAnnotation("rke2.io/node-env", "x") != Redacted {
 		t.Error("malformed node annotations")
 	}
-	if got := cleanString("--database-url=postgres://admin:S3cr3t@db:5432/app"); got != "--database-url=postgres://[redacted]@db:5432/app" {
-		t.Errorf("URL credentials in an argument: %q", got)
+	for in, want := range map[string]string{
+		"--database-url=postgres://admin:S3cr3t@db:5432/app": "--database-url=postgres://[redacted]@db:5432/app",
+		"postgres://u:p@ss@host/db":                          "postgres://[redacted]@host/db",
+		"postgres://u:pa/ss@host":                            "postgres://[redacted]@host",
+		"docker-pullable://nginx@sha256:abc":                 "docker-pullable://nginx@sha256:abc",
+	} {
+		if got := cleanString(in); got != want {
+			t.Errorf("cleanString(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// Keys that clean to the same key: always the same winner.
+	m := map[string]any{"a\x00": 1, "a\uFFFD": 2}
+	for range 20 {
+		if sanitize(m).(map[string]any)["a\uFFFD"] != 1 {
+			t.Fatal("colliding keys: unstable winner")
+		}
+	}
+	sc2 := redactSecretishKeys(map[string]any{"adminSecretName": "ref", "userSecretNamespace": "ns", "restuserkey": "pw"}).(map[string]any)
+	if sc2["adminSecretName"] != "ref" || sc2["userSecretNamespace"] != "ns" || sc2["restuserkey"] != Redacted {
+		t.Errorf("storage parameter keys: %v", sc2)
 	}
 	if sanitize(42) != 42 || redactSecretishKeys("x") != "x" {
 		t.Error("non-maps")

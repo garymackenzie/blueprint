@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -14,8 +15,14 @@ const Redacted = "[redacted]"
 // credential.
 var secretish = regexp.MustCompile(`(?i)(pass(word|wd)?|token|secret|api[-_]?key|access[-_]?key|credential|private[-_]?key|auth|dsn|bearer|jwt|conn(ection)?[-_]?str(ing)?)`)
 
-// urlUserinfo matches the user-info part of a URL ("scheme://user:pw@").
-var urlUserinfo = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]+@`)
+// urlUserinfo matches the user-info part of a URL ("scheme://user:pw@"), up
+// to the last "@" before whitespace, so a password with an unescaped "@" or
+// "/" is covered too.
+var urlUserinfo = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s]*@`)
+
+// imageSchemes are URL-like image references whose "name@digest" isn't
+// user-info (cri-dockerd image IDs).
+var imageSchemes = []string{"docker-pullable://", "docker://"}
 
 // maxAnnotation bounds a reported annotation value: longer ones are often
 // copies of the whole object (and of any data in it).
@@ -53,9 +60,16 @@ func redactEnv(env any) any {
 	return out
 }
 
-// redactArgs blanks command or argument entries that look like credentials,
-// keeping "--flag=" so the setting's presence stays visible. A bare
-// credential flag ("--password") also blanks the value that follows it.
+// valueFlag matches a flag name whose value is a credential: its last word
+// is password, token, secret, key, dsn and the like. Flags such as
+// --anonymous-auth or --authorization-mode=Node merely mention one of those
+// words and are kept, so drift checks still see control-plane settings.
+var valueFlag = regexp.MustCompile(`(?i)(^|[-_])(pass(word|wd)?|token|secret|(api|access|private)?[-_]?key|dsn|credentials?|jwt|bearer|conn(ection)?[-_]?str(ing)?)$`)
+
+// redactArgs blanks command or argument entries that carry credentials:
+// "--password=x" keeps "--password=" so the setting stays visible; a bare
+// "--password" blanks the value after it; a free-standing value that looks
+// like a credential is blanked.
 func redactArgs(args any) any {
 	items, ok := args.([]any)
 	if !ok {
@@ -65,32 +79,32 @@ func redactArgs(args any) any {
 	nextIsValue := false
 	for _, it := range items {
 		s, isString := it.(string)
-		switch {
-		case nextIsValue && isString:
+		if nextIsValue && isString { // a credential flag's value, even if it starts with "-"
 			out = append(out, Redacted)
-			nextIsValue = false
-			continue
-		case !isString || !secretish.MatchString(s):
-			out = append(out, it)
 			nextIsValue = false
 			continue
 		}
-		if nextIsValue { // a credential flag's value can itself start with "-"
-			out = append(out, Redacted)
-			nextIsValue = false
+		nextIsValue = false
+		if !isString {
+			out = append(out, it)
 			continue
 		}
 		name, _, hasValue := strings.Cut(s, "=")
+		flag := strings.TrimLeft(name, "-")
 		switch {
-		case hasValue:
-			out = append(out, name+"="+Redacted)
-			nextIsValue = false
+		case strings.HasPrefix(s, "-") && hasValue:
+			if valueFlag.MatchString(flag) {
+				out = append(out, name+"="+Redacted)
+			} else {
+				out = append(out, s)
+			}
 		case strings.HasPrefix(s, "-"):
-			out = append(out, s) // the flag name itself is fine; its value follows
-			nextIsValue = true
-		default:
+			out = append(out, s)
+			nextIsValue = valueFlag.MatchString(flag)
+		case secretish.MatchString(s):
 			out = append(out, Redacted)
-			nextIsValue = false
+		default:
+			out = append(out, s)
 		}
 	}
 	return out
@@ -142,9 +156,19 @@ func sanitize(v any) any {
 	case string:
 		return cleanString(t)
 	case map[string]any:
+		// Sorted, so if two keys clean to the same one (NUL vs U+FFFD), the
+		// same one always wins and the content hash stays stable.
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
 		out := make(map[string]any, len(t))
-		for k, val := range t {
-			out[cleanString(k)] = sanitize(val)
+		for _, k := range keys {
+			ck := cleanString(k)
+			if _, taken := out[ck]; !taken {
+				out[ck] = sanitize(t[k])
+			}
 		}
 		return out
 	case []any:
@@ -161,10 +185,19 @@ func cleanString(s string) string {
 	if strings.ContainsRune(s, 0) {
 		s = strings.ReplaceAll(s, "\x00", "\uFFFD")
 	}
-	if strings.Contains(s, "://") {
+	if strings.Contains(s, "://") && !hasImageScheme(s) {
 		s = urlUserinfo.ReplaceAllString(s, "${1}"+Redacted+"@")
 	}
 	return s
+}
+
+func hasImageScheme(s string) bool {
+	for _, p := range imageSchemes {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // redactSecretishKeys blanks the values of map entries whose key looks like a
@@ -176,8 +209,10 @@ func redactSecretishKeys(m any) any {
 	}
 	out := make(map[string]any, len(src))
 	for k, v := range src {
-		if secretish.MatchString(k) && !strings.Contains(strings.ToLower(k), "secret-name") && !strings.Contains(strings.ToLower(k), "secret-namespace") {
-			out[k] = Redacted // a literal value; *-secret-name/-namespace are references
+		norm := strings.NewReplacer("-", "", "_", "", ".", "", "/", "").Replace(strings.ToLower(k))
+		isRef := strings.HasSuffix(norm, "secretname") || strings.HasSuffix(norm, "secretnamespace")
+		if (secretish.MatchString(k) || strings.HasSuffix(norm, "userkey")) && !isRef {
+			out[k] = Redacted // a literal value; *SecretName/*SecretNamespace are references
 			continue
 		}
 		out[k] = v
