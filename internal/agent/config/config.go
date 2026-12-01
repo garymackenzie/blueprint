@@ -56,6 +56,11 @@ type Config struct {
 	// PrivSocket is the privileged helper's socket (ADR-0013); empty turns
 	// the helper off. Without a socket there, the agent reads what it may.
 	PrivSocket string
+	// FirmwareInterval is how often the node agent reads its firmware
+	// inventory, BMCSocket the BMC helper's socket (ADR-0017; empty turns
+	// it off and the firmware layer reports "not available").
+	FirmwareInterval time.Duration
+	BMCSocket        string
 	// MCPNeverAllowWrite is the site's local lock (ADR-0016): read-write MCP
 	// tools stay off even if the hub's tool policy allows them.
 	MCPNeverAllowWrite bool
@@ -107,7 +112,7 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 	insecure := envOr("BP_ALLOW_INSECURE_HUB", "false")
 	neverWrite := envOr("BP_MCP_NEVER_ALLOW_WRITE", "false")
 	fs.StringVar(&neverWrite, "mcp-never-allow-write", neverWrite, "keep read-write MCP tools off whatever the hub's tool policy says [BP_MCP_NEVER_ALLOW_WRITE]")
-	var interval string // node mode only
+	var interval, fwInterval string // node mode only
 	fs.StringVar(&insecure, "allow-insecure-hub", insecure, "lab only: allow a plain http:// hub URL; the registration token travels unencrypted [BP_ALLOW_INSECURE_HUB]")
 	if mode == agentv1.AgentMode_AGENT_MODE_CLUSTER {
 		fs.StringVar(&c.IdentitySecret, "identity-secret", envOr("BP_IDENTITY_SECRET", "bp-agent-identity"), "Secret holding the agent's key and certificate [BP_IDENTITY_SECRET]")
@@ -122,6 +127,8 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 		fs.StringVar(&interval, "inventory-interval", envOr("BP_INVENTORY_INTERVAL", "5m"), "how often to collect the OS inventory, at least 1m [BP_INVENTORY_INTERVAL]")
 		c.ManagedPaths = splitList(envOr("BP_MANAGED_PATHS", ""))
 		fs.StringVar(&c.PrivSocket, "priv-socket", envOr("BP_PRIV_SOCKET", "/run/bp-agent-priv.sock"), "privileged helper socket; empty disables it [BP_PRIV_SOCKET]")
+		fs.StringVar(&fwInterval, "firmware-interval", envOr("BP_FIRMWARE_INTERVAL", "6h"), "how often to read the firmware inventory from the BMC, at least 10m [BP_FIRMWARE_INTERVAL]")
+		fs.StringVar(&c.BMCSocket, "bmc-socket", envOr("BP_BMC_SOCKET", "/run/bp-agent-bmc.sock"), "BMC helper socket; empty disables firmware inventory [BP_BMC_SOCKET]")
 		fs.Func("managed-paths", "comma-separated files (globs) reported by hash, e.g. /etc/chrony.conf,/etc/sysctl.d/*.conf [BP_MANAGED_PATHS]", func(v string) error {
 			c.ManagedPaths = splitList(v)
 			return nil
@@ -146,7 +153,7 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 	if c.MCPNeverAllowWrite, err = strconv.ParseBool(neverWrite); err != nil {
 		return Config{}, fmt.Errorf("%w: BP_MCP_NEVER_ALLOW_WRITE must be true or false, got %q", ErrInvalid, neverWrite)
 	}
-	if err = c.applyInventory(interval); err != nil {
+	if err = c.applyInventory(interval, fwInterval); err != nil {
 		return Config{}, err
 	}
 
@@ -229,8 +236,16 @@ func splitList(v string) []string {
 	return out
 }
 
-// applyInventory validates the node agent's inventory settings.
-func (c *Config) applyInventory(interval string) error {
+// applyInventory validates the node agent's OS and firmware inventory
+// settings.
+func (c *Config) applyInventory(interval, fwInterval string) error {
+	if fwInterval != "" {
+		d, err := time.ParseDuration(fwInterval)
+		if err != nil || d < 10*time.Minute {
+			return fmt.Errorf("%w: the firmware interval must be a duration of at least 10m, got %q", ErrInvalid, fwInterval)
+		}
+		c.FirmwareInterval = d
+	}
 	if interval != "" {
 		d, err := time.ParseDuration(interval)
 		if err != nil || d < time.Minute {
