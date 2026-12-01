@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -235,5 +236,30 @@ func TestHelpers(t *testing.T) {
 	}
 	if p, _ := credentialsPath(func(k string) string { return map[string]string{"HOME": "/h"}[k] }); p != "/h/.config/blueprint/credentials.json" {
 		t.Errorf("path = %s", p)
+	}
+}
+
+func TestSiteLabel(t *testing.T) {
+	t.Parallel()
+	var got []byte
+	hub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/sites/lab/s1/labels" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		got, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"labels":{"lon":"-0.12","lat":"51.5"}}`))
+	})
+	code, out, _, _ := runWith(t, hub, nil, "", "site", "label", "lab/s1", "lat=51.5", "lon=-0.12", "old=")
+	if code != 0 || out != "lab/s1 labels: lat=51.5 lon=-0.12\n" || !strings.Contains(string(got), `"old":""`) {
+		t.Fatalf("site label: %d %q %s", code, out, got)
+	}
+	for _, args := range [][]string{{"lab/s1"}, {"lab", "a=b"}, {"lab/s1", "novalue"}, {"lab/s1", "=x"}} {
+		if code, _, _, _ := runWith(t, hub, nil, "", append([]string{"site", "label"}, args...)...); code != 2 {
+			t.Errorf("site label %v: %d", args, code)
+		}
+	}
+	if code, _, _, _ := runWith(t, hub, nil, "", "site", "label", "lab/other", "a=b"); code != 1 {
+		t.Errorf("hub refusal: %d", code)
 	}
 }

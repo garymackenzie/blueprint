@@ -2,7 +2,7 @@
 
 This guide gets a Blueprint hub running on your laptop and shows how machines join it. No Kubernetes or certificates are needed: the lab hub makes its own certificate authority and approves machines automatically.
 
-> Lab only. For production, see [deploy/helm/hub/README.md](../deploy/helm/hub/README.md) (your own CA, approvals by a person or an inventory list).
+> Lab only. For production, see [Running the hub](guides/hub.md) and [deploy/helm/hub/README.md](../deploy/helm/hub/README.md) (your own CA, approvals by a person or an inventory list). Installing agents in detail: [cluster agent](guides/cluster-agent.md), [node agent](guides/node-agent.md).
 
 ## 1. Start the hub
 
@@ -15,7 +15,7 @@ alias bp="$PWD/bin/$(go env GOOS)-$(go env GOARCH)/bp"
 export BP_API_TOKEN=dev-token
 ```
 
-The hub is now at <http://localhost:8080> on this computer only. Its lab CA is kept in a Docker volume, so it survives restarts.
+The hub is now at <http://localhost:8080> on this computer only. Open it in a browser and sign in with `dev-token` to see the [web UI](guides/web-ui.md). Its lab CA is kept in a Docker volume, so it survives restarts.
 
 ## 2. Create a registration token
 
@@ -73,6 +73,12 @@ bp inventory import machines.csv
 serial,mac,fleet,site,cluster,node,site_group
 CZJ1234ABC,,retail,store-0042,,till-1,
 ,dc:a6:32:01:02:03,retail,store-0042,edge-1,node-a,
+```
+
+Machines that have joined appear in the web UI within a minute, with their status and everything their agents report. To place a site on the map, give it a location:
+
+```bash
+bp site label lab/bench lat=51.507 lon=-0.128 city=London
 ```
 
 ## 5. Replace or retire a machine

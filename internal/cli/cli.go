@@ -46,6 +46,8 @@ Fleet (#27):
   bp sites list [--fleet F] [--search Q]    sites with status and agent counts
          [--status online|degraded|offline|unknown] [--limit 50] [-o json]
   bp site get FLEET/SITE [-o json]          a site's agents: status, last heard, sync
+  bp site label FLEET/SITE k=v [k2=]...     set labels (k2= removes one); lat= and lon=
+                                            place the site on the web UI's map (admin)
   bp node inventory FLEET/SITE/NODE         what a node agent reports: OS, packages,
          [--layer os|kubernetes|N] [--kind K] [--search Q] [--limit 500] [-o json]
 
@@ -185,6 +187,8 @@ func dispatch(e env, rest []string) error {
 		return sitesList(e, rest[2:])
 	case cmd == "site" && sub == "get":
 		return siteGet(e, rest[2:])
+	case cmd == "site" && sub == "label":
+		return siteLabel(e, rest[2:])
 	case cmd == "node" && sub == "inventory":
 		return nodeInventory(e, rest[2:])
 	default:

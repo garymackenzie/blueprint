@@ -1,0 +1,114 @@
+# Web UI
+
+The hub has a built-in web interface showing the whole fleet, live. It's read-only for now: you can look at everything you have access to, but nothing in it changes a machine.
+
+Open the hub's address in a browser, for example <https://hub.example.com> or, for a lab, <http://localhost:8080>.
+
+## Signing in
+
+![Sign-in page](../images/ui-sign-in.webp)
+
+1. Get an **API token** from your admin. It starts with `bpt_`. Admins can create one with `bp api-token create`; see [Access and tokens](access.md).
+2. Paste it and press **Sign in**.
+
+You stay signed in for 12 hours, in that browser only. The sign-out button is the arrow at the top right. If your admin revokes your token, you're signed out at once.
+
+The top right shows who you are, your role and your fleets, for example `VIEWER · LAB`. You only ever see the fleets your token allows:
+
+![A viewer limited to the lab fleet sees only its 12 sites](../images/ui-scoped-viewer.webp)
+
+## The fleet overview
+
+![Fleet overview](../images/ui-fleet-overview.webp)
+
+| Part | What it tells you |
+|---|---|
+| **Sites** | How many sites, and in how many fleets |
+| **Agents online** | The share of agents the hub has heard from recently, with how many are stale or offline |
+| **Clusters / nodes** | How many Kubernetes clusters and machines have registered |
+| **Observed resources** | Everything the agents report: packages, services, pods, storage volumes and more |
+| **Sites by location** | Each site with a location, coloured by health. Problem sites pulse. Click one to open it |
+| **Site health** | Sites by status, as a bar and counts |
+| **Live · updated Ns ago** | The page refreshes itself every 5 seconds; there's no need to reload |
+
+### What the colours mean
+
+An **agent** is:
+- **online** if the hub heard from it in the last 90 seconds (agents check in every 30);
+- **stale** if it was heard from in the last 15 minutes;
+- **offline** after that, or if it never connected.
+
+A **site** is:
+- **online** when all its agents are;
+- **degraded** when some are stale or offline;
+- **offline** when none is online;
+- **never connected** when no agent has reported yet.
+
+### Finding sites
+
+![Site list with the Offline filter](../images/ui-fleet-filter.webp)
+
+- **Search** matches site and fleet names and label text. Labels are key=value tags such as `city=Lagos` or `hardware=HPE`.
+- **Status chips** show only sites with that status.
+- **Load more** fetches the next page, so lists of thousands of sites stay fast.
+- The **agents** column shows how many are online out of the total, with a bar that is green, amber and red for online, stale and offline.
+
+### Putting a site on the map
+
+A site appears on the map when it has `lat` and `lon` labels: latitude and longitude in decimal degrees. An admin can set them:
+
+```bash
+bp site label retail/store-0042 lat=51.507 lon=-0.128 city=London
+```
+
+The map is built into the hub: no map service is contacted, so it works offline and never shares your site locations.
+
+## A site
+
+![Site page](../images/ui-site.webp)
+
+Each card is one agent:
+- the **cluster agent** (network icon) watches the Kubernetes cluster;
+- each **node agent** (chip icon) watches one machine.
+
+Each card shows:
+- **Resources:** how many things the agent reports.
+- **Last heard:** when the agent last checked in.
+- **Full sync:** when the agent last sent a complete copy of its state. Between full syncs it only sends changes.
+- **A "Resyncing" badge** if the hub has asked the agent for a fresh copy because something didn't match. It clears by itself.
+
+The panel on the right shows the site on the map, with its clusters, nodes and agents online.
+
+## An agent
+
+Click an agent card to see everything it reports.
+
+![Cluster agent: workloads](../images/ui-agent-cluster.webp)
+
+- **The layer tabs** follow how Blueprint thinks about a site, bottom to top:
+  - **Firmware**;
+  - **OS** (release, kernel, packages, services, settings);
+  - **Kubernetes** (nodes, the k3s or RKE2 install);
+  - **CNI / CSI** (networking, storage classes, Longhorn volumes);
+  - **Operators** (Helm charts, CRDs, OLM subscriptions);
+  - **Workloads** (deployments, pods).
+- **Kind chips** narrow to one kind, for example `Pod` or `SystemdUnit`.
+- **Search** matches names and namespaces.
+- **Click a row** to open its details.
+
+A node agent's **OS** tab:
+
+![Node agent: OS layer](../images/ui-agent-node.webp)
+
+### Details and secrets
+
+![Resource details](../images/ui-resource.webp)
+
+The detail panel shows exactly what the agent reported. **Secrets never leave the site.** Before anything is sent, the agent replaces passwords, tokens and keys with `[redacted]`, or with a fingerprint (`[redacted hmac:…]`). The fingerprint changes when the secret changes, so a rotated secret is visible, but the secret can't be recovered from it.
+
+## Good to know
+
+- **Who can see what:** everyone signed in can look. What they can change will depend on their role once changes arrive in a later phase. Fleet limits always apply.
+- **Old or missing data:** if an agent is offline, its last report stays visible, with how long ago it was heard from.
+- **Several tabs:** each tab refreshes on its own. Open as many as you like.
+- **"The web UI isn't built into this hub binary":** see [Troubleshooting](troubleshooting.md#the-web-ui-says-it-isnt-built).

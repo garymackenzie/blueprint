@@ -447,3 +447,41 @@ func (e env) resources(base string, layer int, kind, search string, limit int) (
 	}
 	return rs, nil
 }
+
+// siteLabel: bp site label FLEET/SITE key=value... (key= removes a label).
+// lat and lon place the site on the web UI's map.
+func siteLabel(e env, args []string) error {
+	if len(args) < 2 {
+		return fmt.Errorf("%w: site label expects FLEET/SITE and at least one key=value", ErrUsage)
+	}
+	p, err := splitPath(args[0], 2, "FLEET/SITE")
+	if err != nil {
+		return err
+	}
+	labels := map[string]string{}
+	for _, kv := range args[1:] {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || k == "" {
+			return fmt.Errorf("%w: labels are key=value (key= removes one), got %q", ErrUsage, kv)
+		}
+		labels[k] = v
+	}
+	var resp struct {
+		Labels map[string]string `json:"labels"`
+	}
+	path := "/api/v1/sites/" + url.PathEscape(p[0]) + "/" + url.PathEscape(p[1]) + "/labels"
+	if err = e.hub.do(e.ctx, http.MethodPatch, path, map[string]any{"labels": labels}, &resp); err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(resp.Labels))
+	for k := range resp.Labels {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+resp.Labels[k])
+	}
+	_, err = fmt.Fprintf(e.out, "%s/%s labels: %s\n", p[0], p[1], strings.Join(out, " "))
+	return err
+}
