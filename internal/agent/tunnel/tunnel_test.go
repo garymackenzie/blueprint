@@ -484,3 +484,58 @@ func TestTunnelSendsSnapshotsWhenAsked(t *testing.T) {
 		t.Fatalf("empty state: %d %x", gen, hash)
 	}
 }
+
+// gatedState blocks in Snapshot until released, to send a frame meanwhile.
+type gatedState struct {
+	fixedState
+	taking  chan struct{}
+	release chan struct{}
+}
+
+func (g gatedState) Snapshot() (uint64, []byte, [][]*agentv1.Resource) {
+	close(g.taking)
+	<-g.release
+	return g.fixedState.Snapshot()
+}
+
+func TestSendWaitsForSnapshotInFlight(t *testing.T) {
+	t.Parallel()
+	ca, root := testCA(t)
+	g := newFakeGateway(t, ca, root)
+	g.snapshotRequired = true
+	st := gatedState{taking: make(chan struct{}), release: make(chan struct{})}
+	c := &Client{URL: strings.Replace(g.srv.URL, "https://", "wss://", 1) + "/v1/tunnel", RootCAs: g.roots, State: st}
+	c.SetCredentials(agentCreds(t, ca))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+
+	<-st.taking // the snapshot is being taken
+	sent := make(chan error, 1)
+	go func() {
+		sent <- c.Send(ctx, &agentv1.Frame{Body: &agentv1.Frame_Delta{Delta: &agentv1.StateDelta{BaseGeneration: 7, Generation: 8}}})
+	}()
+	select {
+	case err := <-sent:
+		t.Fatalf("Send returned (%v) while a snapshot was in flight", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(st.release)
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"snapshot", "snapshot", "delta"} {
+		select {
+		case f := <-g.frames:
+			if got := map[bool]string{true: "snapshot", false: "delta"}[f.GetSnapshot() != nil]; got != want {
+				t.Fatalf("frame %d is a %s, want a %s", i, got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("frame %d not received", i)
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

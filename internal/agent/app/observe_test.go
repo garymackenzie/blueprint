@@ -125,3 +125,21 @@ func TestClusterWatcherOutsideCluster(t *testing.T) {
 		t.Error("clusterWatcher succeeded outside a cluster")
 	}
 }
+
+func TestWaitSynced(t *testing.T) {
+	t.Parallel()
+	log := slog.New(slog.DiscardHandler)
+	var calls int
+	waitSynced(t.Context(), func() bool { calls++; return calls > 2 }, time.Minute, log)
+	if calls != 3 {
+		t.Errorf("synced polled %d times, want 3", calls)
+	}
+	start := time.Now()
+	waitSynced(t.Context(), func() bool { return false }, 150*time.Millisecond, log)
+	if d := time.Since(start); d < 150*time.Millisecond || d > 5*time.Second {
+		t.Errorf("timed out after %v, want ~150ms", d)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	waitSynced(ctx, func() bool { return false }, time.Hour, log) // returns at once
+}

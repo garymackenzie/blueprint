@@ -9,7 +9,6 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/rest"
-	"k8s.io/klog/v2"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/observe"
@@ -35,7 +34,6 @@ func newWatcher(cfg *rest.Config, state *observe.State, log *slog.Logger) (*k8s.
 	cfg = rest.CopyConfig(cfg)
 	cfg.UserAgent = "blueprint-agent"
 	cfg.QPS, cfg.Burst = 5, 10 // a few lists at start, then watches only
-	klog.SetSlogLogger(log.With("component", "client-go"))
 	dyn, err := dynamic.NewForConfig(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("creating Kubernetes client: %w", err)
@@ -52,6 +50,31 @@ func newWatcher(cfg *rest.Config, state *observe.State, log *slog.Logger) (*k8s.
 		Dynamic: dyn, Metadata: md, Discovery: disc,
 		Kinds: observe.DefaultKinds(), Sink: state, Log: log,
 	}, nil
+}
+
+// initialSyncTimeout bounds how long the tunnel waits for the cluster's
+// initial lists before connecting anyway (a huge or slow cluster).
+const initialSyncTimeout = 2 * time.Minute
+
+// waitSynced returns once synced reports true, after timeout or when ctx
+// ends.
+func waitSynced(ctx context.Context, synced func() bool, timeout time.Duration, log *slog.Logger) {
+	const poll = 100 * time.Millisecond
+	deadline := time.Now().Add(timeout)
+	t := time.NewTicker(poll)
+	defer t.Stop()
+	for !synced() {
+		if time.Now().After(deadline) {
+			log.WarnContext(ctx, "cluster not fully listed yet; connecting to the hub anyway", "waited", timeout)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+	log.InfoContext(ctx, "cluster listed")
 }
 
 // flusher is the observed state's outgoing side (observe.State).

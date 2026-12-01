@@ -118,6 +118,10 @@ type conn struct {
 	seq     uint64
 	id      *agentv1.Identity
 	session string
+	// stream is held from taking a snapshot until its last chunk is sent, and
+	// by Send: a delta taken after a snapshot can't reach the hub before it
+	// (the hub would drop it as already covered, ADR-0010).
+	stream sync.Mutex
 }
 
 func (c *Client) init() {
@@ -431,6 +435,8 @@ func (c *Client) state() StateSource {
 // sendSnapshot sends the full state under a new snapshot ID (unique per
 // attempt, ADR-0007). TCP back-pressure from the gateway paces it.
 func (c *Client) sendSnapshot(ctx context.Context, cn *conn) error {
+	cn.stream.Lock()
+	defer cn.stream.Unlock()
 	gen, hash, chunks := c.state().Snapshot()
 	if len(chunks) == 0 {
 		chunks = [][]*agentv1.Resource{nil} // an empty state is one empty chunk
@@ -455,7 +461,9 @@ func (c *Client) sendSnapshot(ctx context.Context, cn *conn) error {
 	return nil
 }
 
-// Send delivers a frame to the hub over the current tunnel.
+// Send delivers a frame to the hub over the current tunnel. It waits for a
+// snapshot being sent to finish first, so frames such as state deltas taken
+// after the snapshot arrive after it.
 func (c *Client) Send(ctx context.Context, f *agentv1.Frame) error {
 	c.mu.Lock()
 	cn := c.conn
@@ -463,6 +471,8 @@ func (c *Client) Send(ctx context.Context, f *agentv1.Frame) error {
 	if cn == nil {
 		return ErrNotConnected
 	}
+	cn.stream.Lock()
+	defer cn.stream.Unlock()
 	return cn.send(ctx, f)
 }
 

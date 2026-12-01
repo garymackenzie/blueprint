@@ -99,13 +99,15 @@ fi
 
 echo "--- checking the cluster watch (#23): kinds watched, no RBAC errors, RSS in budget"
 # With a hub configured the agent watches the cluster even before the hub
-# answers, so the informers' memory counts against the budget here.
+# answers, so the informers' memory counts against the budget here. The chart
+# logs JSON by default; text is matched too.
+watching_pods='"msg":"watching kind".*"kind":"Pod"|msg="?watching kind"? .*kind=Pod'
 for _ in $(seq 1 60); do
   logs="$(kubectl -n "${ns}" logs deploy/bp-agent-blueprint-agent 2>/dev/null || true)"
-  grep -q 'watching kind.*kind=Pod' <<<"${logs}" && break
+  grep -qE "${watching_pods}" <<<"${logs}" && break
   sleep 1
 done
-grep -q 'watching kind.*kind=Pod' <<<"${logs}" || { echo "agent never started watching pods" >&2; tail -50 <<<"${logs}" >&2; exit 1; }
+grep -qE "${watching_pods}" <<<"${logs}" || { echo "agent never started watching pods" >&2; tail -50 <<<"${logs}" >&2; exit 1; }
 sleep 10 # let the initial lists finish
 logs="$(kubectl -n "${ns}" logs deploy/bp-agent-blueprint-agent)"
 if grep -E 'watch failed|forbidden' <<<"${logs}"; then

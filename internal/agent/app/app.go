@@ -104,7 +104,14 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	g, gctx := errgroup.WithContext(ctx)
 	if mgr != nil {
 		g.Go(func() error { return runIdentity(gctx, mgr, log) })
-		g.Go(func() error { return tun.Run(gctx) })
+		g.Go(func() error {
+			if watcher != nil {
+				// The hub replaces its copy with the first snapshot: don't
+				// send one of a half-listed cluster.
+				waitSynced(gctx, watcher.Synced, initialSyncTimeout, log)
+			}
+			return tun.Run(gctx)
+		})
 	}
 	if watcher != nil {
 		g.Go(func() error { return watcher.Run(gctx) })

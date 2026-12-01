@@ -176,7 +176,7 @@ func TestWatcherReportsAddsUpdatesAndDeletes(t *testing.T) {
 		Kinds: []observe.Kind{kindNamed(t, "Pod"), kindNamed(t, "Namespace"), kindNamed(t, "Volume")},
 	}
 	start(t, w)
-	eventually(t, "initial list", func() bool { return sink.len() == 2 && w.HasSynced() })
+	eventually(t, "initial list", func() bool { return sink.len() == 2 && w.Synced() })
 	if got := w.Running(); got != 2 {
 		t.Errorf("Running() = %d, want 2 (Longhorn is not installed)", got)
 	}
@@ -210,7 +210,7 @@ func TestWatcherStartsKindsWhoseAPIAppearsLater(t *testing.T) {
 	disc := &discovery{served: map[string][]string{"v1": {"pods"}}, err: map[string]error{"apps/v1": errors.New("discovery down")}}
 	sink := &recorder{}
 	w := &Watcher{
-		Dynamic: dyn, Metadata: md, Discovery: disc, Sink: sink, Rediscover: 10 * time.Millisecond,
+		Dynamic: dyn, Metadata: md, Discovery: disc, Sink: sink, Rediscover: time.Hour, RetryAfterError: 10 * time.Millisecond,
 		Kinds: []observe.Kind{kindNamed(t, "Pod"), kindNamed(t, "Volume"), kindNamed(t, "Deployment")},
 	}
 	start(t, w)
@@ -223,6 +223,50 @@ func TestWatcherStartsKindsWhoseAPIAppearsLater(t *testing.T) {
 	if got := w.Running(); got != 2 {
 		t.Errorf("Running() = %d, want 2", got)
 	}
+}
+
+func TestWatcherWithdrawsKindsWhoseAPIIsRemoved(t *testing.T) {
+	t.Parallel()
+	dyn, md := newClients(t)
+	if _, err := dyn.Resource(volumeGVR).Namespace("longhorn-system").Create(t.Context(), volume("pvc-1"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	disc := &discovery{served: map[string][]string{"v1": {"pods"}, "longhorn.io/v1beta2": {"volumes"}}}
+	sink := &recorder{}
+	w := &Watcher{
+		Dynamic: dyn, Metadata: md, Discovery: disc, Sink: sink, Rediscover: 10 * time.Millisecond,
+		Kinds: []observe.Kind{kindNamed(t, "Pod"), kindNamed(t, "Volume")},
+	}
+	start(t, w)
+	eventually(t, "volume", func() bool { return sink.get("Volume/longhorn-system/pvc-1") != nil })
+	disc.mu.Lock()
+	delete(disc.served, "longhorn.io/v1beta2") // Longhorn uninstalled
+	disc.mu.Unlock()
+	eventually(t, "volume withdrawn", func() bool { return sink.get("Volume/longhorn-system/pvc-1") == nil && w.Running() == 1 })
+	if sink.get("Pod/default/web") == nil {
+		t.Error("pods withdrawn too")
+	}
+}
+
+func TestWatcherRetriesFailedDiscoverySoon(t *testing.T) {
+	t.Parallel()
+	dyn, md := newClients(t)
+	disc := &discovery{served: map[string][]string{"v1": {"pods"}}, err: map[string]error{"v1": errors.New("connection refused")}}
+	sink := &recorder{}
+	w := &Watcher{
+		Dynamic: dyn, Metadata: md, Discovery: disc, Sink: sink,
+		Rediscover: time.Hour, RetryAfterError: 10 * time.Millisecond,
+		Kinds: []observe.Kind{kindNamed(t, "Pod")},
+	}
+	start(t, w)
+	time.Sleep(30 * time.Millisecond)
+	if w.Synced() || w.Running() != 0 {
+		t.Fatal("synced or watching while discovery fails")
+	}
+	disc.mu.Lock()
+	delete(disc.err, "v1") // the API server is back
+	disc.mu.Unlock()
+	eventually(t, "pods after discovery recovers", func() bool { return sink.get("Pod/default/web") != nil && w.Synced() })
 }
 
 func TestWatcherRequiresClients(t *testing.T) {
@@ -287,11 +331,15 @@ func TestHandler(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.OnAdd(obj, true)
-	h.OnUpdate(obj, &entry{}) // nothing reported: ignored
 	h.OnAdd("junk", false)
 	if sink.len() != 1 {
 		t.Fatalf("after add: %d objects", sink.len())
 	}
+	h.OnUpdate(obj, &entry{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns"}}) // no longer reportable
+	if sink.len() != 0 {
+		t.Fatal("an update that can't be reported left the old version")
+	}
+	h.OnAdd(obj, true)
 	h.OnDelete(cache.DeletedFinalStateUnknown{Key: "ns/p", Obj: obj})
 	if sink.len() != 0 {
 		t.Fatal("tombstone with entry not deleted")
