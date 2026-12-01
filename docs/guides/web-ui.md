@@ -114,15 +114,25 @@ For a cluster agent, the hub can ask the agent questions over its own connection
 - **Logs** in a pod's details: the container's last lines (pick the container and how many), or the **previous container** after a crash. **Follow** refreshes every few seconds. Lines with credentials are blanked out on the site, and the panel says how many.
 - **Events** in any Kubernetes object's details: what Kubernetes said about it recently (pulls, restarts, scheduling, probes).
 
+![Recent warnings on a cluster agent's page](../images/ui-agent-warnings.webp)
+
+A crash-looping pod's details: its logs (the database password on the third line was blanked out on the site) and its events.
+
+![A pod's logs and events](../images/ui-pod-logs.webp)
+
 These need the **operator** role, because logs can hold business data; viewers see a note instead. Every request is recorded in the audit trail (`bp audit tool-calls`).
 
 ### Tools
 
 The **Tools** tab lists what the agent can answer, each read-only or read-write. Open one to run it with a form built from its parameters: log lines show as text, other answers as JSON. Running a tool needs the operator role.
 
+![The Tools tab](../images/ui-agent-tools.webp)
+
 ### Policy
 
 The **Policy** tab shows which tools this agent offers and why: the agent's own policy, its site's, its fleet's, or the default (read-only tools on, read-write off). A lock badge shows when the site keeps read-write tools off locally, whatever the hub says.
+
+![The Policy tab](../images/ui-agent-policy.webp)
 
 Admins can change it here for this agent, this site or the whole fleet: tick the tools to offer, optionally allow read-write tools, and save. **Remove** a level's policy to fall back to the one above it. Connected agents get the change within seconds. The same is available with `bp tool-policy` ([access guide](access.md#choose-which-tools-agents-offer)).
 

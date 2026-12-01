@@ -11,6 +11,7 @@ Adding a dependency means adding a row here, with a justification, in the same P
 | `github.com/prometheus/client_golang` v1.25.0 | hub only | Metrics; the agent uses hand-rolled exposition to protect its footprint (#15/#16) |
 | `github.com/google/go-cmp` | tests | Readable diffs in table tests |
 | `github.com/coder/websocket` v1.8.15 | agent, hub | Agent tunnel (ADR-0009): small, context-aware, permessage-deflate without context takeover |
+| `github.com/nats-io/nkeys` v0.4.16 | hub tests | Makes nkeys for the NATS authentication tests (ADR-0018); already required by nats.go, so nothing new is built in |
 | `github.com/nats-io/nats.go` v1.56.0 | hub only | Agent events and routing across gateway replicas, JetStream KV (ADR-0004, ADR-0009); the official client, pure Go |
 | `k8s.io/client-go`, `k8s.io/apimachinery` v0.37.2 (and `k8s.io/klog/v2`, client-go's logger, routed to `slog`) | cluster agent | Read-only cluster watch (ADR-0011): informers built from `tools/cache` plus the dynamic and metadata clients; never `informers`, `kubernetes` or `discovery`, which link every typed API (+18 MB) |
 | `golang.org/x/term` | `bp` CLI | `bp login` reads the API token without echoing it (#27); the Go team's module, already in the graph via client-go |

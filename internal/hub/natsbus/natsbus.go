@@ -4,7 +4,9 @@
 //     bp.agent.events.<fleet>.<site>.<cluster>.<node>.{connected,disconnected}
 //     ("_" for an empty cluster or node);
 //   - the JetStream key-value bucket agent-routes maps each connected agent to
-//     the replica and session holding its tunnel;
+//     the replica and session holding its tunnel. Entries expire after the
+//     route TTL unless the holding replica refreshes them (RefreshRoutes), so
+//     a replica that crashes leaves no routes behind for long;
 //   - the holding replica subscribes to bp.agent.to.<identity> and forwards
 //     each message (one protobuf Frame) down the tunnel, so any hub component
 //     reaches any agent without knowing which replica holds it;
@@ -92,6 +94,7 @@ type Bus struct {
 	bucket, eventsPrefix, toPrefix, stateStream, statePrefix, mcpPrefix, policySubject string
 	kv                                                                                 jetstream.KeyValue
 	replica                                                                            string
+	routeTTL                                                                           time.Duration
 	log                                                                                *slog.Logger
 	gw                                                                                 Gateway
 	// ctx is for work started by NATS callbacks (forwarding frames); it ends
@@ -100,14 +103,23 @@ type Bus struct {
 	cancel context.CancelFunc
 
 	mu   sync.Mutex
-	subs map[string]agentSub // per connected agent, by token key
+	subs map[string]*agentSub // per connected agent, by token key
 	evts *nats.Subscription
+	// routeLocks serialise writes to one agent's route (connect, refresh,
+	// disconnect), so a refresh never brings back a route just removed.
+	// Striped by key: agents don't wait for each other's writes.
+	routeLocks [routeStripes]sync.Mutex
 }
 
-// agentSub is the frame subscription for one tunnel session.
+// agentSub is the frame subscription and route of one tunnel session.
 type agentSub struct {
 	session string
 	sub     *nats.Subscription
+	route   []byte // the route entry as written
+	rev     uint64 // its revision in the bucket (0: unknown)
+	// yielded is set once another replica or session holds the route: this
+	// one never writes it again.
+	yielded bool
 }
 
 var _ gateway.Events = (*Bus)(nil)
@@ -122,7 +134,14 @@ func Connect(ctx context.Context, url, replica string, log *slog.Logger, opts ..
 	if cfg.namespace != "" && !namespaceRE.MatchString(cfg.namespace) {
 		return nil, fmt.Errorf("NATS namespace %q: use lower-case letters, digits and '-'", cfg.namespace)
 	}
-	nc, err := nats.Connect(url, nats.Name("bp-hub "+replica), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second))
+	if cfg.routeTTL <= 0 {
+		cfg.routeTTL = DefaultRouteTTL
+	}
+	auth, err := cfg.auth.natsOptions()
+	if err != nil {
+		return nil, err
+	}
+	nc, err := nats.Connect(url, append([]nats.Option{nats.Name("bp-hub " + replica), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second)}, auth...)...)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to NATS: %w", err)
 	}
@@ -132,7 +151,7 @@ func Connect(ctx context.Context, url, replica string, log *slog.Logger, opts ..
 		return nil, fmt.Errorf("JetStream: %w", err)
 	}
 	b := &Bus{
-		nc: nc, js: js, replica: replica, log: log, subs: map[string]agentSub{},
+		nc: nc, js: js, replica: replica, routeTTL: cfg.routeTTL, log: log, subs: map[string]*agentSub{},
 		bucket: Bucket, eventsPrefix: EventsPrefix, toPrefix: ToPrefix, stateStream: StateStream, statePrefix: StatePrefix,
 		mcpPrefix: MCPPrefix, policySubject: PolicySubject,
 	}
@@ -145,6 +164,7 @@ func Connect(ctx context.Context, url, replica string, log *slog.Logger, opts ..
 	}
 	if b.kv, err = js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
 		Bucket: b.bucket, Description: "agent -> gateway replica holding its tunnel", History: 1,
+		TTL: b.routeTTL,
 	}); err != nil {
 		nc.Close()
 		return nil, fmt.Errorf("creating %s bucket: %w", b.bucket, err)
@@ -223,26 +243,38 @@ func (b *Bus) EventSubject(id *agentv1.Identity, typ string) string {
 // Connected implements gateway.Events.
 func (b *Bus) Connected(ctx context.Context, c gateway.Conn) {
 	key := tokens(c.Identity)
+	route, err := json.Marshal(Route{Replica: b.replica, Session: c.SessionID, Since: c.Since})
+	if err != nil {
+		b.log.WarnContext(ctx, "encoding agent route failed", "agent", key, "err", err)
+		return
+	}
+	s := &agentSub{session: c.SessionID, route: route}
 	// Subscribe before advertising the route, so a frame sent as soon as the
 	// route appears isn't lost.
 	sub, err := b.nc.Subscribe(b.SubjectTo(c.Identity), func(m *nats.Msg) { b.forward(c.Identity, key, m) }) //nolint:contextcheck // runs long after Connected returns, so it uses the bus context, not the caller's
 	if err != nil {
 		b.log.WarnContext(ctx, "subscribing for agent frames failed", "agent", key, "err", err)
-	} else {
-		b.mu.Lock()
-		if old, ok := b.subs[key]; ok {
-			_ = old.sub.Unsubscribe()
-		}
-		b.subs[key] = agentSub{session: c.SessionID, sub: sub}
-		b.mu.Unlock()
+	}
+	s.sub = sub
+	b.mu.Lock()
+	if old, ok := b.subs[key]; ok && old.sub != nil {
+		_ = old.sub.Unsubscribe()
+	}
+	b.subs[key] = s
+	b.mu.Unlock()
+	if sub != nil {
 		if err = b.nc.FlushWithContext(ctx); err != nil {
 			b.log.WarnContext(ctx, "flushing agent subscription failed", "agent", key, "err", err)
 		}
 	}
-	route, err := json.Marshal(Route{Replica: b.replica, Session: c.SessionID, Since: c.Since})
+	unlock := b.lockRoute(key)
+	rev, err := b.kv.Put(ctx, key, route)
 	if err == nil {
-		_, err = b.kv.Put(ctx, key, route)
+		b.mu.Lock()
+		s.rev = rev
+		b.mu.Unlock()
 	}
+	unlock()
 	if err != nil {
 		b.log.WarnContext(ctx, "recording agent route failed", "agent", key, "err", err)
 	}
@@ -270,21 +302,32 @@ func (b *Bus) Disconnected(ctx context.Context, c gateway.Conn, reason string) {
 	// Only this session's subscription: a fast reconnect may already have
 	// replaced it with the new session's.
 	if s, ok := b.subs[key]; ok && s.session == c.SessionID {
-		_ = s.sub.Unsubscribe()
+		if s.sub != nil {
+			_ = s.sub.Unsubscribe()
+		}
 		delete(b.subs, key)
 	}
 	b.mu.Unlock()
-	// Remove the route only if it is still ours (the agent may already have
-	// reconnected to another replica).
-	if entry, err := b.kv.Get(ctx, key); err == nil {
-		var r Route
-		if json.Unmarshal(entry.Value(), &r) == nil && r.Replica == b.replica && r.Session == c.SessionID {
-			if delErr := b.kv.Delete(ctx, key, jetstream.LastRevision(entry.Revision())); delErr != nil {
-				b.log.DebugContext(ctx, "route changed before removal", "agent", key, "err", delErr)
-			}
+	b.removeRoute(ctx, key, c.SessionID)
+	b.publish(ctx, c, "disconnected", reason)
+}
+
+// removeRoute deletes key's route if it is still this replica's session
+// (the agent may already have reconnected to another replica). Holding the
+// route's lock, a refresh that started before the session left b.subs ends
+// first, and none starts after.
+func (b *Bus) removeRoute(ctx context.Context, key, session string) {
+	defer b.lockRoute(key)()
+	entry, err := b.kv.Get(ctx, key)
+	if err != nil {
+		return
+	}
+	var r Route
+	if json.Unmarshal(entry.Value(), &r) == nil && r.Replica == b.replica && r.Session == session {
+		if delErr := b.kv.Delete(ctx, key, jetstream.LastRevision(entry.Revision())); delErr != nil {
+			b.log.DebugContext(ctx, "route changed before removal", "agent", key, "err", delErr)
 		}
 	}
-	b.publish(ctx, c, "disconnected", reason)
 }
 
 func (b *Bus) publish(ctx context.Context, c gateway.Conn, typ, reason string) {
@@ -314,7 +357,20 @@ func (b *Bus) Lookup(ctx context.Context, id *agentv1.Identity) (Route, error) {
 // Option configures Connect.
 type Option func(*options)
 
-type options struct{ namespace string }
+type options struct {
+	namespace string
+	routeTTL  time.Duration
+	auth      AuthConfig
+}
+
+// DefaultRouteTTL is how long a route outlives its last refresh when no
+// RouteTTL is given: three times the default tunnel re-validation interval.
+const DefaultRouteTTL = 15 * time.Minute
+
+// RouteTTL sets how long a route entry lasts unless the replica holding the
+// tunnel refreshes it; RefreshRoutes refreshes every third of it. The TTL
+// is a setting of the whole bucket, so every replica should use the same.
+func RouteTTL(d time.Duration) Option { return func(o *options) { o.routeTTL = d } }
 
 var namespaceRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$`)
 

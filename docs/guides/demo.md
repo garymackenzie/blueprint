@@ -60,6 +60,10 @@ Click any row to see its details. Anything that looks like a password or key app
 
 ![A resource's details](../images/ui-resource.webp)
 
+The simulated cluster agents also answer questions live, like real ones. A cluster agent's page starts with **Recent warnings**; at some sites `telemetry-1` is crash-looping. Click that pod to see its **Logs** (the app logs a database password, which the agent blanks out before it leaves the site) and its **Events**. Try **previous container** to see why it crashed. The **Tools** and **Policy** tabs show what the agent offers and let an admin switch tools off. Logs and events from simulated agents are made up but stay the same for each pod.
+
+![A pod's logs and events](../images/ui-pod-logs.webp)
+
 ## 7. The same from a terminal
 
 ```bash
@@ -69,6 +73,9 @@ echo dev-token | bp login
 bp sites list
 bp site get dev/site-0001
 bp node inventory dev/site-0001/node-1 --layer os
+bp agent call dev/site-0001/edge-1 get_events type=Warning
+bp agent call dev/site-0001/edge-1 get_logs namespace=retail pod=pos-0 tailLines=20
+bp audit tool-calls
 ```
 
 More in the [CLI guide](cli.md).
