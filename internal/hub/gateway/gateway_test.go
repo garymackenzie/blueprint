@@ -295,6 +295,9 @@ func TestTunnelLifecycle(t *testing.T) {
 	if !h.gw.Connected(a.id) || h.gw.Connected(&agentv1.Identity{Fleet: "lab", Site: "bench", Node: "nobody"}) {
 		t.Fatal("Connected is wrong")
 	}
+	if agents := h.gw.Agents(); len(agents) != 1 || !sameIdentity(agents[0].Identity, a.id) {
+		t.Fatalf("Agents = %v", agents)
+	}
 
 	_ = c.ws.Close(websocket.StatusNormalClosure, "bye")
 	select {
