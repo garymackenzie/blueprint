@@ -82,9 +82,12 @@ func startHub(t *testing.T) (api, tunnelURL string) {
 
 // runSink runs the sink until every tunnel is up, sends the fleet's initial
 // state through it, then stops it.
-func runSink(t *testing.T, s *TunnelSink, r *Runner) {
+// whileConnected, if set, runs before the sink stops: frames still in flight
+// would be cut off by the shutdown.
+func runSink(t *testing.T, s *TunnelSink, r *Runner, whileConnected func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel() // also when a check fails
 	ready := make(chan struct{})
 	done := make(chan error, 1)
 	go func() { done <- s.Run(ctx, r.Agents(), ready) }()
@@ -104,6 +107,9 @@ func runSink(t *testing.T, s *TunnelSink, r *Runner) {
 	if err := r.WriteMetrics(b); err != nil || !strings.Contains(b.String(), "bp_sim_tunnels_connected ") {
 		t.Fatalf("metrics: %v\n%s", err, b)
 	}
+	if whileConnected != nil {
+		whileConnected()
+	}
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("sink stopped with: %v", err)
@@ -117,40 +123,40 @@ func TestTunnelSinkAgainstRealHub(t *testing.T) {
 
 	first := &TunnelSink{HubURL: api, TunnelURL: tunnelURL, DevToken: "sim-token", StateDir: state, MinBackoff: 50 * time.Millisecond}
 	r := NewRunner(fleet, first, Options{})
-	runSink(t, first, r)
-
-	// Every agent's snapshot (sent by its tunnel client when the hub asked)
-	// is stored, matching the agent's own generation and hash.
-	pool, err := hubstore.Open(context.Background(), os.Getenv("BP_TEST_DATABASE_URL"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	observed := &hubstore.Observed{Pool: pool}
-	for _, a := range r.Agents() {
-		gen, hash := a.Version()
-		deadline := time.Now().Add(15 * time.Second)
-		for {
-			st, stErr := observed.Agent(context.Background(), registeredIdentity(a))
-			if stErr == nil && st.Known && st.Generation == gen && bytes.Equal(st.Hash.Bytes(), hash) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s: stored %+v (%v), agent at generation %d", simKey(a.Identity()), st, stErr, gen)
-			}
-			time.Sleep(50 * time.Millisecond)
+	runSink(t, first, r, func() {
+		// Every agent's snapshot (sent by its tunnel client when the hub asked)
+		// is stored, matching the agent's own generation and hash.
+		pool, err := hubstore.Open(context.Background(), os.Getenv("BP_TEST_DATABASE_URL"))
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+		defer pool.Close()
+		observed := &hubstore.Observed{Pool: pool}
+		for _, a := range r.Agents() {
+			gen, hash := a.Version()
+			deadline := time.Now().Add(15 * time.Second)
+			for {
+				st, stErr := observed.Agent(context.Background(), registeredIdentity(a))
+				if stErr == nil && st.Known && st.Generation == gen && bytes.Equal(st.Hash.Bytes(), hash) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("%s: stored %+v (%v), agent at generation %d", simKey(a.Identity()), st, stErr, gen)
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+	})
 
 	// A restarted simulator resumes the same identities from its state dir
 	// (a fresh key would be held by the hub, like a cloned disk).
 	second := &TunnelSink{HubURL: api, TunnelURL: tunnelURL, DevToken: "sim-token", StateDir: state, MinBackoff: 50 * time.Millisecond}
-	runSink(t, second, NewRunner(fleet, second, Options{}))
+	runSink(t, second, NewRunner(fleet, second, Options{}), nil)
 
 	// In-memory state needs a fleet the hub hasn't seen.
 	memFleet := NewFleet(unique(t, "simmem"), 1, 7)
 	mem := &TunnelSink{HubURL: api, TunnelURL: tunnelURL, DevToken: "sim-token", MinBackoff: 50 * time.Millisecond}
-	runSink(t, mem, NewRunner(memFleet, mem, Options{}))
+	runSink(t, mem, NewRunner(memFleet, mem, Options{}), nil)
 
 	// Again without its keys: the hub holds every re-registration for review
 	// (like cloned disks), so, like real agents, they wait and never connect.
