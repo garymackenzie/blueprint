@@ -126,6 +126,11 @@ type tunnel struct {
 	keyFP  string
 
 	frameLimit, byteLimit *bucket
+	// Liveness besides pongs (which wait behind data in the TCP stream):
+	// when the last frame was read, and whether the read loop is paused by
+	// the hub's own back-pressure rather than waiting for the agent.
+	lastRead atomic.Int64 // unix nanoseconds
+	paused   atomic.Bool
 
 	sendMu sync.Mutex
 	seq    uint64
@@ -337,6 +342,7 @@ func (g *Gateway) serve(ctx context.Context, t *tunnel) string {
 		for {
 			f, err := g.read(readCtx, t)
 			if err == nil {
+				t.lastRead.Store(g.cfg.Now().UnixNano())
 				err = g.throttle(ctx, t, f)
 			}
 			if err != nil {
@@ -393,7 +399,10 @@ func (g *Gateway) pingLoop(ctx context.Context, t *tunnel) error {
 		pctx, cancel := context.WithTimeout(ctx, g.cfg.Heartbeat)
 		err := t.ws.Ping(pctx)
 		cancel()
-		if err == nil {
+		if err == nil || g.busy(t) {
+			// A pong waits behind any data the agent already sent, so frames
+			// still arriving (or a read loop paused by the hub's own
+			// back-pressure) prove the agent is alive too.
 			missed = 0
 			continue
 		}
@@ -404,6 +413,12 @@ func (g *Gateway) pingLoop(ctx context.Context, t *tunnel) error {
 			return fmt.Errorf("%w: %d missed pongs", errDead, missed)
 		}
 	}
+}
+
+// busy reports whether the tunnel showed life without a pong: a frame read
+// within the last heartbeat interval, or reading paused by the hub itself.
+func (g *Gateway) busy(t *tunnel) bool {
+	return t.paused.Load() || g.cfg.Now().Sub(time.Unix(0, t.lastRead.Load())) < g.cfg.Heartbeat
 }
 
 var (
@@ -500,8 +515,8 @@ func (g *Gateway) Evict(id *agentv1.Identity, session string) {
 	}
 }
 
-// maxPause is the longest the read loop pauses for back-pressure: short
-// enough that pongs are still read well before a tunnel is judged dead.
+// maxPause is the longest one rate-limit pause may be; a frame needing more
+// closes the tunnel (limits set far below the agent's frame sizes).
 func (g *Gateway) maxPause() time.Duration { return g.cfg.Heartbeat / 2 }
 
 // throttle charges a frame against the tunnel's rate limits and pauses the
@@ -522,6 +537,8 @@ func (g *Gateway) throttle(ctx context.Context, t *tunnel, f *agentv1.Frame) err
 	}
 	timer := time.NewTimer(pause)
 	defer timer.Stop()
+	t.paused.Store(true)
+	defer t.paused.Store(false)
 	select {
 	case <-timer.C:
 		return nil
@@ -530,10 +547,11 @@ func (g *Gateway) throttle(ctx context.Context, t *tunnel, f *agentv1.Frame) err
 	}
 }
 
-// enqueue hands a frame to the tunnel's handler. Snapshot chunks wait up to
-// maxPause for room (back-pressure: losing one would waste the snapshot);
-// other frames are dropped at once when the queue is full (state recovers
-// through the heartbeat hash check).
+// enqueue hands a frame to the tunnel's handler. Snapshot chunks wait for
+// room (back-pressure: TCP slows the agent; losing a chunk would waste the
+// snapshot); the tunnel counts as alive meanwhile (see pingLoop). Other
+// frames are dropped at once when the queue is full (state recovers through
+// the heartbeat hash check).
 func (g *Gateway) enqueue(ctx context.Context, t *tunnel, queue chan<- *agentv1.Frame, f *agentv1.Frame) {
 	select {
 	case queue <- f:
@@ -541,12 +559,11 @@ func (g *Gateway) enqueue(ctx context.Context, t *tunnel, queue chan<- *agentv1.
 	default:
 	}
 	if f.GetSnapshot() != nil {
-		timer := time.NewTimer(g.maxPause())
-		defer timer.Stop()
+		t.paused.Store(true)
+		defer t.paused.Store(false)
 		select {
 		case queue <- f:
 			return
-		case <-timer.C:
 		case <-ctx.Done():
 		}
 	}

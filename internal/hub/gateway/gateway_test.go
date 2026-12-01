@@ -637,3 +637,31 @@ func TestBucket(t *testing.T) {
 		t.Fatal("rate 0 should be unlimited")
 	}
 }
+
+func TestBusyTunnelNotDeclaredDead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t, 50*time.Millisecond)
+	a := h.newAgent(h.ca, "pi-1", true)
+	c := h.connect(ctx, a) // never reads again, so pongs are never sent
+	// While frames keep arriving, missed pongs don't count: the agent is
+	// alive, its pongs are just queued behind data.
+	end := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(end) {
+		c.send(ctx, t, &agentv1.Frame{Body: &agentv1.Frame_Ack{Ack: &agentv1.Ack{Seq: 1}}})
+		<-h.frames
+		time.Sleep(20 * time.Millisecond)
+	}
+	if h.gw.Connections() != 1 {
+		t.Fatal("a tunnel still sending frames was declared dead")
+	}
+	// Once it goes quiet as well, it is dead.
+	select {
+	case reason := <-h.events.done:
+		if !strings.Contains(reason, "missed pongs") {
+			t.Fatalf("closed for %q", reason)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("silent tunnel not detected")
+	}
+}

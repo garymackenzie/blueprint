@@ -352,7 +352,7 @@ func (b *Bus) PublishState(ctx context.Context, c gateway.Conn, f *agentv1.Frame
 		if _, err = b.js.PublishMsg(pctx, msg); err == nil {
 			return nil
 		}
-		if !strings.Contains(err.Error(), "maximum messages per subject") {
+		if !subjectFull(err) {
 			return fmt.Errorf("publishing agent state: %w", err)
 		}
 		select {
@@ -362,6 +362,19 @@ func (b *Bus) PublishState(ctx context.Context, c gateway.Conn, f *agentv1.Frame
 			wait = min(2*wait, time.Second)
 		}
 	}
+}
+
+// errCodeStreamStoreFailed is nats-server's JSStreamStoreFailedF (not
+// exported by nats.go).
+const errCodeStreamStoreFailed jetstream.ErrorCode = 10077
+
+// subjectFull reports whether a publish was refused because the subject
+// reached MaxMsgsPerSubject. The server reports it as the generic store
+// failure (err_code 10077), so the description tells it apart.
+func subjectFull(err error) bool {
+	var api *jetstream.APIError
+	return errors.As(err, &api) && api.ErrorCode == errCodeStreamStoreFailed &&
+		strings.Contains(api.Description, "maximum messages per subject")
 }
 
 // ensureState creates or updates the stream and the shared ingest consumer.

@@ -357,3 +357,40 @@ func TestStateStreamIngest(t *testing.T) {
 		t.Fatalf("workers: %v", err)
 	}
 }
+
+func TestSubjectFullDetected(t *testing.T) {
+	url := natsURL(t)
+	ctx := context.Background()
+	nc, err := nats.Connect(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix := make([]byte, 4)
+	if _, err = rand.Read(suffix); err != nil {
+		t.Fatal(err)
+	}
+	name := "FULL-" + hex.EncodeToString(suffix)
+	if _, err = js.CreateStream(ctx, jetstream.StreamConfig{
+		Name: name, Subjects: []string{"bp.fulltest." + name + ".>"}, Storage: jetstream.MemoryStorage,
+		MaxMsgsPerSubject: 1, Discard: jetstream.DiscardNew, DiscardNewPerSubject: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = js.DeleteStream(ctx, name) }()
+	subject := "bp.fulltest." + name + ".a"
+	if _, err = js.Publish(ctx, subject, []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = js.Publish(ctx, subject, []byte("2"))
+	if err == nil || !subjectFull(err) {
+		t.Fatalf("full subject not recognised: %v", err)
+	}
+	if subjectFull(errors.New("maximum messages per subject")) {
+		t.Fatal("a plain error matched")
+	}
+}
