@@ -200,6 +200,8 @@ jobs:
           placed=$(curl -fsS -b /tmp/bp-cookie -H 'X-Blueprint-UI: 1' 'localhost:8080/api/v1/sites?limit=500' | grep -o '"location"' | wc -l)
           echo "sites on the map: ${placed}"
           [ "${placed}" -ge 50 ]
+      - name: Agent tools end to end (the hub calls MCP tools on the real k3d agent, #21)
+        run: scripts/e2e-mcp.sh
       - if: always()
         run: make dev-fleet-down
 

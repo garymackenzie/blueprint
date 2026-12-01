@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"google.golang.org/protobuf/proto"
 
@@ -170,10 +171,12 @@ func TestCallsReuseOneSessionPerAgent(t *testing.T) {
 	if got := e.tunnels.agent(agentID).Sessions(); got != 1 {
 		t.Fatalf("agent sessions = %d, want 1", got)
 	}
-	// An unknown tool is the tool's error, not a transport failure.
-	res, err = e.client.Call(ctx, agentID, "nope", nil, 0)
-	if err == nil && !res.IsError {
-		t.Fatal("unknown tool succeeded")
+	// An unknown tool is a JSON-RPC error from the agent, not a transport
+	// failure: the hub API reports it as the tool's error.
+	_, err = e.client.Call(ctx, agentID, "nope", nil, 0)
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) || !strings.Contains(rpcErr.Message, "unknown tool") {
+		t.Fatalf("unknown tool: %v", err)
 	}
 }
 

@@ -16,6 +16,8 @@ Blueprint is proprietary (see [LICENSE](LICENSE)). Contributions are by invitati
 Required: Go (version in `go.mod`), `make`, `golangci-lint` v2, `govulncheck`, Docker.
 For the web UI (`web/`): Node 22+ (`make ui`, `make ui-dev`, `make ui-check`). For integration tests and the dev fleet: `kind` and `k3d`. Protocol work: `buf` (`make tools`).
 
+End-to-end checks that need Docker run in CI and can be run locally: `make dev-fleet REAL=1` then `scripts/e2e-mcp.sh` (the hub calls MCP tools on the real k3d agent: logs redacted, tool policy switched off and on, calls audited); `make e2e-agent` (the agent chart in kind: RBAC, identity, memory).
+
 ```bash
 make tools   # installs govulncheck and other Go-installable tools into ./bin/tools
 make check
