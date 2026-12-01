@@ -68,8 +68,11 @@ Besides reporting, the agent answers questions from the hub over its own connect
 | `get_cluster_info` | Versions, distribution, node readiness, CNI health, resource counts |
 | `get_resources` | Objects of one kind, filtered by namespace, name and labels (`app=web,tier=front`), paged; from what the agent already watches |
 | `get_events` | Recent events, most recent first, filtered by namespace, object and Warning/Normal; messages redacted on the agent |
+| `get_logs` | A container's last lines (default 200, at most 2,000), or the previous container's after a crash; redacted on the agent |
 
-Pod logs follow, along with the hub API and CLI to call them.
+Redaction is by pattern: passwords, tokens, API keys, private keys and credentials in URLs are replaced with `[redacted]` before anything leaves the cluster. A secret in an unusual format can slip through; if that matters on a cluster, switch `get_logs` off in the hub's tool policy. For `get_logs` the agent's role can read pod logs (`get` on `pods/log`), but never exec into, attach to or port-forward pods.
+
+The hub API and CLI to call these follow.
 
 Which tools are on is set on the hub; only read-only tools are on by default. To lock read-write tools off on this cluster whatever the hub says: `--set mcp.neverAllowWrite=true`.
 

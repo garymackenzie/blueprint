@@ -29,6 +29,11 @@ rules:
       - resourcequotas
       - limitranges
     verbs: ["get", "list", "watch"]
+  # Pod logs for the get_logs MCP tool (ADR-0016): read-only, and redacted on
+  # the agent before they leave the cluster. Not exec, attach or port-forward.
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
   - apiGroups: ["apps"]
     resources: ["deployments", "daemonsets", "statefulsets", "replicasets"]
     verbs: ["get", "list", "watch"]
