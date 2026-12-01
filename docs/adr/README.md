@@ -19,5 +19,6 @@
 | [0015](0015-web-ui-stack.md) | Build the web UI with React, TypeScript and Vite, embedded in the hub | accepted |
 | [0016](0016-mcp-tools-over-the-tunnel.md) | Serve MCP tools over the tunnel, with a hub-owned tool policy | accepted |
 | [0017](0017-firmware-inventory-via-redfish-host-interface.md) | Read firmware inventory through the Redfish Host Interface, from two socket-activated helpers | accepted |
+| [0018](0018-nats-security-and-route-expiry.md) | Secure the hub's NATS connection and expire agent routes | accepted |
 
 New ADR: copy [`0000-template.md`](0000-template.md), take the next number, add a row here.
