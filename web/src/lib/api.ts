@@ -291,3 +291,49 @@ export interface EventsResult {
   matched: number;
   incomplete?: boolean;
 }
+
+// Tool policies (ADR-0016): read by anyone, changed by admins.
+
+export interface PolicyScope {
+  fleet: string;
+  site?: string;
+  cluster?: string;
+  node?: string;
+  level: "fleet" | "site" | "agent";
+}
+
+export interface ToolPolicy {
+  scope: PolicyScope;
+  disabled_tools: string[];
+  allow_read_write: boolean;
+  updated_by?: string;
+  updated_at?: string;
+}
+
+export interface EffectivePolicy {
+  policy: ToolPolicy | null;
+  source: "fleet" | "site" | "agent" | "default";
+  version: number;
+  write_locked: boolean;
+  capabilities: string[];
+}
+
+export function useToolPolicy(agent: AgentRef) {
+  return useQuery({
+    queryKey: ["tool-policy", agent],
+    queryFn: () => api<EffectivePolicy>(`/api/v1/agents/${agentPath(agent)}/tool-policy`),
+    refetchInterval: LIVE_MS * 3,
+  });
+}
+
+/** The API path of a policy for agent at level. */
+export function policyPath(agent: AgentRef, level: PolicyScope["level"]): string {
+  const parts =
+    level === "fleet" ? [agent.fleet, "-", "-", "-"] : level === "site" ? [agent.fleet, agent.site, "-", "-"] : [agent.fleet, agent.site, agent.cluster || "-", agent.node || "-"];
+  return `/api/v1/tool-policies/${parts.map(encodeURIComponent).join("/")}`;
+}
+
+export const setToolPolicy = (agent: AgentRef, level: PolicyScope["level"], p: { disabled_tools: string[]; allow_read_write: boolean }) =>
+  api<{ policy: ToolPolicy; version: number }>(policyPath(agent, level), { method: "PUT", body: JSON.stringify(p) });
+
+export const clearToolPolicy = (agent: AgentRef, level: PolicyScope["level"]) => api<{ version: number }>(policyPath(agent, level), { method: "DELETE" });

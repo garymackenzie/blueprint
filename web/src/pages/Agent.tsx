@@ -3,6 +3,8 @@ import { useDeferredValue, useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
 import { EventList, PodLogs } from "../components/AgentTools";
 import { JsonView } from "../components/JsonView";
+import { PolicyPanel } from "../components/PolicyPanel";
+import { ToolsPanel } from "../components/ToolsPanel";
 import { Chip, Empty, ErrorBox, Skeleton } from "../components/Ui";
 import { type AgentRef, LAYERS, type Resource, useResource, useResources } from "../lib/api";
 import { ago, fmt } from "../lib/time";
@@ -15,6 +17,7 @@ export function AgentPage() {
   const [q, setQ] = useState("");
   const search = useDeferredValue(q);
   const [open, setOpen] = useState<Resource | null>(null);
+  const [view, setView] = useState<"inventory" | "tools" | "policy">("inventory");
   const res = useResources(agent, { layer, kind, q: search });
   const facets = res.data?.pages[0]?.facets ?? [];
   const rows = res.data?.pages.flatMap((pg) => pg.resources) ?? [];
@@ -41,6 +44,26 @@ export function AgentPage() {
         <p className="text-sm text-slate-400">{agent.node ? "Node agent: the host, its OS and Kubernetes install" : "Cluster agent: what runs in the cluster"}</p>
       </div>
 
+      <div className="flex gap-1 rounded-xl bg-white/[0.03] p-1 ring-1 ring-white/5 sm:w-fit" role="tablist">
+        {(["inventory", "tools", "policy"] as const).map((v) => (
+          <button key={v} type="button" role="tab" aria-selected={view === v} onClick={() => setView(v)} className={`rounded-lg px-4 py-1.5 text-sm capitalize transition ${view === v ? "bg-white/10 text-white" : "text-slate-400 hover:text-slate-200"}`}>
+            {v}
+          </button>
+        ))}
+      </div>
+
+      {view === "tools" && <ToolsPanel agent={agent} />}
+      {view === "policy" && <PolicyPanel agent={agent} />}
+      {view === "inventory" && inventory()}
+      {open && <Drawer agent={agent} resource={open} onClose={() => setOpen(null)} />}
+    </div>
+  );
+
+  // A render function, not a component: a nested component would remount
+  // (and the search box lose focus) on every render.
+  function inventory() {
+    return (
+      <>
       {!agent.node && (
         <section className="card p-5">
           <h2 className="mb-2 text-sm font-medium text-slate-300">Recent warnings</h2>
@@ -116,9 +139,9 @@ export function AgentPage() {
           </div>
         )}
       </div>
-      {open && <Drawer agent={agent} resource={open} onClose={() => setOpen(null)} />}
-    </div>
-  );
+      </>
+    );
+  }
 }
 
 function Tab({ active, onClick, label, count }: { active: boolean; onClick: () => void; label: string; count: number }) {
