@@ -74,7 +74,7 @@ Redaction is by pattern: passwords, tokens, API keys, private keys and credentia
 
 The hub API and CLI to call these follow.
 
-Which tools are on is set on the hub; only read-only tools are on by default. To lock read-write tools off on this cluster whatever the hub says: `--set mcp.neverAllowWrite=true`.
+Which tools are on is set on the hub with `bp tool-policy` ([how](access.md#choose-which-tools-agents-offer)); only read-only tools are on by default. To lock read-write tools off on this cluster whatever the hub says: `--set mcp.neverAllowWrite=true`.
 
 ## Footprint
 

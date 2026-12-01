@@ -120,6 +120,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	if tunnel != nil { // agents' tools are reached through the gateway (ADR-0016)
 		opts.Tools = toolCaller{client: tunnel.tools}
 		opts.ToolAudit = toolAudit{calls: &store.ToolCalls{Pool: pool}}
+		opts.Policies = policyAPI{store: &store.ToolPolicies{Pool: pool}, changes: tunnel.policies}
 	}
 	srv := &http.Server{
 		Handler:           server.New(opts),

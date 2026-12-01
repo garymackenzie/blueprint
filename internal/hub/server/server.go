@@ -87,6 +87,9 @@ type Options struct {
 	// the calls. Nil Tools disables the routes.
 	Tools     ToolCaller
 	ToolAudit ToolAudit
+	// Policies keeps tool policies and delivers them (ADR-0016). Nil
+	// disables the routes.
+	Policies PolicyStore
 }
 
 type principalKey struct{}
@@ -142,6 +145,7 @@ func New(o Options) http.Handler {
 	registerInventoryRoutes(o, route)
 	registerSessionRoutes(o, route)
 	registerToolRoutes(o, route)
+	registerPolicyRoutes(o, route)
 	if o.UI != nil {
 		route("GET /", o.UI)
 	}

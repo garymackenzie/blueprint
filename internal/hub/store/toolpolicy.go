@@ -36,6 +36,8 @@ type ToolPolicy struct {
 	AllowReadWrite bool
 	UpdatedBy      string
 	UpdatedAt      time.Time
+	// TokenID is the API token that made the change (history only).
+	TokenID string
 }
 
 // EffectivePolicy is the policy in effect for an agent.
@@ -72,9 +74,9 @@ func (s *ToolPolicies) Set(ctx context.Context, p ToolPolicy) (uint64, error) {
 			sc.Fleet, sc.Site, sc.Cluster, sc.Node, disabled, p.AllowReadWrite, p.UpdatedBy); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `INSERT INTO tool_policy_changes (fleet, site, cluster, node, action, disabled_tools, allow_read_write, changed_by)
-			VALUES ($1, $2, $3, $4, 'set', $5, $6, $7) RETURNING version`,
-			sc.Fleet, sc.Site, sc.Cluster, sc.Node, disabled, p.AllowReadWrite, p.UpdatedBy).Scan(&version)
+		return tx.QueryRow(ctx, `INSERT INTO tool_policy_changes (fleet, site, cluster, node, action, disabled_tools, allow_read_write, changed_by, token_id)
+			VALUES ($1, $2, $3, $4, 'set', $5, $6, $7, $8) RETURNING version`,
+			sc.Fleet, sc.Site, sc.Cluster, sc.Node, disabled, p.AllowReadWrite, p.UpdatedBy, nullIfEmpty(p.TokenID)).Scan(&version)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("setting tool policy: %w", err)
@@ -84,7 +86,7 @@ func (s *ToolPolicies) Set(ctx context.Context, p ToolPolicy) (uint64, error) {
 
 // Clear removes the policy for sc (what's above it then applies) and
 // returns the new version.
-func (s *ToolPolicies) Clear(ctx context.Context, sc PolicyScope, by string) (uint64, error) {
+func (s *ToolPolicies) Clear(ctx context.Context, sc PolicyScope, by, tokenID string) (uint64, error) {
 	var version uint64
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `DELETE FROM tool_policies WHERE fleet = $1 AND site = $2 AND cluster = $3 AND node = $4`,
@@ -95,8 +97,8 @@ func (s *ToolPolicies) Clear(ctx context.Context, sc PolicyScope, by string) (ui
 		if tag.RowsAffected() == 0 {
 			return ErrNoPolicy
 		}
-		return tx.QueryRow(ctx, `INSERT INTO tool_policy_changes (fleet, site, cluster, node, action, changed_by)
-			VALUES ($1, $2, $3, $4, 'clear', $5) RETURNING version`, sc.Fleet, sc.Site, sc.Cluster, sc.Node, by).Scan(&version)
+		return tx.QueryRow(ctx, `INSERT INTO tool_policy_changes (fleet, site, cluster, node, action, changed_by, token_id)
+			VALUES ($1, $2, $3, $4, 'clear', $5, $6) RETURNING version`, sc.Fleet, sc.Site, sc.Cluster, sc.Node, by, nullIfEmpty(tokenID)).Scan(&version)
 	})
 	if errors.Is(err, ErrNoPolicy) {
 		return 0, err
