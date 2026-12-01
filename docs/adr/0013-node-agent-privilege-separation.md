@@ -41,6 +41,7 @@ Blueprint must manage the k3s config, and P4 will write to the host: config, pac
 
    With no requests to parse, there's nothing for a compromised agent to inject.
 4. **Redaction happens in the helper.** Secret config values become `[redacted hmac:<16 hex>]`: an HMAC-SHA256 under a per-host salt, generated once into the helper's 0700 state directory. A rotated token shows as a changed value, so it can drift. Without the salt, neither the agent nor the hub can test guesses against a fingerprint. URL credentials (e.g. in `datastore-endpoint`) are still removed outright.
+   - For the same reason, a managed file that isn't world-readable gets a salted HMAC digest and no size, not a plain SHA-256. Otherwise anyone who sees the report could rebuild a file such as the k3s `config.yaml` from its redacted contents around a guessed token and check each guess against the plain hash. World-readable files keep their plain hash.
 5. **The helper's sandbox:**
    - root, with the capability bounding set limited to `CAP_DAC_READ_SEARCH`;
    - `NoNewPrivileges`, `ProtectSystem=strict`, `PrivateNetwork=yes`, `IPAddressDeny=any`, `RestrictAddressFamilies=AF_UNIX` (the connection, and D-Bus for snapper);

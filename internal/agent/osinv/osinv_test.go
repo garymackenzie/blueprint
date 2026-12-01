@@ -2,8 +2,11 @@ package osinv
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"hash"
 	"io/fs"
 	"os"
 	"strings"
@@ -376,11 +379,11 @@ func TestManagedFileEdgeCases(t *testing.T) {
 		"etc/dir/x": file("x"),
 		"etc/big":   &fstest.MapFile{Data: make([]byte, 10), Mode: 0o600},
 	}
-	got := managedFiles(fsys, []string{"etc/dir", "etc/big", "etc/big", "etc/missing", "["})
+	got := managedFiles(fsys, []string{"etc/dir", "etc/big", "etc/big", "etc/missing", "["}, nil)
 	if len(got) != 2 || got[0].Path != "/etc/big" || got[0].Mode != "0600" || got[1].Error != "not a regular file" {
 		t.Errorf("managedFiles = %+v", got)
 	}
-	if mf := hashFile(fsys, "etc/missing"); mf.Error == "" {
+	if mf := hashFile(fsys, "etc/missing", nil); mf.Error == "" {
 		t.Error("missing file hashed")
 	}
 }
@@ -503,12 +506,19 @@ func TestCollectPrivileged(t *testing.T) {
 	fsys["etc/snapper/configs/root"] = file("SUBVOLUME=/\n")
 	fsys["etc/rancher/rke2/config.yaml.d/50-x.yaml"] = file("token: rke2secret\n") // drop-in only, no config.yaml
 	fp := func(string) string { return "[fp]" }
-	p := CollectPrivileged(t.Context(), Sources{Root: fsys, Run: suseRunner(t)}, fp)
+	fsys["etc/rancher/k3s/config.yaml"].Mode = 0o600
+	p := CollectPrivileged(t.Context(), Sources{Root: fsys, Run: suseRunner(t)}, Redaction{Fingerprint: fp, NewMAC: func() hash.Hash { return hmac.New(sha256.New, []byte("salt")) }})
 	if p.Version != PrivilegedVersion || len(p.Snapshots) != 3 || p.Configs["k3s"].Config["token"] != "[fp]" ||
 		p.Configs["rke2"].Config["token"] != "[fp]" || len(p.Runtimes) != 1 || len(p.ManagedFiles) != 5 {
 		t.Errorf("privileged = %+v", p)
 	}
-	none := CollectPrivileged(t.Context(), Sources{Root: fstest.MapFS{}}, nil)
+	for _, f := range p.ManagedFiles {
+		private := f.Path == "/etc/rancher/k3s/config.yaml"
+		if private && (f.SHA256 != "" || f.Size != 0 || len(f.HMAC) != 32) || !private && (f.HMAC != "" || f.SHA256 == "") {
+			t.Errorf("managed file %+v: a root-only file needs a keyed digest and no size; others a plain hash", f)
+		}
+	}
+	none := CollectPrivileged(t.Context(), Sources{Root: fstest.MapFS{}}, Redaction{})
 	if none.Snapshots != nil || none.Configs != nil || len(none.ManagedFiles) != 0 {
 		t.Errorf("empty host = %+v", none)
 	}

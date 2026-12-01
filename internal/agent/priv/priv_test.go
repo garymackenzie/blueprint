@@ -64,12 +64,12 @@ func TestFingerprinter(t *testing.T) {
 func TestServe(t *testing.T) {
 	t.Parallel()
 	root := fstest.MapFS{
-		"etc/rancher/k3s/config.yaml": {Data: []byte("token: K10secret\nnode-label: [a]\n")},
+		"etc/rancher/k3s/config.yaml": {Data: []byte("token: K10secret\nnode-label: [a]\n"), Mode: 0o600},
 		"etc/chrony.conf":             {Data: []byte("pool x\n")},
 	}
 	dir := t.TempDir()
 	var out bytes.Buffer
-	if err := Serve(t.Context(), &out, osinv.Sources{Root: root, ManagedPaths: []string{"etc/chrony.conf"}}, dir); err != nil {
+	if err := Serve(t.Context(), &out, osinv.Sources{Root: root, ManagedPaths: []string{"etc/chrony.conf", "etc/rancher/k3s/config.yaml"}}, dir); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(out.String(), "K10secret") {
@@ -80,8 +80,13 @@ func TestServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	tok, _ := p.Configs["k3s"].Config["token"].(string)
-	if !strings.HasPrefix(tok, "[redacted hmac:") || len(p.ManagedFiles) != 1 {
+	if !strings.HasPrefix(tok, "[redacted hmac:") || len(p.ManagedFiles) != 2 {
 		t.Errorf("report = %+v", p)
+	}
+	for _, f := range p.ManagedFiles { // sorted: chrony.conf, then the k3s config
+		if f.Path == "/etc/rancher/k3s/config.yaml" && (f.SHA256 != "" || f.Size != 0 || f.HMAC == "") {
+			t.Errorf("the root-only k3s config got a plain hash or size: %+v", f)
+		}
 	}
 	if err := Serve(t.Context(), &out, osinv.Sources{Root: root}, "/does/not/exist"); err == nil {
 		t.Error("served without a salt")

@@ -147,10 +147,14 @@ type Unit struct {
 }
 
 // ManagedFile is a file reported by hash: never its contents, which may hold
-// credentials (a k3s token, say).
+// credentials (a k3s token, say). A file that isn't world-readable, hashed by
+// the privileged helper, gets a salted HMAC and no size instead: its plain
+// hash would let anyone who sees the report test guesses at the secrets in
+// it, offline (ADR-0013).
 type ManagedFile struct {
 	Path   string `json:"path"`
 	SHA256 string `json:"sha256,omitempty"`
+	HMAC   string `json:"hmac,omitempty"`
 	Mode   string `json:"mode,omitempty"`
 	Size   int64  `json:"size,omitempty"`
 	Error  string `json:"error,omitempty"` // why it couldn't be hashed

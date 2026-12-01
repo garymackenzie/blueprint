@@ -3,6 +3,7 @@ package osinv
 import (
 	"context"
 	"errors"
+	"hash"
 	"io/fs"
 	"sort"
 )
@@ -39,9 +40,17 @@ type PrivilegedSource interface {
 // what it can read itself.
 var ErrNoHelper = errors.New("no privileged helper installed")
 
+// Redaction is how the helper hides secrets: Fingerprint replaces secret
+// config values, NewMAC digests files that aren't world-readable (nil: plain
+// redaction and plain hashes, for tests).
+type Redaction struct {
+	Fingerprint func(string) string
+	NewMAC      func() hash.Hash
+}
+
 // CollectPrivileged reads the privileged sections (run by the helper, as
-// root). fingerprint replaces secret config values (nil: plain redaction).
-func CollectPrivileged(ctx context.Context, src Sources, fingerprint func(string) string) *Privileged {
+// root).
+func CollectPrivileged(ctx context.Context, src Sources, red Redaction) *Privileged {
 	if src.ManagedPaths == nil {
 		src.ManagedPaths = DefaultManagedPaths
 	}
@@ -58,14 +67,14 @@ func CollectPrivileged(ctx context.Context, src Sources, fingerprint func(string
 				continue
 			}
 		}
-		cfg, cerr := readConfig(src.Root, dist.config, fingerprint)
+		cfg, cerr := readConfig(src.Root, dist.config, red.Fingerprint)
 		if p.Configs == nil {
 			p.Configs = map[string]DistConfig{}
 		}
 		p.Configs[dist.name] = DistConfig{Config: cfg, Error: cerr}
 		d.runtime(ctx, inv, "containerd", dist.containerd)
 	}
-	p.ManagedFiles = managedFiles(src.Root, src.ManagedPaths)
+	p.ManagedFiles = managedFiles(src.Root, src.ManagedPaths, red.NewMAC)
 	p.Runtimes = inv.Runtimes
 	p.Unavailable = inv.Unavailable
 	return p

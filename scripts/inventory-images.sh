@@ -48,7 +48,7 @@ for c in "${cases[@]}"; do
      chmod 600 /etc/rancher/k3s/config.yaml && BP_MANAGED_PATHS=/etc/rancher/k3s/config.yaml /bp-agent priv')"
   if grep -q K10ci-secret <<<"${priv}"; then echo "the helper leaked the k3s token" >&2; exit 1; fi
   jq -e '.version == 1 and (.configs.k3s.config.token | test("^\\[redacted hmac:[0-9a-f]{16}\\]$"))
-    and .configs.k3s.config["node-label"] == ["ci"] and (.managedFiles[0].sha256 | length == 64)' <<<"${priv}" >/dev/null ||
+    and .configs.k3s.config["node-label"] == ["ci"] and (.managedFiles[0].hmac | length == 32) and (.managedFiles[0].sha256 == null) and (.managedFiles[0].size == null)' <<<"${priv}" >/dev/null ||
     { echo "unexpected helper report: ${priv}" >&2; exit 1; }
   echo "helper: token $(jq -r .configs.k3s.config.token <<<"${priv}")"
   summary+="

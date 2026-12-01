@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"path"
@@ -56,7 +57,7 @@ func (d *driver) Inventory(ctx context.Context) *Inventory {
 	inv.Sysctls = configuredSysctls(root)
 	d.units(ctx, inv)
 	if priv == nil {
-		inv.ManagedFiles = managedFiles(root, d.src.ManagedPaths)
+		inv.ManagedFiles = managedFiles(root, d.src.ManagedPaths, nil)
 	}
 	d.kubernetes(ctx, inv, priv == nil)
 	if priv != nil {
@@ -195,7 +196,10 @@ func (d *driver) units(ctx context.Context, inv *Inventory) {
 // maxHashed bounds the size of a managed file that is hashed.
 const maxHashed = 64 << 20
 
-func managedFiles(root fs.FS, patterns []string) []ManagedFile {
+// managedFiles hashes the files matching patterns. With newMAC set (the
+// privileged helper), a file that isn't world-readable gets a keyed digest
+// and no size.
+func managedFiles(root fs.FS, patterns []string, newMAC func() hash.Hash) []ManagedFile {
 	seen := map[string]bool{}
 	var out []ManagedFile
 	for _, pat := range patterns {
@@ -208,14 +212,14 @@ func managedFiles(root fs.FS, patterns []string) []ManagedFile {
 				continue
 			}
 			seen[p] = true
-			out = append(out, hashFile(root, p))
+			out = append(out, hashFile(root, p, newMAC))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out
 }
 
-func hashFile(root fs.FS, p string) ManagedFile {
+func hashFile(root fs.FS, p string, newMAC func() hash.Hash) ManagedFile {
 	mf := ManagedFile{Path: "/" + p}
 	fi, err := fs.Stat(root, p)
 	if err != nil {
@@ -237,12 +241,21 @@ func hashFile(root fs.FS, p string) ManagedFile {
 		return mf
 	}
 	defer func() { _ = f.Close() }()
+	private := newMAC != nil && fi.Mode().Perm()&0o004 == 0
 	h := sha256.New()
+	if private {
+		h = newMAC()
+	}
 	if _, err := io.Copy(h, io.LimitReader(f, maxHashed)); err != nil {
 		mf.Error = errText(err)
 		return mf
 	}
-	mf.SHA256 = hex.EncodeToString(h.Sum(nil))
+	sum := hex.EncodeToString(h.Sum(nil))
+	if private {
+		mf.HMAC, mf.Size = sum[:32], 0
+	} else {
+		mf.SHA256 = sum
+	}
 	return mf
 }
 

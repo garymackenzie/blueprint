@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"net"
@@ -90,7 +91,10 @@ func Serve(ctx context.Context, w io.Writer, src osinv.Sources, stateDir string)
 	if err != nil {
 		return err
 	}
-	p := osinv.CollectPrivileged(ctx, src, Fingerprinter(salt))
+	p := osinv.CollectPrivileged(ctx, src, osinv.Redaction{
+		Fingerprint: Fingerprinter(salt),
+		NewMAC:      func() hash.Hash { return hmac.New(sha256.New, salt) },
+	})
 	if err := json.NewEncoder(w).Encode(p); err != nil {
 		return fmt.Errorf("writing privileged report: %w", err)
 	}
