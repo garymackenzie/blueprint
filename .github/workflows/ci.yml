@@ -194,6 +194,17 @@ jobs:
       - if: always()
         run: make dev-fleet-down
 
+  inventory:
+    name: OS inventory (SLE BCI 16, Tumbleweed, Ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: make inventory-images (#24)
+        run: make inventory-images
+
   footprint:
     name: agent footprint (3-node K3s, 200 pods)
     runs-on: ubuntu-latest

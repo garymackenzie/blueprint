@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/protocol"
@@ -47,6 +48,11 @@ type Config struct {
 	// WatchExclude names kinds the cluster agent doesn't watch (ConfigMap,
 	// Pod, ...; the default watches everything in observe.DefaultKinds).
 	WatchExclude []string
+	// InventoryInterval is how often the node agent collects its OS
+	// inventory; ManagedPaths are the files it reports by hash (nil: the
+	// default list, osinv.DefaultManagedPaths).
+	InventoryInterval time.Duration
+	ManagedPaths      []string
 	// HTTPAddr serves /healthz, /readyz and /metrics.
 	HTTPAddr  string
 	LogLevel  string
@@ -93,6 +99,7 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 	fs.StringVar(&c.RegistrationToken, "registration-token", envOr("BP_REGISTRATION_TOKEN", ""), "registration token for first boot [BP_REGISTRATION_TOKEN]")
 	fs.StringVar(&c.HubCAFile, "hub-ca", envOr("BP_HUB_CA", ""), "PEM bundle trusted for the hub certificate, instead of the system roots [BP_HUB_CA]")
 	insecure := envOr("BP_ALLOW_INSECURE_HUB", "false")
+	var interval string // node mode only
 	fs.StringVar(&insecure, "allow-insecure-hub", insecure, "lab only: allow a plain http:// hub URL; the registration token travels unencrypted [BP_ALLOW_INSECURE_HUB]")
 	if mode == agentv1.AgentMode_AGENT_MODE_CLUSTER {
 		fs.StringVar(&c.IdentitySecret, "identity-secret", envOr("BP_IDENTITY_SECRET", "bp-agent-identity"), "Secret holding the agent's key and certificate [BP_IDENTITY_SECRET]")
@@ -104,6 +111,12 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 	}
 	if mode == agentv1.AgentMode_AGENT_MODE_NODE {
 		fs.StringVar(&c.StateDir, "state-dir", envOr("BP_STATE_DIR", "/var/lib/blueprint/identity"), "where the agent keeps its key and certificate [BP_STATE_DIR]")
+		fs.StringVar(&interval, "inventory-interval", envOr("BP_INVENTORY_INTERVAL", "5m"), "how often to collect the OS inventory, at least 1m [BP_INVENTORY_INTERVAL]")
+		c.ManagedPaths = splitList(envOr("BP_MANAGED_PATHS", ""))
+		fs.Func("managed-paths", "comma-separated files (globs) reported by hash, e.g. /etc/chrony.conf,/etc/sysctl.d/*.conf [BP_MANAGED_PATHS]", func(v string) error {
+			c.ManagedPaths = splitList(v)
+			return nil
+		})
 	}
 	fs.StringVar(&c.HTTPAddr, "http-addr", envOr("BP_HTTP_ADDR", defaultAddr), "listen address for health and metrics [BP_HTTP_ADDR]")
 	fs.StringVar(&c.LogLevel, "log-level", envOr("BP_LOG_LEVEL", "info"), "debug|info|warn|error [BP_LOG_LEVEL]")
@@ -120,6 +133,9 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 	var err error
 	if c.AllowInsecureHub, err = strconv.ParseBool(insecure); err != nil {
 		return Config{}, fmt.Errorf("%w: BP_ALLOW_INSECURE_HUB must be true or false, got %q", ErrInvalid, insecure)
+	}
+	if err = c.applyInventory(interval); err != nil {
+		return Config{}, err
 	}
 
 	if mode == agentv1.AgentMode_AGENT_MODE_NODE && c.Identity.Node == "" {
@@ -199,4 +215,19 @@ func splitList(v string) []string {
 		}
 	}
 	return out
+}
+
+// applyInventory validates the node agent's inventory settings.
+func (c *Config) applyInventory(interval string) error {
+	if interval != "" {
+		d, err := time.ParseDuration(interval)
+		if err != nil || d < time.Minute {
+			return fmt.Errorf("%w: the inventory interval must be a duration of at least 1m, got %q", ErrInvalid, interval)
+		}
+		c.InventoryInterval = d
+	}
+	for i, p := range c.ManagedPaths { // globs are relative to the host root
+		c.ManagedPaths[i] = strings.TrimPrefix(p, "/")
+	}
+	return nil
 }

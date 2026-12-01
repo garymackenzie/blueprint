@@ -110,6 +110,10 @@ dev-fleet: ## Dev fleet: compose stack + REAL k3d clusters with the real agent +
 dev-fleet-down: ## Tear down the dev fleet (k3d clusters + compose stack and volumes)
 	./scripts/dev-fleet.sh down
 
+.PHONY: inventory-images
+inventory-images: ## Run bp-agent inventory in SLE BCI 16, Tumbleweed and Ubuntu images; check driver and packages (#24)
+	./scripts/inventory-images.sh
+
 .PHONY: footprint-agent
 footprint-agent: ## Cluster agent footprint on 3-node K3s (k3d) with PODS=200 pods; fails over 50 MiB / 50m
 	./scripts/footprint-agent.sh up

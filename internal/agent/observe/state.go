@@ -185,3 +185,33 @@ func (s *State) Len() int {
 	defer s.mu.Unlock()
 	return len(s.resources)
 }
+
+// Sync makes the state hold rs: new and changed resources are upserted, and
+// any resource not in rs is deleted (a polled source, such as the node
+// agent's OS inventory, reports everything each time), unless retain says to
+// keep it (a section that couldn't be read this time). It returns how many
+// resources changed.
+func (s *State) Sync(rs []*agentv1.Resource, retain func(*agentv1.ResourceKey) bool) int {
+	keep := make(map[resKey]bool, len(rs))
+	changed := 0
+	for _, r := range rs {
+		keep[keyOf(r.GetKey())] = true
+		if s.Upsert(r) {
+			changed++
+		}
+	}
+	s.mu.Lock()
+	var gone []*agentv1.ResourceKey
+	for k, r := range s.resources {
+		if !keep[k] && (retain == nil || !retain(r.GetKey())) {
+			gone = append(gone, r.GetKey())
+		}
+	}
+	s.mu.Unlock()
+	for _, k := range gone {
+		if s.Delete(k) {
+			changed++
+		}
+	}
+	return changed
+}
