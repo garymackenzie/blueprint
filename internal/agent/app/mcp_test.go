@@ -6,30 +6,39 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynfake "k8s.io/client-go/dynamic/fake"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/config"
 	"github.com/garymackenzie/blueprint/internal/agent/observe"
+	"github.com/garymackenzie/blueprint/internal/agent/observe/k8s"
 	"github.com/garymackenzie/blueprint/internal/agent/tools"
 	"github.com/garymackenzie/blueprint/internal/agent/tunnel"
 )
 
 func TestToolServerPerMode(t *testing.T) {
 	t.Parallel()
+	watcher := &k8s.Watcher{Dynamic: dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{eventsGVR: "EventList"})}
 	tests := []struct {
+		name       string
 		mode       agentv1.AgentMode
+		watcher    *k8s.Watcher
 		neverWrite bool
 		want       []string
 		wantCaps   []string
 	}{
-		{agentv1.AgentMode_AGENT_MODE_CLUSTER, false, []string{"get_cluster_info"}, []string{tools.CapabilityMCP}},
-		{agentv1.AgentMode_AGENT_MODE_NODE, true, []string{"get_node_inventory"}, []string{tools.CapabilityMCP, tools.CapabilityWriteLocked}},
+		{"cluster", agentv1.AgentMode_AGENT_MODE_CLUSTER, watcher, false, []string{"get_cluster_info", "get_events", "get_resources"}, []string{tools.CapabilityMCP}},
+		{"cluster without a watch", agentv1.AgentMode_AGENT_MODE_CLUSTER, nil, false, []string{"get_cluster_info", "get_resources"}, []string{tools.CapabilityMCP}},
+		{"node", agentv1.AgentMode_AGENT_MODE_NODE, nil, true, []string{"get_node_inventory"}, []string{tools.CapabilityMCP, tools.CapabilityWriteLocked}},
 	}
 	for _, tc := range tests {
-		t.Run(tc.mode.String(), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tun := &tunnel.Client{}
-			srv, err := toolServer(config.Config{Mode: tc.mode, MCPNeverAllowWrite: tc.neverWrite}, observe.NewState(), tun, slog.New(slog.DiscardHandler))
+			srv, err := toolServer(config.Config{Mode: tc.mode, MCPNeverAllowWrite: tc.neverWrite}, observe.NewState(), tc.watcher, tun, slog.New(slog.DiscardHandler))
 			if err != nil {
 				t.Fatal(err)
 			}

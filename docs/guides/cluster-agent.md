@@ -61,7 +61,15 @@ A misspelt name stops the agent at start-up with an error, rather than being sil
 
 ## Tools the hub can call
 
-Besides reporting, the agent answers questions from the hub over its own connection ([ADR-0016](../adr/0016-mcp-tools-over-the-tunnel.md)). The hub never connects in. So far: `get_cluster_info` (versions, distribution, node readiness, CNI health, resource counts), answered from what the agent already watches. Pod logs, events and resource queries follow, along with the hub API and CLI to call them.
+Besides reporting, the agent answers questions from the hub over its own connection ([ADR-0016](../adr/0016-mcp-tools-over-the-tunnel.md)). The hub never connects in. So far:
+
+| Tool | What it answers |
+|---|---|
+| `get_cluster_info` | Versions, distribution, node readiness, CNI health, resource counts |
+| `get_resources` | Objects of one kind, filtered by namespace, name and labels (`app=web,tier=front`), paged; from what the agent already watches |
+| `get_events` | Recent events, most recent first, filtered by namespace, object and Warning/Normal; messages redacted on the agent |
+
+Pod logs follow, along with the hub API and CLI to call them.
 
 Which tools are on is set on the hub; only read-only tools are on by default. To lock read-write tools off on this cluster whatever the hub says: `--set mcp.neverAllowWrite=true`.
 

@@ -110,7 +110,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 
 	var mcpServer *tools.Server
 	if state != nil {
-		if mcpServer, err = toolServer(cfg, state, tun, log); err != nil {
+		if mcpServer, err = toolServer(cfg, state, watcher, tun, log); err != nil {
 			_ = ln.Close()
 			return err
 		}
