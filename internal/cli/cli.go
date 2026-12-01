@@ -40,6 +40,15 @@ Machine registration (ADR-0008):
   bp agents revoke --fleet F --site S       stop an agent renewing; frees its identity
          [--cluster C] [--node N]             for a replacement machine
 
+Fleet (#27):
+  bp login [--hub URL]                      save the hub and a token (asked for, not echoed)
+  bp logout                                 forget them
+  bp sites list [--fleet F] [--search Q]    sites with status and agent counts
+         [--status online|degraded|offline|unknown] [--limit 50] [-o json]
+  bp site get FLEET/SITE [-o json]          a site's agents: status, last heard, sync
+  bp node inventory FLEET/SITE/NODE         what a node agent reports: OS, packages,
+         [--layer os|kubernetes|N] [--kind K] [--search Q] [--limit 500] [-o json]
+
 Access (ADR-0014; the first admin token: bp-hub admin-token create):
   bp api-token create --name N              create an API token for a person or tool
          [--role viewer|operator|approver|admin] [--fleet F,G] [--expires-in 720h]
@@ -50,23 +59,28 @@ Access (ADR-0014; the first admin token: bp-hub admin-token create):
 Other:
   bp version
 
-Global flags (or environment):
-  --hub URL      hub admin API address [BP_HUB_API_URL, default http://localhost:8080]
-  --token TOKEN  admin API token [BP_API_TOKEN]
+Global flags (or environment; otherwise what bp login saved):
+  --hub URL      hub API address [BP_HUB_API_URL, default http://localhost:8080]
+  --token TOKEN  API token [BP_API_TOKEN]
 `
 
 // env is how commands reach their inputs and outputs.
 type env struct {
-	ctx context.Context
-	out io.Writer
-	hub *client
-	now func() time.Time
+	ctx    context.Context
+	in     io.Reader
+	out    io.Writer
+	hub    *client
+	now    func() time.Time
+	getenv func(string) string
+	// hubFromFlag says whether --hub or BP_HUB_API_URL chose the hub (not
+	// the saved credentials or the default).
+	hubFromFlag bool
 }
 
 // Run executes bp with args (without the program name) and returns the exit
 // code: 0 success, 1 failure, 2 usage error.
-func Run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
-	err := run(ctx, args, stdout, getenv)
+func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
+	err := run(ctx, args, stdin, stdout, getenv)
 	switch {
 	case err == nil:
 		return 0
@@ -82,7 +96,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	}
 }
 
-func run(ctx context.Context, args []string, stdout io.Writer, getenv func(string) string) error {
+func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, getenv func(string) string) error {
 	def := func(key, d string) string {
 		if v := getenv(key); v != "" {
 			return v
@@ -91,7 +105,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, getenv func(strin
 	}
 	fs := flag.NewFlagSet("bp", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	hub := fs.String("hub", def("BP_HUB_API_URL", "http://localhost:8080"), "")
+	hub := fs.String("hub", def("BP_HUB_API_URL", ""), "")
 	token := fs.String("token", def("BP_API_TOKEN", ""), "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -103,15 +117,41 @@ func run(ctx context.Context, args []string, stdout io.Writer, getenv func(strin
 	if len(rest) == 0 || rest[0] == "help" {
 		return flag.ErrHelp
 	}
-	e := env{ctx: ctx, out: stdout, now: time.Now, hub: &client{base: strings.TrimRight(*hub, "/"), token: *token}}
+	hubFromFlag := *hub != ""
+	base, tok := resolveHub(*hub, *token, getenv)
+	e := env{
+		ctx: ctx, in: stdin, out: stdout, now: time.Now, getenv: getenv, hubFromFlag: hubFromFlag,
+		hub: &client{base: base, token: tok},
+	}
+	return dispatch(e, rest)
+}
 
+// resolveHub picks the hub and token: flags and environment win; then what
+// bp login saved (its token only for the hub it was saved for); then
+// localhost.
+func resolveHub(hub, token string, getenv func(string) string) (string, string) {
+	if saved, err := loadCredentials(getenv); err == nil {
+		if hub == "" {
+			hub = saved.Hub
+		}
+		if token == "" && strings.TrimRight(hub, "/") == strings.TrimRight(saved.Hub, "/") {
+			token = saved.Token
+		}
+	}
+	if hub == "" {
+		hub = "http://localhost:8080"
+	}
+	return strings.TrimRight(hub, "/"), token
+}
+
+func dispatch(e env, rest []string) error {
 	cmd, sub := rest[0], ""
 	if len(rest) > 1 {
 		sub = rest[1]
 	}
 	switch {
 	case cmd == "version" || cmd == "--version":
-		_, err := fmt.Fprintln(stdout, "bp", version.Get())
+		_, err := fmt.Fprintln(e.out, "bp", version.Get())
 		return err
 	case cmd == "ca" && sub == "init":
 		return caInit(e, rest[2:])
@@ -137,6 +177,16 @@ func run(ctx context.Context, args []string, stdout io.Writer, getenv func(strin
 		return apiTokenRevoke(e, rest[2:])
 	case cmd == "whoami":
 		return whoami(e, rest[1:])
+	case cmd == "login":
+		return login(e, rest[1:])
+	case cmd == "logout":
+		return logout(e, rest[1:])
+	case cmd == "sites" && sub == "list":
+		return sitesList(e, rest[2:])
+	case cmd == "site" && sub == "get":
+		return siteGet(e, rest[2:])
+	case cmd == "node" && sub == "inventory":
+		return nodeInventory(e, rest[2:])
 	default:
 		return fmt.Errorf("%w: unknown command %q", ErrUsage, strings.TrimSpace(cmd+" "+sub))
 	}

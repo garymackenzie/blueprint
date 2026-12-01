@@ -48,7 +48,7 @@ func runBP(t *testing.T, hub *fakeHub, args ...string) (int, string, string) {
 	t.Cleanup(srv.Close)
 	env := map[string]string{"BP_HUB_API_URL": srv.URL, "BP_API_TOKEN": "tok"}
 	var out, errOut bytes.Buffer
-	code := Run(context.Background(), args, &out, &errOut, func(k string) string { return env[k] })
+	code := Run(context.Background(), args, strings.NewReader(""), &out, &errOut, func(k string) string { return env[k] })
 	return code, out.String(), errOut.String()
 }
 
@@ -127,7 +127,7 @@ func TestHubErrors(t *testing.T) {
 		t.Fatalf("non-JSON error: %d %q", code, errOut)
 	}
 	var out, stderr bytes.Buffer
-	code = Run(context.Background(), []string{"--hub", "http://127.0.0.1:1", "token", "revoke", "x"}, &out, &stderr, func(string) string { return "" })
+	code = Run(context.Background(), []string{"--hub", "http://127.0.0.1:1", "token", "revoke", "x"}, strings.NewReader(""), &out, &stderr, func(string) string { return "" })
 	if code != 1 || !strings.Contains(stderr.String(), "contacting hub") {
 		t.Fatalf("unreachable: %d %q", code, stderr.String())
 	}
