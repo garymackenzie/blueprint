@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"google.golang.org/protobuf/proto"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/protocol"
@@ -277,12 +278,110 @@ func TestRedactHelpers(t *testing.T) {
 	}
 	for _, tc := range []struct{ in, want []any }{
 		{[]any{"--secret-file=/x", 7, "run"}, []any{"--secret-file=" + Redacted, 7, "run"}},
-		{[]any{"--token", "--verbose"}, []any{"--token", "--verbose"}}, // a flag follows: nothing to blank
+		{[]any{"--token", "-abc"}, []any{"--token", Redacted}}, // a credential can start with "-"
+		{[]any{"--dsn", "u:p@tcp(db)/x"}, []any{"--dsn", Redacted}},
 		{[]any{"mysecretvalue"}, []any{Redacted}},
 		{[]any{"--token", "abc", "serve"}, []any{"--token", Redacted, "serve"}},
 	} {
 		if d := cmp.Diff(tc.want, redactArgs(tc.in)); d != "" {
 			t.Errorf("%v (-want +got):\n%s", tc.in, d)
 		}
+	}
+}
+
+func TestFlushBoundsDeltaSize(t *testing.T) {
+	t.Parallel()
+	s := NewState()
+	pad := strings.Repeat("y", 100<<10)
+	var all []*agentv1.Resource
+	for i := range 15 { // ~1.5 MiB of changes
+		r := res(string(rune('a'+i)), "1")
+		r.Json = []byte(`{"p":"` + pad + `"}`)
+		all = append(all, r)
+		s.Upsert(r)
+	}
+	deltas := 0
+	for d := s.Flush(); d != nil; d = s.Flush() {
+		deltas++
+		if d.GetGeneration() != d.GetBaseGeneration()+1 || proto.Size(d) > MaxChunkBytes+(64<<10) {
+			t.Fatalf("delta %d: gen %d->%d, %d bytes", deltas, d.GetBaseGeneration(), d.GetGeneration(), proto.Size(d))
+		}
+		// After each partial flush, the reported hash is that of exactly
+		// what has been flushed so far.
+		gen, hash := s.Version()
+		if gen != uint64(deltas) || len(hash) != 32 {
+			t.Fatalf("version after delta %d: %d", deltas, gen)
+		}
+	}
+	if deltas < 3 {
+		t.Fatalf("1.5 MiB of changes in %d deltas", deltas)
+	}
+	if _, hash := s.Version(); string(hash) != string(protocol.HashOf(all).Bytes()) {
+		t.Fatal("hash after all deltas differs from the full state")
+	}
+	// A partial flush followed by a delete keeps the hash right.
+	s.Delete(all[0].GetKey())
+	s.Flush()
+	if _, hash := s.Version(); string(hash) != string(protocol.HashOf(all[1:]).Bytes()) {
+		t.Fatal("hash after a delete")
+	}
+}
+
+func TestSanitizeAndAnnotations(t *testing.T) {
+	t.Parallel()
+	// NUL anywhere is replaced (Postgres refuses it; one object would block
+	// the agent's whole state); URL credentials are redacted everywhere.
+	pod := kind(t, "Pod")
+	r, err := pod.Report(map[string]any{
+		"metadata": map[string]any{"name": "p", "namespace": "n", "annotations": map[string]any{
+			"note":                    "bad\x00value",
+			"kapp.k14s.io/original":   strings.Repeat("z", 1000),
+			"example.com/db-password": "hunter2",
+			"k3s.io/node-args":        `["server","--token","K10abc","--datastore-endpoint=mysql://u:pw@tcp(db)/k3s"]`,
+			"k3s.io/node-env":         `{"K3S_TOKEN":"K10abc"}`,
+			"example.com/repo":        "https://user:pw@charts.example.com",
+		}},
+		"spec": map[string]any{"containers": []any{map[string]any{"name": "c", "image": "i", "args": []any{"--endpoint=redis://:pw@host:6379"}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := string(r.GetJson())
+	for _, leak := range []string{"\\u0000", "hunter2", "K10abc", "u:pw", ":pw@", "user:pw", "zzzzzzzzzz"} {
+		if strings.Contains(raw, leak) {
+			t.Errorf("report contains %q: %s", leak, raw)
+		}
+	}
+	for _, kept := range []string{"bad\uFFFDvalue", "[omitted: 1000 bytes]", "--datastore-endpoint=", "charts.example.com"} {
+		if !strings.Contains(raw, kept) {
+			t.Errorf("report lacks %q: %s", kept, raw)
+		}
+	}
+	// Restricted objects (metadata-only kinds, ConfigMaps outside the
+	// allowlist) report no annotations at all.
+	cm, _ := kind(t, "ConfigMap").Report(map[string]any{"metadata": map[string]any{
+		"name": "x", "namespace": "n",
+		"annotations": map[string]any{"copy": `{"data":{"pw":"s"}}`},
+	}, "data": map[string]any{"pw": "s"}})
+	if strings.Contains(string(cm.GetJson()), "copy") {
+		t.Errorf("restricted object kept annotations: %s", cm.GetJson())
+	}
+	// StorageClass literal credentials are redacted; secret references kept.
+	sc, _ := kind(t, "StorageClass").Report(map[string]any{
+		"metadata": map[string]any{"name": "s"}, "provisioner": "p",
+		"parameters": map[string]any{"restuserkey": "x", "password": "p1", "csi.storage.k8s.io/node-stage-secret-name": "ref", "fsType": "ext4"},
+	})
+	if strings.Contains(string(sc.GetJson()), "p1") || !strings.Contains(string(sc.GetJson()), "ref") || !strings.Contains(string(sc.GetJson()), "ext4") {
+		t.Errorf("storageclass params: %s", sc.GetJson())
+	}
+	// Malformed node annotations are redacted entirely.
+	if redactAnnotation("rke2.io/node-args", "not json") != Redacted || redactAnnotation("rke2.io/node-env", "x") != Redacted {
+		t.Error("malformed node annotations")
+	}
+	if got := cleanString("--database-url=postgres://admin:S3cr3t@db:5432/app"); got != "--database-url=postgres://[redacted]@db:5432/app" {
+		t.Errorf("URL credentials in an argument: %q", got)
+	}
+	if sanitize(42) != 42 || redactSecretishKeys("x") != "x" {
+		t.Error("non-maps")
 	}
 }

@@ -37,6 +37,7 @@ type State struct {
 	resources map[resKey]*agentv1.Resource
 	live      protocol.StateHash // hash of resources, pending changes included
 	flushed   protocol.StateHash // hash at generation gen
+	flushedRV map[resKey]string  // resource versions at generation gen
 	gen       uint64
 	pending   map[resKey]*agentv1.Change
 	order     []resKey // pending keys in first-change order
@@ -44,7 +45,7 @@ type State struct {
 
 // NewState returns an empty State at generation 0.
 func NewState() *State {
-	return &State{resources: map[resKey]*agentv1.Resource{}, pending: map[resKey]*agentv1.Change{}}
+	return &State{resources: map[resKey]*agentv1.Resource{}, pending: map[resKey]*agentv1.Change{}, flushedRV: map[resKey]string{}}
 }
 
 func (s *State) note(k resKey, c *agentv1.Change) {
@@ -89,8 +90,9 @@ func (s *State) Delete(key *agentv1.ResourceKey) bool {
 	return true
 }
 
-// Flush returns the pending changes as one delta at the next generation, or
-// nil if there are none.
+// Flush returns pending changes as one delta at the next generation, or nil
+// if there are none. A delta holds at most MaxChunkBytes of changes (frames
+// stay under 1 MiB, ADR-0007); call Flush again until it returns nil.
 func (s *State) Flush() *agentv1.StateDelta {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -98,17 +100,46 @@ func (s *State) Flush() *agentv1.StateDelta {
 		return nil
 	}
 	d := &agentv1.StateDelta{BaseGeneration: s.gen, Generation: s.gen + 1}
+	size, n := 0, 0
 	for _, k := range s.order {
-		d.Changes = append(d.Changes, s.pending[k])
+		c := s.pending[k]
+		cs := proto.Size(c)
+		if n > 0 && size+cs > MaxChunkBytes {
+			break
+		}
+		d.Changes = append(d.Changes, c)
+		size += cs
+		n++
+		s.markFlushed(k, c)
+		delete(s.pending, k)
 	}
-	s.advance()
+	s.order = s.order[n:]
+	s.gen++
 	return d
 }
 
-// advance moves to the next generation with no pending changes.
+// markFlushed applies a change to the hash and versions at the flushed
+// generation.
+func (s *State) markFlushed(k resKey, c *agentv1.Change) {
+	if old, ok := s.flushedRV[k]; ok {
+		s.flushed.Remove(c.GetResource().GetKey(), old)
+		delete(s.flushedRV, k)
+	}
+	if c.GetOp() == agentv1.Change_OP_UPSERT {
+		rv := c.GetResource().GetResourceVersion()
+		s.flushed.Add(c.GetResource().GetKey(), rv)
+		s.flushedRV[k] = rv
+	}
+}
+
+// advance moves to the next generation with every change included.
 func (s *State) advance() {
 	s.gen++
 	s.flushed = s.live
+	s.flushedRV = make(map[resKey]string, len(s.resources))
+	for k, r := range s.resources {
+		s.flushedRV[k] = r.GetResourceVersion()
+	}
 	s.pending = map[resKey]*agentv1.Change{}
 	s.order = nil
 }

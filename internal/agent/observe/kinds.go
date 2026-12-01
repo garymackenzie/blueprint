@@ -51,8 +51,8 @@ func (k Kind) Report(obj map[string]any) (*agentv1.Resource, error) {
 	if k.Normalize != nil {
 		body = k.Normalize(obj)
 	}
-	body["metadata"] = trimMetadata(meta)
-	raw, err := json.Marshal(body) // map keys sorted: same content, same bytes
+	body["metadata"] = trimMetadata(meta, k.Normalize == nil || (k.Kind == "ConfigMap" && !ConfigMapAllowlist[ns+"/"+name]))
+	raw, err := json.Marshal(sanitize(body)) // map keys sorted: same content, same bytes
 	if err != nil {
 		return nil, fmt.Errorf("encoding %s %s: %w", k.Kind, name, err)
 	}
@@ -66,19 +66,25 @@ func (k Kind) Key(namespace, name string) *agentv1.ResourceKey {
 }
 
 // trimMetadata keeps identifying metadata and drops managed fields, noisy
-// annotations and anything not useful for drift.
-func trimMetadata(meta map[string]any) map[string]any {
+// annotations and anything not useful for drift. Annotation values are
+// redacted (redactAnnotation); restricted drops them altogether (objects
+// whose contents are deliberately not reported, where an annotation copy of
+// the object would leak them).
+func trimMetadata(meta map[string]any, restricted bool) map[string]any {
 	out := map[string]any{}
 	for _, f := range []string{"name", "namespace", "uid", "labels", "generation", "creationTimestamp", "deletionTimestamp"} {
 		if v, ok := meta[f]; ok {
 			out[f] = v
 		}
 	}
-	if ann, ok := meta["annotations"].(map[string]any); ok {
+	if ann, ok := meta["annotations"].(map[string]any); ok && !restricted {
 		kept := map[string]any{}
 		for k, v := range ann {
-			if !droppedAnnotations[k] {
-				kept[k] = v
+			if droppedAnnotations[k] {
+				continue
+			}
+			if s, isString := v.(string); isString {
+				kept[k] = redactAnnotation(k, s)
 			}
 		}
 		if len(kept) > 0 {
@@ -164,7 +170,8 @@ func normalizePod(obj map[string]any) map[string]any {
 		var out []any
 		for _, c := range cs {
 			s := pick(c, "name", "image", "imageID", "ready", "started", "restartCount")
-			if st, ok := get(c.(map[string]any), "state").(map[string]any); ok {
+			cm, _ := c.(map[string]any)
+			if st, ok := get(cm, "state").(map[string]any); ok {
 				for state, detail := range st { // running | waiting | terminated, with its reason
 					s["state"] = state
 					if r := pick(detail, "reason"); len(r) > 0 {
@@ -251,8 +258,12 @@ func normalizeSpecStatus(specFields, statusFields []string) func(map[string]any)
 	}
 }
 
-func normalizeTopLevel(fields ...string) func(map[string]any) map[string]any {
-	return func(obj map[string]any) map[string]any { return pick(obj, fields...) }
+func normalizeStorageClass(obj map[string]any) map[string]any {
+	out := pick(obj, "provisioner", "reclaimPolicy", "volumeBindingMode", "allowVolumeExpansion")
+	if p, ok := obj["parameters"]; ok {
+		out["parameters"] = redactSecretishKeys(p) // some provisioners take literal credentials here
+	}
+	return out
 }
 
 func normalizeCRD(obj map[string]any) map[string]any {
@@ -279,7 +290,7 @@ func DefaultKinds() []Kind {
 		{Version: "v1", Resource: "configmaps", Kind: "ConfigMap", Layer: cni, Normalize: normalizeConfigMap},
 		{
 			Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses", Kind: "StorageClass", Layer: cni,
-			Normalize: normalizeTopLevel("provisioner", "reclaimPolicy", "volumeBindingMode", "allowVolumeExpansion", "parameters"),
+			Normalize: normalizeStorageClass,
 		},
 		{
 			Group: "storage.k8s.io", Version: "v1", Resource: "csidrivers", Kind: "CSIDriver", Layer: cni,
