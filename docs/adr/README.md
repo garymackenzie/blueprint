@@ -12,5 +12,6 @@
 | [0008](0008-agent-identity-and-pki.md) | Agent identity, PKI and enrolment | accepted |
 | [0009](0009-agent-tunnel-and-gateway.md) | Agent tunnel and gateway | accepted |
 | [0010](0010-observed-state-store.md) | Store observed state in Postgres, fed through JetStream, kept honest by a set hash | accepted |
+| [0011](0011-cluster-agent-kubernetes-watch.md) | Watch the cluster with client-go informers that cache only what is reported | accepted |
 
 New ADR: copy [`0000-template.md`](0000-template.md), take the next number, add a row here.

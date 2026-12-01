@@ -15,6 +15,8 @@ import (
 	"os/signal"
 	"syscall"
 
+	"k8s.io/klog/v2"
+
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/app"
 	"github.com/garymackenzie/blueprint/internal/agent/config"
@@ -74,6 +76,8 @@ func run(args []string) int {
 	}
 	// Rate-limit everything below error level to protect SD cards (PLAN §3.9).
 	log := slog.New(logging.RateLimit(base.Handler(), cfg.LogRate, cfg.LogBurst))
+	// client-go (cluster mode) logs through klog: route it here, rate-limited too.
+	klog.SetSlogLogger(log.With("component", "client-go"))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

@@ -55,6 +55,17 @@ linters:
               desc: agents have no database; hub-only dependency
             - pkg: github.com/prometheus/client_golang
               desc: too heavy for the agent footprint budget; use hand-rolled exposition
+            # ADR-0011: these link every typed Kubernetes API into the agent (+18 MB).
+            - pkg: k8s.io/client-go/informers
+              desc: build informers from tools/cache and the dynamic/metadata clients (ADR-0011)
+            - pkg: k8s.io/client-go/dynamic/dynamicinformer
+              desc: build informers from tools/cache and the dynamic client (ADR-0011)
+            - pkg: k8s.io/client-go/metadata/metadatainformer
+              desc: build informers from tools/cache and the metadata client (ADR-0011)
+            - pkg: k8s.io/client-go/kubernetes
+              desc: typed clientsets link every Kubernetes API; use the dynamic client (ADR-0011)
+            - pkg: k8s.io/client-go/discovery
+              desc: links every typed Kubernetes API; use one GET per group (ADR-0011)
         # ADR-0003: deterministic packages never call a model.
         deterministic-core:
           files:

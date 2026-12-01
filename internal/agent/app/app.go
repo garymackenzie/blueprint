@@ -1,5 +1,7 @@
 // Package app runs a bp-agent in node or cluster mode: health and metrics
-// endpoints now; the tunnel (#20) and state sync (#23, #24) plug in later.
+// endpoints, registration, the tunnel to the hub and, in cluster mode, the
+// read-only watch of the cluster whose state it reports (#23). Node state
+// sync (#24) plugs in later.
 package app
 
 import (
@@ -22,6 +24,8 @@ import (
 	"github.com/garymackenzie/blueprint/internal/agent/config"
 	"github.com/garymackenzie/blueprint/internal/agent/identity"
 	"github.com/garymackenzie/blueprint/internal/agent/metrics"
+	"github.com/garymackenzie/blueprint/internal/agent/observe"
+	"github.com/garymackenzie/blueprint/internal/agent/observe/k8s"
 	"github.com/garymackenzie/blueprint/internal/agent/tunnel"
 	"github.com/garymackenzie/blueprint/internal/version"
 )
@@ -86,10 +90,32 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		BaseContext:       func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
 	}
 
+	var watcher *k8s.Watcher
+	var state *observe.State
+	if mgr != nil && cfg.Mode == agentv1.AgentMode_AGENT_MODE_CLUSTER {
+		state = observe.NewState()
+		if watcher, err = clusterWatcher(state, log); err != nil {
+			_ = ln.Close()
+			return err
+		}
+		tun.State = state
+	}
+
 	g, gctx := errgroup.WithContext(ctx)
 	if mgr != nil {
 		g.Go(func() error { return runIdentity(gctx, mgr, log) })
-		g.Go(func() error { return tun.Run(gctx) })
+		g.Go(func() error {
+			if watcher != nil {
+				// The hub replaces its copy with the first snapshot: don't
+				// send one of a half-listed cluster.
+				waitSynced(gctx, watcher.Synced, initialSyncTimeout, log)
+			}
+			return tun.Run(gctx)
+		})
+	}
+	if watcher != nil {
+		g.Go(func() error { return watcher.Run(gctx) })
+		g.Go(func() error { return flushLoop(gctx, state, tun, flushInterval, log) })
 	}
 	g.Go(func() error {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {

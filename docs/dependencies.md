@@ -12,13 +12,13 @@ Adding a dependency means adding a row here, with a justification, in the same P
 | `github.com/google/go-cmp` | tests | Readable diffs in table tests |
 | `github.com/coder/websocket` v1.8.15 | agent, hub | Agent tunnel (ADR-0009): small, context-aware, permessage-deflate without context takeover |
 | `github.com/nats-io/nats.go` v1.56.0 | hub only | Agent events and routing across gateway replicas, JetStream KV (ADR-0004, ADR-0009); the official client, pure Go |
+| `k8s.io/client-go`, `k8s.io/apimachinery` v0.37.2 (and `k8s.io/klog/v2`, client-go's logger, routed to `slog`) | cluster agent | Read-only cluster watch (ADR-0011): informers built from `tools/cache` plus the dynamic and metadata clients; never `informers`, `kubernetes` or `discovery`, which link every typed API (+18 MB) |
 | `golang.org/x/crypto` (`acme/autocert`) v0.59.0 | hub only | Let's Encrypt for the hub certificate (ADR-0008 `letsencrypt` mode): the Go team's ACME client, TLS-ALPN-01, no CGO |
 
 ## Pre-approved for upcoming phases (add a row when first used)
 
 | Module | Phase | Why |
 |---|---|---|
-| `k8s.io/client-go`, `k8s.io/apimachinery` | P1 | Informers, server-side apply |
 | `github.com/modelcontextprotocol/go-sdk` | P1 | Official MCP SDK (custom tunnel transport) |
 | `github.com/klauspost/compress` (zstd) | P1 | Delta compression, pure Go |
 | `google.golang.org/grpc` | P0/P1 | Public hub API |
