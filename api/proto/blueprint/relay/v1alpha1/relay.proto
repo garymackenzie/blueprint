@@ -1,0 +1,147 @@
+// Blueprint site relay protocol, v1alpha1 (pre-stable: breaking changes allowed until v1).
+//
+// A site relay keeps one WebSocket to the hub's gateway (/v1/relay, subprotocol
+// "blueprint.relay.v1alpha1") and multiplexes the site's agents over it as
+// streams. Every WebSocket binary message carries exactly one RelayFrame. On
+// the LAN, a node agent opens a TCP connection to the relay and sends a
+// LanOpen preamble. See ADR-0019 for the design.
+syntax = "proto3";
+
+package blueprint.relay.v1alpha1;
+
+import "blueprint/agent/v1alpha1/agent.proto";
+import "google/protobuf/duration.proto";
+
+option go_package = "github.com/garymackenzie/blueprint/api/gen/go/blueprint/relay/v1alpha1;relayv1alpha1";
+
+// RelayFrame is the envelope for every message on a relay tunnel.
+message RelayFrame {
+  oneof body {
+    RelayHello hello = 1;
+    RelayHelloAck hello_ack = 2;
+    Open open = 3;
+    Data data = 4;
+    Window window = 5;
+    Close close = 6;
+    Authenticated authenticated = 7;
+    TrustUpdate trust = 8;
+  }
+}
+
+// RelayHello is the relay's first frame.
+message RelayHello {
+  // Protocol IDs the relay speaks, most preferred first.
+  repeated string protocol_versions = 1;
+  // Agent build version, e.g. "v0.3.1".
+  string agent_version = 2;
+  // The most streams the relay will open.
+  uint32 max_streams = 3;
+}
+
+// RelayHelloAck is the hub's reply to RelayHello.
+message RelayHelloAck {
+  string protocol_version = 1;
+  string session_id = 2;
+  // Bytes each side may send on a new stream before the other grants more.
+  uint32 initial_window = 3;
+  // The most streams the hub accepts on this tunnel.
+  uint32 max_streams = 4;
+  google.protobuf.Duration heartbeat_interval = 5;
+  // The trust mode the hub grants this relay now (TrustUpdate changes it).
+  blueprint.agent.v1alpha1.RelayTrust trust = 6;
+}
+
+// Open starts a stream (relay → hub). Stream IDs are chosen by the relay,
+// increase, and are never reused on one tunnel.
+message Open {
+  uint32 stream_id = 1;
+  // The node agent's LAN address, for logs.
+  string lan_remote = 2;
+  // Set only in trusted mode: the relay checked this agent's certificate and
+  // speaks for it. Without it the stream carries the agent's own TLS.
+  Vouch vouch = 3;
+}
+
+// Vouch is what a trusted relay asserts about a node agent it authenticated.
+message Vouch {
+  blueprint.agent.v1alpha1.Identity identity = 1;
+  blueprint.agent.v1alpha1.AgentMode mode = 2;
+  // The agent's current public key fingerprint (pki.Fingerprint), from the
+  // certificate the agent presented to the relay.
+  string key_fingerprint = 3;
+}
+
+// Data carries stream bytes, at most 32 KiB, within the window granted.
+message Data {
+  uint32 stream_id = 1;
+  bytes data = 2;
+}
+
+// Window grants the other side increment more bytes on a stream.
+message Window {
+  uint32 stream_id = 1;
+  uint32 increment = 2;
+}
+
+// Close ends a stream, from either side.
+message Close {
+  enum Code {
+    CODE_UNSPECIFIED = 0;
+    // The stream ended normally.
+    CODE_NORMAL = 1;
+    // The hub refused the stream (limits, wrong site, handshake timeout).
+    CODE_REFUSED = 2;
+    // The agent is revoked or its key was superseded; don't vouch again soon.
+    CODE_REVOKED = 3;
+    // The trust mode changed; the agent should reconnect.
+    CODE_TRUST_CHANGED = 4;
+  }
+  uint32 stream_id = 1;
+  Code code = 2;
+  string reason = 3;
+}
+
+// Authenticated tells the relay which agent a stream turned out to be
+// (hub → relay), once the hub has authenticated it. Informational: the hub
+// enforces identity itself.
+message Authenticated {
+  uint32 stream_id = 1;
+  blueprint.agent.v1alpha1.Identity identity = 2;
+}
+
+// TrustUpdate changes the trust mode the hub grants the relay (hub → relay).
+message TrustUpdate {
+  blueprint.agent.v1alpha1.RelayTrust trust = 1;
+}
+
+// LanOpen is the preamble a node agent sends to the relay on the LAN, after
+// the magic bytes "BPRL1\n" and a uvarint length.
+message LanOpen {
+  // The identity the node claims; for logs and limits only (the hub or the
+  // relay's certificate check decides who it is).
+  blueprint.agent.v1alpha1.Identity claimed = 1;
+  // The node refuses to be vouched for (BP_RELAY_TRUST=never).
+  bool blind_only = 2;
+  // Only asking whether the relay is ready; the relay answers and closes.
+  bool probe = 3;
+}
+
+// LanReply is the relay's answer to LanOpen, uvarint length-prefixed.
+message LanReply {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    // Go ahead: the next bytes are the node's TLS ClientHello.
+    STATUS_READY = 1;
+    // The relay is at its stream limit.
+    STATUS_BUSY = 2;
+    // The relay has no tunnel to the hub right now.
+    STATUS_NO_UPSTREAM = 3;
+    // The relay won't carry this node (e.g. trusted only, node is blind only).
+    STATUS_REFUSED = 4;
+  }
+  Status status = 1;
+  // How the relay will carry this connection.
+  blueprint.agent.v1alpha1.RelayTrust trust = 2;
+  // Human-readable detail for logs.
+  string message = 3;
+}

@@ -158,6 +158,9 @@ dev-logs: ## Follow dev stack logs
 helm-lint: ## Lint and render the Helm charts
 	helm lint deploy/helm/hub --set database.url=postgres://lint@localhost/lint
 	helm template hub deploy/helm/hub --set database.existingSecret=lint >/dev/null
+	helm template hub deploy/helm/hub --set database.existingSecret=lint --set ca.mode=managed --set ca.existingSecret=ca --set tunnel.hostnames={hub.lab} \
+		--set nats.url=tls://nats:4222 --set nats.auth.existingSecret=nats --set nats.auth.credsKey=hub.creds \
+		--set nats.tls.existingSecret=nats-tls --set nats.tls.clientCert=true | grep -q BP_NATS_CERT
 	helm lint deploy/helm/agent --set identity.fleet=f --set identity.site=s --set identity.cluster=c
 	helm template agent deploy/helm/agent --set identity.fleet=f --set identity.site=s --set identity.cluster=c >/dev/null
 

@@ -31,7 +31,7 @@ Follow the [hub chart README](../../deploy/helm/hub/README.md). In short:
 2. An **agent CA**: an intermediate certificate authority that signs agents' certificates. Make one offline with `bp ca init --out ca/`, or use one from your enterprise CA (`ca.mode=managed` or `external`).
 3. **HTTPS:** with your own certificate (`tls.mode=provided`, for example from cert-manager), with a certificate the hub makes itself (`tls.mode=blueprint`), or through TLS terminated in front of the hub.
 4. **Agent tunnels** on port 8443, through a TCP pass-through load balancer (not an HTTP ingress), because agents prove who they are with certificates.
-5. **NATS** (`nats.url`) when running more than one replica.
+5. **NATS** (`nats.url`) when running more than one replica, with the hub signed in and limited to what it uses: see [Securing NATS](nats.md).
 6. The **first admin token**: see [Access and tokens](access.md#get-the-first-admin-token).
 
 The container image includes the web UI. No extra service is needed.
@@ -50,6 +50,9 @@ Every setting is a flag (`bp-hub --flag`) or an environment variable. The ones y
 | `BP_TLS_HOSTNAMES` | | Names for the hub certificate |
 | `BP_TUNNEL_ADDR` | `:8443` | Agent tunnel listener (needs a CA mode) |
 | `BP_NATS_URL` | | NATS with JetStream; required for more than one replica |
+| `BP_NATS_CREDS` / `BP_NATS_NKEY` | | How the hub signs in to NATS: a creds file or an nkey seed. See [Securing NATS](nats.md) |
+| `BP_NATS_CA` | | CA that signed the NATS server's certificate |
+| `BP_NATS_CERT` / `BP_NATS_KEY` | | The hub's client certificate, for mutual TLS with NATS |
 | `BP_MAX_OFFLINE` | `2160h` (90 days) | How long an agent may be offline and still renew its certificate. Raise it for ships |
 | `BP_HISTORY_MONTHS` | `3` | Months of change history to keep |
 | `BP_AUTO_APPROVE` | `false` | Approve every machine automatically. **Labs only** |

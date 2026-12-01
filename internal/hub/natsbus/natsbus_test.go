@@ -32,3 +32,33 @@ func TestRetryDelay(t *testing.T) {
 		}
 	}
 }
+
+func TestRefreshTiming(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		ttl       time.Duration
+		routes    int
+		wantEvery time.Duration
+		wantGap   time.Duration
+	}{
+		{"default TTL, a few routes", 15 * time.Minute, 3, 5 * time.Minute, 50 * time.Second},
+		{"no routes", 15 * time.Minute, 0, 5 * time.Minute, 0},
+		{"many routes: no pause shorter than a millisecond", 15 * time.Minute, 1_000_000, 5 * time.Minute, 0},
+		{"short TTL in tests", 3 * time.Second, 2, time.Second, 250 * time.Millisecond},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			every := refreshEvery(tt.ttl)
+			if every != tt.wantEvery {
+				t.Errorf("refreshEvery(%v) = %v, want %v", tt.ttl, every, tt.wantEvery)
+			}
+			// A pass is spread over half the interval, so it ends well
+			// before the next one starts.
+			if got := refreshGap(tt.routes, every/2); got != tt.wantGap {
+				t.Errorf("refreshGap(%d, %v) = %v, want %v", tt.routes, every/2, got, tt.wantGap)
+			}
+		})
+	}
+}
