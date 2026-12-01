@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -38,4 +39,16 @@ func TestAgentFramesRoutesMCPLocally(t *testing.T) {
 	}
 	// Frames that are neither MCP nor state are ignored (ingest is nil here).
 	handle(context.Background(), gateway.Conn{Identity: id}, &agentv1.Frame{Body: &agentv1.Frame_Ack{Ack: &agentv1.Ack{}}})
+}
+
+func TestRouteTTL(t *testing.T) {
+	t.Parallel()
+	for revalidate, want := range map[time.Duration]time.Duration{
+		5 * time.Minute: 15 * time.Minute, // the default: routes of a crashed replica go within 15 minutes
+		time.Minute:     3 * time.Minute,
+	} {
+		if got := routeTTL(revalidate); got != want {
+			t.Errorf("routeTTL(%v) = %v, want %v", revalidate, got, want)
+		}
+	}
 }
