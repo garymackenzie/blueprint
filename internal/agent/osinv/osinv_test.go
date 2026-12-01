@@ -448,3 +448,68 @@ func TestProcPath(t *testing.T) {
 		}
 	}
 }
+
+// fakePriv is a PrivilegedSource.
+type fakePriv struct {
+	p   *Privileged
+	err error
+}
+
+func (f fakePriv) Privileged(context.Context) (*Privileged, error) { return f.p, f.err }
+
+func TestPrivilegedMerge(t *testing.T) {
+	t.Parallel()
+	run := suseRunner(t)
+	run.err = map[string]error{snapperCmd: errors.New("no permissions"), "/var/lib/rancher/k3s/data/current/bin/containerd --version": errors.New("permission denied")}
+	fsys := slMicroFS(t)
+	report := &Privileged{
+		Version:      PrivilegedVersion,
+		Snapshots:    []Snapshot{{Number: 12, Active: true}, {Number: 13, Default: true}},
+		Configs:      map[string]DistConfig{"k3s": {Config: map[string]any{"token": "[redacted hmac:0011223344556677]"}}},
+		ManagedFiles: []ManagedFile{{Path: "/etc/rancher/k3s/config.yaml", SHA256: "abc", Mode: "0600"}},
+		Runtimes:     []Runtime{{Name: "containerd", Binary: "/var/lib/rancher/k3s/data/current/bin/containerd", Version: "v1.7.23-k3s2"}},
+		Unavailable:  map[string]string{"rke2 config": "x"},
+	}
+	inv := New(Sources{Root: fsys, Run: run, Privileged: fakePriv{p: report}}).Inventory(t.Context())
+	if run.count("snapper") != 0 || run.count("/var/lib/rancher") != 0 {
+		t.Errorf("the agent repeated the helper's work: %v", run.calls)
+	}
+	if !inv.PendingReboot || len(inv.Snapshots) != 2 || inv.Kubernetes[0].Config["token"] != "[redacted hmac:0011223344556677]" ||
+		len(inv.ManagedFiles) != 1 || len(inv.Runtimes) != 1 || inv.Unavailable["rke2 config"] != "x" || inv.Unavailable["snapshots"] != "" {
+		t.Errorf("merged inventory = %+v", inv)
+	}
+
+	// No helper installed: the agent reads what it may, silently.
+	inv = New(Sources{Root: fsys, Run: run, Privileged: fakePriv{err: ErrNoHelper}}).Inventory(t.Context())
+	if inv.Unavailable["privileged helper"] != "" || inv.Unavailable["snapshots"] == "" {
+		t.Errorf("without a helper: %v", inv.Unavailable)
+	}
+	// A broken helper is reported, and the agent still reads what it may.
+	inv = New(Sources{Root: fsys, Run: suseRunner(t), Privileged: fakePriv{err: errors.New("helper crashed")}}).Inventory(t.Context())
+	if inv.Unavailable["privileged helper"] != "helper crashed" || len(inv.Snapshots) != 3 {
+		t.Errorf("broken helper: %v, %d snapshots", inv.Unavailable, len(inv.Snapshots))
+	}
+	// A clean merge leaves no empty unavailable map behind.
+	inv = &Inventory{Unavailable: map[string]string{"snapshots": "denied"}}
+	mergePrivileged(inv, &Privileged{Snapshots: []Snapshot{}})
+	if inv.Unavailable != nil {
+		t.Errorf("unavailable = %v", inv.Unavailable)
+	}
+}
+
+func TestCollectPrivileged(t *testing.T) {
+	t.Parallel()
+	fsys := slMicroFS(t)
+	fsys["etc/snapper/configs/root"] = file("SUBVOLUME=/\n")
+	fsys["etc/rancher/rke2/config.yaml.d/50-x.yaml"] = file("token: rke2secret\n") // drop-in only, no config.yaml
+	fp := func(string) string { return "[fp]" }
+	p := CollectPrivileged(t.Context(), Sources{Root: fsys, Run: suseRunner(t)}, fp)
+	if p.Version != PrivilegedVersion || len(p.Snapshots) != 3 || p.Configs["k3s"].Config["token"] != "[fp]" ||
+		p.Configs["rke2"].Config["token"] != "[fp]" || len(p.Runtimes) != 1 || len(p.ManagedFiles) != 5 {
+		t.Errorf("privileged = %+v", p)
+	}
+	none := CollectPrivileged(t.Context(), Sources{Root: fstest.MapFS{}}, nil)
+	if none.Snapshots != nil || none.Configs != nil || len(none.ManagedFiles) != 0 {
+		t.Errorf("empty host = %+v", none)
+	}
+}

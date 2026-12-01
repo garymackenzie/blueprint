@@ -49,13 +49,19 @@ func (d *driver) Inventory(ctx context.Context) *Inventory {
 	inv.Rollback = d.rollback(mount, haveMount)
 
 	d.packages(ctx, inv)
-	if d.name != "generic" || inv.CurrentSnapshot != "" {
+	priv := d.privileged(ctx, inv)
+	if priv == nil && (d.name != "generic" || inv.CurrentSnapshot != "") {
 		d.snapshots(ctx, inv)
 	}
 	inv.Sysctls = configuredSysctls(root)
 	d.units(ctx, inv)
-	inv.ManagedFiles = managedFiles(root, d.src.ManagedPaths)
-	d.kubernetes(ctx, inv)
+	if priv == nil {
+		inv.ManagedFiles = managedFiles(root, d.src.ManagedPaths)
+	}
+	d.kubernetes(ctx, inv, priv == nil)
+	if priv != nil {
+		mergePrivileged(inv, priv)
+	}
 	return inv
 }
 
@@ -139,6 +145,23 @@ func (d *driver) packages(ctx context.Context, inv *Inventory) {
 	inv.Packages = d.pkgs
 }
 
+// privileged asks the helper for what the agent can't read itself; nil if
+// there is no helper or it failed (then noted as unavailable).
+func (d *driver) privileged(ctx context.Context, inv *Inventory) *Privileged {
+	if d.src.Privileged == nil {
+		return nil
+	}
+	p, err := d.src.Privileged.Privileged(ctx)
+	switch {
+	case errors.Is(err, ErrNoHelper):
+		return nil
+	case err != nil:
+		inv.unavailable("privileged helper", err.Error())
+		return nil
+	}
+	return p
+}
+
 func (d *driver) snapshots(ctx context.Context, inv *Inventory) {
 	out, err := d.run(ctx, "snapper", "--jsonout", "list", "--disable-used-space")
 	if err == nil {
@@ -148,11 +171,7 @@ func (d *driver) snapshots(ctx context.Context, inv *Inventory) {
 		inv.unavailable("snapshots", err.Error())
 		return
 	}
-	for _, s := range inv.Snapshots {
-		if s.Default && !s.Active {
-			inv.PendingReboot = true // a new default snapshot is waiting for the next boot
-		}
-	}
+	inv.PendingReboot = pendingReboot(inv.Snapshots)
 }
 
 func (d *driver) units(ctx context.Context, inv *Inventory) {
@@ -248,7 +267,9 @@ var distributions = []struct {
 	{"rke2", []string{"usr/local/bin/rke2", "usr/bin/rke2", "opt/rke2/bin/rke2"}, "etc/rancher/rke2/config.yaml", "var/lib/rancher/rke2/bin/containerd"},
 }
 
-func (d *driver) kubernetes(ctx context.Context, inv *Inventory) {
+// kubernetes finds k3s/RKE2. Without the helper (own), it reads the config
+// and bundled containerd itself, as far as it may.
+func (d *driver) kubernetes(ctx context.Context, inv *Inventory, own bool) {
 	root := d.src.Root
 	for _, dist := range distributions {
 		bin := firstExisting(root, dist.binaries)
@@ -261,9 +282,11 @@ func (d *driver) kubernetes(ctx context.Context, inv *Inventory) {
 		} else {
 			inv.unavailable(dist.name+" version", err.Error())
 		}
-		k.Config, k.ConfigError = readConfig(root, dist.config)
+		if own {
+			k.Config, k.ConfigError = readConfig(root, dist.config, nil)
+			d.runtime(ctx, inv, "containerd", dist.containerd)
+		}
 		inv.Kubernetes = append(inv.Kubernetes, k)
-		d.runtime(ctx, inv, "containerd", dist.containerd)
 	}
 	d.runtime(ctx, inv, "containerd", "usr/bin/containerd") // a system containerd, if any
 }
@@ -291,7 +314,7 @@ func firstExisting(root fs.FS, paths []string) string {
 
 // readConfig merges config.yaml and config.yaml.d/*.yaml (later files
 // override earlier keys, as k3s and RKE2 do) and redacts the result.
-func readConfig(root fs.FS, file string) (map[string]any, string) {
+func readConfig(root fs.FS, file string, fingerprint func(string) string) (map[string]any, string) {
 	files := []string{file}
 	if extra, err := fs.Glob(root, file+".d/*.yaml"); err == nil {
 		sort.Strings(extra)
@@ -317,7 +340,7 @@ func readConfig(root fs.FS, file string) (map[string]any, string) {
 	}
 	var cfg map[string]any
 	if len(merged) > 0 {
-		cfg, _ = observe.RedactConfig(merged).(map[string]any)
+		cfg, _ = observe.RedactConfigWith(merged, fingerprint).(map[string]any)
 	}
 	return cfg, strings.Join(problems, "; ")
 }

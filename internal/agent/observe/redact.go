@@ -200,6 +200,14 @@ func hasImageScheme(s string) bool {
 	return false
 }
 
+// isSecretKey reports whether a map key names a literal credential
+// (*SecretName and *SecretNamespace are references to Secrets, not values).
+func isSecretKey(k string) bool {
+	norm := strings.NewReplacer("-", "", "_", "", ".", "", "/", "").Replace(strings.ToLower(k))
+	isRef := strings.HasSuffix(norm, "secretname") || strings.HasSuffix(norm, "secretnamespace")
+	return (secretish.MatchString(k) || strings.HasSuffix(norm, "userkey")) && !isRef
+}
+
 // redactSecretishKeys blanks the values of map entries whose key looks like a
 // credential (e.g. StorageClass parameters).
 func redactSecretishKeys(m any) any {
@@ -209,10 +217,8 @@ func redactSecretishKeys(m any) any {
 	}
 	out := make(map[string]any, len(src))
 	for k, v := range src {
-		norm := strings.NewReplacer("-", "", "_", "", ".", "", "/", "").Replace(strings.ToLower(k))
-		isRef := strings.HasSuffix(norm, "secretname") || strings.HasSuffix(norm, "secretnamespace")
-		if (secretish.MatchString(k) || strings.HasSuffix(norm, "userkey")) && !isRef {
-			out[k] = Redacted // a literal value; *SecretName/*SecretNamespace are references
+		if isSecretKey(k) {
+			out[k] = Redacted
 			continue
 		}
 		out[k] = v
@@ -224,20 +230,28 @@ func redactSecretishKeys(m any) any {
 // lists, scalars) with credential-looking keys blanked at any depth and
 // credentials in URLs removed, for configuration read off a host (the node
 // agent's k3s/RKE2 config).
-func RedactConfig(v any) any {
+func RedactConfig(v any) any { return RedactConfigWith(v, nil) }
+
+// RedactConfigWith is RedactConfig, but a credential's value is replaced by
+// fingerprint(value) when fingerprint is set: a salted hash, so a changed
+// secret shows as a changed value without revealing it (ADR-0013).
+// Non-string values are fingerprinted as their JSON encoding.
+func RedactConfigWith(v any, fingerprint func(string) string) any {
 	switch t := v.(type) {
 	case map[string]any:
-		red, _ := redactSecretishKeys(t).(map[string]any)
-		for k, val := range red {
-			if val != Redacted {
-				red[k] = RedactConfig(val)
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			if isSecretKey(k) {
+				out[k] = redactedValue(val, fingerprint)
+				continue
 			}
+			out[k] = RedactConfigWith(val, fingerprint)
 		}
-		return red
+		return out
 	case []any:
 		out := make([]any, len(t))
 		for i, val := range t {
-			out[i] = RedactConfig(val)
+			out[i] = RedactConfigWith(val, fingerprint)
 		}
 		return out
 	case string:
@@ -245,6 +259,21 @@ func RedactConfig(v any) any {
 	default:
 		return v
 	}
+}
+
+func redactedValue(v any, fingerprint func(string) string) string {
+	if fingerprint == nil {
+		return Redacted
+	}
+	s, ok := v.(string)
+	if !ok {
+		b, err := json.Marshal(v) // map keys sorted: same value, same fingerprint
+		if err != nil {
+			return Redacted
+		}
+		s = string(b)
+	}
+	return fingerprint(s)
 }
 
 // RedactKernelArgs redacts a kernel command line's credential-looking

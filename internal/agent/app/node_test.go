@@ -9,6 +9,7 @@ import (
 
 	"github.com/garymackenzie/blueprint/internal/agent/observe"
 	"github.com/garymackenzie/blueprint/internal/agent/osinv"
+	"github.com/garymackenzie/blueprint/internal/agent/priv"
 )
 
 // fakeDriver returns the inventories it is given, the last one repeatedly.
@@ -89,7 +90,7 @@ func TestNodeInventory(t *testing.T) {
 
 func TestNewNodeInventory(t *testing.T) {
 	t.Parallel()
-	n := newNodeInventory(observe.NewState(), nil, 0, slog.New(slog.DiscardHandler))
+	n := newNodeInventory(observe.NewState(), nil, "", 0, slog.New(slog.DiscardHandler))
 	if n.driver == nil || n.driver.Name() == "" || n.interval != defaultInventoryInterval {
 		t.Errorf("driver %v, interval %v", n.driver, n.interval)
 	}
@@ -114,5 +115,15 @@ func TestTransientFailureRetainsSection(t *testing.T) {
 	}
 	if retainUnavailable(map[string]string{"k3s version": "x"}) != nil {
 		t.Error("retained kinds for a section that has none")
+	}
+}
+
+func TestPrivSource(t *testing.T) {
+	t.Parallel()
+	if privSource("") != nil {
+		t.Error("helper not turned off by an empty socket")
+	}
+	if c, ok := privSource("/run/x.sock").(priv.Client); !ok || c.Socket != "/run/x.sock" {
+		t.Errorf("privSource = %#v", privSource("/run/x.sock"))
 	}
 }

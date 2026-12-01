@@ -103,7 +103,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	var inventory *nodeInventory
 	if mgr != nil && cfg.Mode == agentv1.AgentMode_AGENT_MODE_NODE {
 		state = observe.NewState()
-		inventory = newNodeInventory(state, cfg.ManagedPaths, cfg.InventoryInterval, log)
+		inventory = newNodeInventory(state, cfg.ManagedPaths, cfg.PrivSocket, cfg.InventoryInterval, log)
 		tun.State = state
 	}
 

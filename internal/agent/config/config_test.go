@@ -188,8 +188,12 @@ func TestNodeInventorySettings(t *testing.T) {
 	hn := func() (string, error) { return "n1", nil }
 	e := env(map[string]string{"BP_FLEET": "f", "BP_SITE": "s"})
 	c, err := Load(node, nil, e, hn)
-	if err != nil || c.InventoryInterval != 5*time.Minute || c.ManagedPaths != nil {
-		t.Fatalf("defaults: %v %q %v", c.InventoryInterval, c.ManagedPaths, err)
+	if err != nil || c.InventoryInterval != 5*time.Minute || c.ManagedPaths != nil || c.PrivSocket != "/run/bp-agent-priv.sock" {
+		t.Fatalf("defaults: %v %q %q %v", c.InventoryInterval, c.ManagedPaths, c.PrivSocket, err)
+	}
+	off, err := Load(node, []string{"--priv-socket", ""}, e, hn)
+	if err != nil || off.PrivSocket != "" {
+		t.Fatalf("helper off: %q %v", off.PrivSocket, err)
 	}
 	e = env(map[string]string{"BP_FLEET": "f", "BP_SITE": "s", "BP_INVENTORY_INTERVAL": "10m", "BP_MANAGED_PATHS": "/etc/a.conf, etc/b/*.conf"})
 	c, err = Load(node, []string{"--inventory-interval", "2m"}, e, hn)

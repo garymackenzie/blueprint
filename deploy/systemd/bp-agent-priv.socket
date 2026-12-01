@@ -1,0 +1,22 @@
+# Privileged helper for the Blueprint node agent (ADR-0013). Install to
+# /etc/systemd/system/ with bp-agent-priv@.service and enable:
+#   systemctl enable --now bp-agent-priv.socket
+# Without it the agent still runs, and reports what it can't read as
+# unavailable (ADR-0012).
+[Unit]
+Description=Blueprint node agent privileged helper socket
+Documentation=https://github.com/garymackenzie/blueprint
+
+[Socket]
+ListenStream=/run/bp-agent-priv.sock
+# Only the agent's group may connect.
+SocketUser=root
+SocketGroup=bp-agent
+SocketMode=0660
+# One short-lived helper per request; a few at most at a time.
+Accept=yes
+MaxConnections=4
+MaxConnectionsPerSource=2
+
+[Install]
+WantedBy=sockets.target

@@ -33,6 +33,8 @@ internal/agent/tunnel                  75
 internal/agent/observe                 90
 internal/agent/observe/k8s             85
 internal/agent/osinv                   90
+internal/agent/priv                    85
+internal/agent/hostexec                85
 internal/hub/gateway                   75
 # Default for any other package that has tests:
 *                                      60

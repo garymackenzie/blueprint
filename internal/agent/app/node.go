@@ -8,8 +8,10 @@ import (
 	"time"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/agent/hostexec"
 	"github.com/garymackenzie/blueprint/internal/agent/observe"
 	"github.com/garymackenzie/blueprint/internal/agent/osinv"
+	"github.com/garymackenzie/blueprint/internal/agent/priv"
 )
 
 // nodeInventory polls the host's OS inventory into the observed state
@@ -25,11 +27,11 @@ type nodeInventory struct {
 // defaultInventoryInterval applies when none is configured.
 const defaultInventoryInterval = 5 * time.Minute
 
-func newNodeInventory(state *observe.State, managed []string, interval time.Duration, log *slog.Logger) *nodeInventory {
+func newNodeInventory(state *observe.State, managed []string, privSocket string, interval time.Duration, log *slog.Logger) *nodeInventory {
 	if interval <= 0 {
 		interval = defaultInventoryInterval
 	}
-	d := osinv.New(osinv.Sources{Root: os.DirFS("/"), Run: newExecRunner(), ManagedPaths: managed})
+	d := osinv.New(osinv.Sources{Root: os.DirFS("/"), Run: hostexec.New(), ManagedPaths: managed, Privileged: privSource(privSocket)})
 	return &nodeInventory{driver: d, state: state, interval: interval, log: log}
 }
 
@@ -100,4 +102,12 @@ func retainUnavailable(unavailable map[string]string) func(*agentv1.ResourceKey)
 		return nil
 	}
 	return func(k *agentv1.ResourceKey) bool { return kinds[k.GetKind()] }
+}
+
+// privSource is the privileged helper at socket, or nil if it is turned off.
+func privSource(socket string) osinv.PrivilegedSource {
+	if socket == "" {
+		return nil
+	}
+	return priv.Client{Socket: socket}
 }

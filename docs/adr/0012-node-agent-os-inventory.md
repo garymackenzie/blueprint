@@ -1,6 +1,6 @@
 # ADR-0012: Inventory the host OS by polling read-only sources, unprivileged
 
-- **Status:** accepted
+- **Status:** accepted (extended by ADR-0013: the privileged helper fills in the unavailable sections)
 - **Date:** 2026-12-01
 - **Issue/PR:** #24 (two PRs: OS drivers, node-agent wiring)
 - **Plan:** §3.1, §3.4, §3.9

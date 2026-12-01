@@ -53,6 +53,9 @@ type Config struct {
 	// default list, osinv.DefaultManagedPaths).
 	InventoryInterval time.Duration
 	ManagedPaths      []string
+	// PrivSocket is the privileged helper's socket (ADR-0013); empty turns
+	// the helper off. Without a socket there, the agent reads what it may.
+	PrivSocket string
 	// HTTPAddr serves /healthz, /readyz and /metrics.
 	HTTPAddr  string
 	LogLevel  string
@@ -113,6 +116,7 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 		fs.StringVar(&c.StateDir, "state-dir", envOr("BP_STATE_DIR", "/var/lib/blueprint/identity"), "where the agent keeps its key and certificate [BP_STATE_DIR]")
 		fs.StringVar(&interval, "inventory-interval", envOr("BP_INVENTORY_INTERVAL", "5m"), "how often to collect the OS inventory, at least 1m [BP_INVENTORY_INTERVAL]")
 		c.ManagedPaths = splitList(envOr("BP_MANAGED_PATHS", ""))
+		fs.StringVar(&c.PrivSocket, "priv-socket", envOr("BP_PRIV_SOCKET", "/run/bp-agent-priv.sock"), "privileged helper socket; empty disables it [BP_PRIV_SOCKET]")
 		fs.Func("managed-paths", "comma-separated files (globs) reported by hash, e.g. /etc/chrony.conf,/etc/sysctl.d/*.conf [BP_MANAGED_PATHS]", func(v string) error {
 			c.ManagedPaths = splitList(v)
 			return nil

@@ -1,0 +1,54 @@
+# One run of the node agent's privileged helper (ADR-0013), started by
+# bp-agent-priv.socket for each connection. It takes no input: it runs a
+# fixed set of reads (snapper list, k3s/RKE2 config, hashes of managed files,
+# bundled containerd version), redacts them, writes one JSON report to the
+# connection and exits. It has no network, a read-only filesystem and one
+# capability: reading files it doesn't own.
+[Unit]
+Description=Blueprint node agent privileged helper
+Documentation=https://github.com/garymackenzie/blueprint
+CollectMode=inactive-or-failed
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/bp-agent priv
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+# Same managed-file list as the agent (BP_MANAGED_PATHS).
+EnvironmentFile=-/etc/blueprint/agent.env
+User=root
+RuntimeMaxSec=90
+MemoryMax=64M
+CPUQuota=50%
+
+# The fingerprint salt for secret values (0600, root only), written once.
+StateDirectory=bp-agent-priv
+StateDirectoryMode=0700
+
+# Sandbox: read-only everything, no network, one capability.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+# AF_UNIX: the connection, and D-Bus for snapper.
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources

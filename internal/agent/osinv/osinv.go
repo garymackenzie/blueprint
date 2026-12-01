@@ -25,6 +25,9 @@ type Sources struct {
 	Root fs.FS
 	// Run runs commands; nil skips everything that needs one.
 	Run Runner
+	// Privileged, if set, is the privileged helper (ADR-0013): it reads what
+	// the unprivileged agent can't (snapshot list, root-only files).
+	Privileged PrivilegedSource
 	// ManagedPaths are files (fs.Glob patterns relative to Root, e.g.
 	// "etc/rancher/k3s/config.yaml") reported by hash; DefaultManagedPaths
 	// if nil.
