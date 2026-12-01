@@ -14,7 +14,7 @@ Blueprint is proprietary (see [LICENSE](LICENSE)). Contributions are by invitati
 ## Local setup
 
 Required: Go (version in `go.mod`), `make`, `golangci-lint` v2, `govulncheck`, Docker.
-Later phases add: `buf`/`protoc` (P0 protocol work), `kind` and `k3d` (integration tests and dev fleet).
+For the web UI (`web/`): Node 22+ (`make ui`, `make ui-dev`, `make ui-check`). For integration tests and the dev fleet: `kind` and `k3d`. Protocol work: `buf` (`make tools`).
 
 ```bash
 make tools   # installs govulncheck and other Go-installable tools into ./bin/tools

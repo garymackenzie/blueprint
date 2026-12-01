@@ -11,6 +11,7 @@ BINARIES := bp-agent bp-hub bp bp-sim
 GOOS     ?= $(shell go env GOOS)
 GOARCH   ?= $(shell go env GOARCH)
 TOOLS    := $(CURDIR)/bin/tools
+DEMO_SITES ?= 60
 # Pinned tool versions (bump deliberately; keep in sync with .github/workflows/ci.yml)
 GOVULNCHECK_VERSION := v1.10.0
 BUF_VERSION := v1.75.0
@@ -101,6 +102,15 @@ dev-up: ## Start the local dev stack (hub + Postgres + NATS) with Docker Compose
 .PHONY: dev-down
 dev-down: ## Stop the dev stack and delete its volumes
 	$(COMPOSE) down -v
+
+.PHONY: demo
+demo: ## Demo: hub + DEMO_SITES (60) simulated sites in cities worldwide; then open http://localhost:8080, token dev-token
+	SIM_SITES=$(DEMO_SITES) $(COMPOSE) --profile fleet up -d --build
+	@echo "Open http://localhost:8080 and sign in with: dev-token   (make demo-down to stop)"
+
+.PHONY: demo-down
+demo-down: ## Stop the demo and delete its data
+	$(COMPOSE) --profile fleet down -v
 
 .PHONY: dev-fleet
 dev-fleet: ## Dev fleet: compose stack + REAL k3d clusters with the real agent + bp-sim SITES (default 2+18)

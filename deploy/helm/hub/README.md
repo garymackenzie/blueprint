@@ -35,7 +35,15 @@ helm install hub deploy/helm/hub \
 
 The hardened defaults are: non-root user 65532, read-only root filesystem, all capabilities dropped, `RuntimeDefault` seccomp, and no service-account token mounted.
 
-NATS (ADR-0004) and ingress/TLS are added to the chart when the hub starts using them (#20, #26).
+For more than one replica, set `nats.url` to a NATS server with JetStream (ADR-0004). The hub serves the web UI on the same port as the API: see the [web UI guide](../../../docs/guides/web-ui.md).
+
+## First admin token
+
+Nobody can sign in until an admin token exists. Create it in the running hub, where the database URL is already set ([access guide](../../../docs/guides/access.md)):
+
+```bash
+kubectl exec deploy/hub-blueprint-hub -- /usr/local/bin/app admin-token create --name you
+```
 
 ## Agent CA (machine registration)
 

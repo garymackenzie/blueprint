@@ -1,0 +1,80 @@
+# Cluster agent
+
+The cluster agent runs inside a Kubernetes cluster (k3s, RKE2 or any other) and reports what's there to the hub. It only reads: its permissions allow get, list and watch, never changes, and **never reading Secrets**.
+
+## What it reports
+
+| Layer | What |
+|---|---|
+| Kubernetes | Nodes (versions, readiness, capacity), namespaces; a summary of the distribution (k3s, RKE2, upstream) and versions |
+| CNI / CSI | The CNI and its version and health (Cilium, Calico, Canal, Flannel, including k3s's built-in Flannel, and others); CNI config maps; storage classes; CSI drivers; Longhorn volumes and replicas |
+| Operators | CRDs; k3s/RKE2 `HelmChart` resources (chart values are left out, since they often hold passwords); OLM subscriptions |
+| Workloads | Deployments, StatefulSets, DaemonSets and pods, down to each container: image digest, resources, restarts, readiness, security settings |
+
+Passwords, tokens and keys are blanked out on the agent before anything is sent. It sends a full copy when it connects, then only changes, about once a second.
+
+## Install with Helm
+
+You need the hub's address and a **registration token** for the site, from an admin: `bp token create --fleet retail --site store-0042`.
+
+```bash
+kubectl create namespace blueprint-system
+kubectl -n blueprint-system create secret generic bp-registration --from-literal=token=bpr_...
+
+helm upgrade --install bp-agent deploy/helm/agent -n blueprint-system \
+  --set hubURL=https://hub.example.com \
+  --set identity.fleet=retail --set identity.site=store-0042 --set identity.cluster=edge-1 \
+  --set registration.tokenSecret=bp-registration
+```
+
+- If the hub uses its own certificate (`tls.mode=blueprint`), add `--set-file registration.hubCA=root.pem`.
+- For a lab hub on plain `http://`, add `--set registration.allowInsecureHub=true`. Labs only.
+
+The agent registers, gets its own certificate (kept in the Secret `bp-agent-identity`, which only it can read), opens its tunnel and starts reporting. Within a minute the cluster appears on the site's page in the web UI:
+
+![The cluster agent's workloads in the web UI](../images/ui-agent-cluster.webp)
+
+Check it from a terminal:
+
+```bash
+kubectl -n blueprint-system logs deploy/bp-agent-blueprint-agent | grep -E "watching kind|cluster listed|tunnel connected"
+bp site get retail/store-0042
+```
+
+All chart values are in the [chart README](../../deploy/helm/agent/README.md).
+
+## Choosing what it watches
+
+Every kind is watched by default. To leave some out, for example pods on a very busy cluster:
+
+```bash
+helm upgrade bp-agent deploy/helm/agent -n blueprint-system --reuse-values --set 'watch.exclude={Pod,ConfigMap}'
+```
+
+The kind names are:
+- **Kubernetes:** `Node`, `Namespace`, `ConfigMap`;
+- **storage:** `StorageClass`, `CSIDriver`, `Volume`, `Replica`;
+- **operators:** `CustomResourceDefinition`, `HelmChart`, `Subscription`;
+- **workloads:** `Deployment`, `StatefulSet`, `DaemonSet`, `Pod`.
+
+A misspelt name stops the agent at start-up with an error, rather than being silently ignored. Kinds whose software isn't installed, such as Longhorn or OLM, are skipped automatically, and picked up within 5 minutes if installed later.
+
+## Footprint
+
+The agent is built for small edge clusters.
+
+**The budget:** 50 MiB of memory and 50 millicores of CPU at steady state.
+
+**Measured in CI** on a 3-node k3s cluster with about 200 pods:
+- about **21 MiB** of memory;
+- under 1 millicore when steady;
+- **9 millicores** while all 200 pods restart.
+
+It keeps only a small, cleaned-up summary of each object, not the whole object.
+
+## Good to know
+
+- **No Secrets:** the chart's permissions can't read Secrets apart from the agent's own identity Secret, and an automated test checks this on every change.
+- **Reinstalling keeps the identity:** the identity Secret survives `helm uninstall`. Delete it to make the agent register again.
+- **One replica:** high availability comes with the site relay.
+- **Removing software:** if Longhorn, say, is uninstalled, its volumes disappear from the hub within 5 minutes.

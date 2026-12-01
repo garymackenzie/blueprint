@@ -15,6 +15,7 @@ helm install bp-agent deploy/helm/agent --namespace blueprint-system --create-na
 | `tunnelURL` | `""` | Tunnel address; empty: `wss://<hubURL host>:8443/v1/tunnel` |
 | `registration.allowInsecureHub` | `false` | Lab only: allow an `http://` `hubURL` (the token travels unencrypted) |
 | `rbac.profile` | `read-only` | Get/list/watch on observed resources; **never Secrets** |
+| `watch.exclude` | `[]` | Kinds not to watch, e.g. `{Pod,ConfigMap}` ([cluster agent guide](../../../docs/guides/cluster-agent.md#choosing-what-it-watches)) |
 | `resources` | 10m / 32Mi request, 96Mi limit | Budget is 50 MiB / 50m at steady state |
 
 The hardened defaults are: non-root user 65532, read-only root filesystem, all capabilities dropped and `RuntimeDefault` seccomp. There is one replica; leader election for HA arrives with the relay (#22).

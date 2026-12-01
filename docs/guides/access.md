@@ -1,0 +1,99 @@
+# Access and tokens
+
+People and tools reach the hub (web UI, `bp`, scripts) with **API tokens**. A token says who it's for, what they may do (their **role**) and which **fleets** they may see.
+
+## Roles
+
+| Role | Can |
+|---|---|
+| **viewer** | See inventory and live state, in the web UI, the CLI and the API |
+| **operator** | Everything a viewer can, and later start changes (arrives with planning, P3/P4) |
+| **approver** | Everything an operator can, and later approve plans |
+| **admin** | Everything, plus manage tokens, machine registration and site labels |
+
+Each role includes the ones below it. Today, viewer and admin are the ones that matter.
+
+**Fleets:** a token can be limited to some fleets, such as `lab`. It then sees only those fleets' sites, everywhere: lists, counts, the map and searches. To that token, other fleets don't exist. A token with no fleets listed sees them all.
+
+## Get the first admin token
+
+The first admin token is made on the hub itself, because nobody can sign in yet.
+
+**Kubernetes** (Helm chart; the hub container already knows its database):
+
+```bash
+kubectl exec deploy/hub-blueprint-hub -- /usr/local/bin/app admin-token create --name gary   # add -n <namespace> if needed
+```
+
+**Docker Compose** (the lab stack):
+
+```bash
+docker compose -f deploy/compose/compose.yaml exec hub /usr/local/bin/app admin-token create --name gary
+```
+
+**Anywhere with the `bp-hub` binary and the database URL** (this also works before the hub has ever started):
+
+```console
+$ bp-hub admin-token create --database-url "postgres://…" --name gary
+Created admin token eb141d673eda7684 for "gary". It is shown once; store it safely:
+bpt_eb141d673eda7684.9fQ…
+```
+
+Options: `--role` (default `admin`), `--fleet edge,lab`, `--expires-in 720h`. Names may contain letters, digits, spaces and `. _ @ -`.
+
+Store the token in a password manager, then sign in with it: `bp login --hub …`, or paste it into the web UI.
+
+## Give a colleague access
+
+```console
+$ bp api-token create --name "ana viewer" --role viewer --fleet lab --expires-in 720h
+API token 216f97306de2464e for "ana viewer": viewer, fleets: lab (expires: 2026-12-31T17:42:56Z)
+
+Shown once. Treat it like a password.
+
+  bpt_216f97306de2464e.…
+
+Use it with: bp login --hub https://hub.example.com   (or BP_API_TOKEN, or the web UI)
+Revoke with: bp api-token revoke 216f97306de2464e
+```
+
+Send the token to the person by a private channel. They paste it into the web UI and see only the `lab` fleet:
+
+![A viewer limited to the lab fleet](../images/ui-scoped-viewer.webp)
+
+**Good practice:**
+- one token per person or tool;
+- the lowest role that works;
+- fleets where you can;
+- an expiry for anything temporary;
+- for CI and scripts, a viewer token limited to what the job reads.
+
+## See and revoke tokens
+
+```console
+$ bp api-token list
+ID                NAME        ROLE    FLEETS  STATE   LAST USED         EXPIRES           CREATED BY
+216f97306de2464e  ana viewer  viewer  lab     active  -                 2026-12-31 17:42  gary
+eb141d673eda7684  gary        admin   all     active  2026-12-01 17:42  -                 bp-hub admin-token
+
+$ bp api-token revoke 216f97306de2464e
+API token 216f97306de2464e revoked
+```
+
+Revoking takes effect at once, including for anyone signed in to the web UI with that token. "Last used" is updated at most once a minute.
+
+## Rules worth knowing
+
+- **Nobody can create a token stronger than their own.** A fleet-limited admin can only create tokens for their own fleets, and never an all-fleets token.
+- **Machine registration** (registration tokens, approvals, inventory import, retiring agents) needs an **all-fleets** admin for now.
+- **Revoking** API tokens needs an all-fleets admin.
+- **Secrets are stored as fingerprints.** The hub keeps only a hash of each token, so a copy of the database doesn't give anyone working tokens.
+- **The web UI** swaps your token for a sign-in cookie that lasts 12 hours. The cookie can't be read by scripts on the page, and other websites can't use it.
+
+## The development token
+
+The lab stack and `make demo` set `BP_DEV_API_TOKEN=dev-token`, a fixed all-fleets admin token. The hub logs a warning at start-up while it's set. **Never set it on a real hub:** create real tokens as above.
+
+## Coming later
+
+Signing in with your organisation's single sign-on (OIDC), mapping its groups to these roles and fleets. The design is in [ADR-0014](../adr/0014-hub-rbac-and-api-tokens.md).
