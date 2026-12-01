@@ -1,0 +1,46 @@
+# ADR-0011: Watch the cluster with client-go informers that cache only what is reported
+
+- **Status:** accepted
+- **Date:** 2026-12-01
+- **Issue/PR:** #23 (three PRs: reporting and redaction, the watch, CNI/CSI/operator detection and footprint test)
+
+## In plain English
+
+The cluster agent keeps an eye on its Kubernetes cluster and tells the hub what is there: nodes, storage, operators, Helm charts and workloads. It only ever reads; it can't change anything, and it is never allowed to read Secrets.
+
+To stay small enough for a Raspberry Pi, it remembers a short, cleaned-up summary of each object (with passwords and tokens blanked out), not the whole object. It sends changes to the hub about once a second.
+
+## Context
+
+PLAN §3.1 and #23 need the cluster agent to report every layer it can see, read-only, at ≤ 50 MiB RSS and ≤ 50 millicores (CLAUDE.md invariant 9). #68 defined what is reported for each kind (`observe.Kind`) and the outgoing state (`observe.State`). This ADR covers how the agent watches the cluster.
+
+Constraints:
+
+- the agent's RBAC excludes Secrets (invariant 7), so Helm's release Secrets can't be read;
+- many kinds are optional (Longhorn, OLM, k3s's helm-controller) and may be installed after the agent starts;
+- the binary must stay static (no CGO) and small.
+
+## Decision
+
+1. **client-go informers** (pre-approved in `docs/dependencies.md`), one per watched kind, list-then-watch with client-go's reconnect and relist handling.
+2. **Each informer caches the reported form, not the object.** A transform turns every listed or watched object into its redacted `agentv1.Resource` (a few hundred bytes) as it arrives. `observe.State` holds the same value, so each object is held once. Kinds that need only metadata (namespaces) use metadata-only watches, so their full objects never cross the wire.
+3. **Build informers from `tools/cache` and the dynamic and metadata clients directly.** client-go's `dynamicinformer`, `metadatainformer` and discovery client link every typed Kubernetes API into the binary (+18 MB stripped). Without them, `bp-agent` grows from 9.9 MB to 14.3 MB. Discovery is one `GET /apis/<group>/<version>` per group with client-go's authenticated HTTP client.
+4. **Discovery decides what to watch.** A kind whose API isn't served is skipped and looked for again every 5 minutes, so installing Longhorn later starts its watch without an agent restart.
+5. **Helm releases come from k3s/RKE2 `HelmChart` resources** (helm.cattle.io), not Helm's release Secrets. `valuesContent` isn't reported, because chart values often carry credentials. Reading Helm release Secrets would need an opt-in RBAC profile; that gets its own ADR if it's ever wanted.
+6. **Deltas are sent every second while the tunnel is up.** Changes to one object within that window coalesce into one. While the tunnel is down nothing is sent: the snapshot on reconnect carries everything. A delta lost to a failed send leaves a generation gap, which the hub repairs with a resync (ADR-0010).
+7. **No zstd.** ADR-0007's per-message `permessage-deflate` already compresses snapshots and deltas. `klauspost/compress` stays pre-approved for later, if hub-side NATS bandwidth calls for it.
+8. **RBAC grows by read-only rules** for `longhorn.io` volumes and replicas, `helm.cattle.io` helmcharts and `operators.coreos.com` subscriptions. The e2e test checks that every watched kind is watchable and that the agent can't update or delete anything.
+
+## Alternatives considered
+
+- **Hand-rolled list/watch over REST** (as the identity Secret store does): smallest binary, but it would mean reimplementing relists, watch bookmarks, "resource version too old" handling and backoff, which is easy to get subtly wrong. The watcher sits behind the `observe/k8s` package, so we can still swap it if client-go turns out to be too heavy on Pi-class nodes.
+- **client-go's informer factories and typed clientsets:** convenient, but +18 MB of binary and full typed objects in every cache.
+- **Helm release Secrets via the Helm SDK:** needs Secret read access cluster-wide, which breaks invariant 7, and adds the Helm library to the agent.
+- **zstd inside messages:** a better ratio, but another dependency and a protocol change for a gain the tunnel's compression mostly delivers already.
+
+## Consequences
+
+- Adding a reported attribute means editing a kind's `Normalize`. The content-hash version changes, so the hub resyncs automatically after the upgrade.
+- Informer memory is now one small value per object plus client-go's overhead. `make e2e-agent` checks RSS against the 50 MiB budget with the watch running. #23's third PR measures it on a 3-node K3s cluster with about 200 pods.
+- client-go logs through the agent's `slog` logger (`component=client-go`).
+- If the binary or RSS budget is threatened, the first levers are fewer default kinds, and a hand-rolled watcher behind the same `Sink` interface.
