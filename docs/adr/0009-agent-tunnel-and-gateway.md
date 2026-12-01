@@ -48,7 +48,7 @@ Then:
 
 ### Routing and events
 
-- Each gateway replica holds only its own tunnels. Other hub components reach an agent through NATS (ADR-0004): the replica holding the tunnel records `identity → replica` in a NATS key-value bucket and subscribes to that agent's subject.
+- Each gateway replica holds only its own tunnels. Other hub components reach an agent through NATS (ADR-0004): the replica holding the tunnel records `identity → replica` in a NATS key-value bucket and subscribes to that agent's subject. Route entries expire unless the holding replica refreshes them, so a crashed replica leaves none behind for long (ADR-0018).
 - Connect and disconnect events are published.
 - Without NATS (a simple lab), the gateway runs as a single replica and logs events instead. This arrives in a follow-up PR.
 
