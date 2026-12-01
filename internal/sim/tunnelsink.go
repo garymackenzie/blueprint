@@ -53,7 +53,9 @@ type TunnelSink struct {
 	Parallel int
 	// MinBackoff overrides the tunnel clients' reconnect backoff floor (tests).
 	MinBackoff time.Duration
-	Log        *slog.Logger
+	// ChunkSize is resources per snapshot chunk (default 100).
+	ChunkSize int
+	Log       *slog.Logger
 
 	mu      sync.Mutex
 	clients map[string]*tunnel.Client // by simulated identity key
@@ -94,7 +96,10 @@ func (s *TunnelSink) Run(ctx context.Context, agents []*Agent, ready chan<- stru
 	var failed atomic.Int64
 	clients := make(map[string]*tunnel.Client, len(agents))
 	for _, a := range agents {
-		c := &tunnel.Client{URL: s.TunnelURL, RootCAs: roots, Version: "bp-sim", Log: s.Log, MinBackoff: s.MinBackoff}
+		c := &tunnel.Client{
+			URL: s.TunnelURL, RootCAs: roots, Version: "bp-sim", Log: s.Log, MinBackoff: s.MinBackoff,
+			State: agentState{a, s.chunkSize()},
+		}
 		clients[simKey(a.Identity())] = c
 		m := &identity.Manager{
 			Store: s.store(a), Hub: hub, Mode: a.Mode(), Token: tokens[a.Identity().GetSite()],
@@ -214,12 +219,13 @@ func (s *TunnelSink) Sent() uint64 { return s.sent.Load() }
 // Dropped counts frames not sent because the agent's tunnel was down.
 func (s *TunnelSink) Dropped() uint64 { return s.dropped.Load() }
 
-// Send implements Sink. Hello and heartbeats are the tunnel client's own job,
-// so the runner's are skipped; other frames go down the agent's tunnel, and
-// are dropped (counted) while it is down.
+// Send implements Sink. Hello, heartbeats and snapshots are the tunnel
+// client's own job (it sends a snapshot whenever the hub asks), so the
+// runner's are skipped; deltas go down the agent's tunnel, and are dropped
+// (counted) while it is down.
 func (s *TunnelSink) Send(ctx context.Context, f *agentv1.Frame) error {
 	switch f.GetBody().(type) {
-	case *agentv1.Frame_Hello, *agentv1.Frame_Heartbeat:
+	case *agentv1.Frame_Hello, *agentv1.Frame_Heartbeat, *agentv1.Frame_Snapshot:
 		return nil
 	}
 	s.mu.Lock()
@@ -361,4 +367,23 @@ func (m *memStore) Clear(context.Context) error {
 	defer m.mu.Unlock()
 	m.st = nil
 	return nil
+}
+
+func (s *TunnelSink) chunkSize() int {
+	if s.ChunkSize <= 0 {
+		return 100
+	}
+	return s.ChunkSize
+}
+
+// agentState presents a simulated agent's state to its tunnel client.
+type agentState struct {
+	a         *Agent
+	chunkSize int
+}
+
+func (st agentState) Version() (uint64, []byte) { return st.a.Version() }
+
+func (st agentState) Snapshot() (uint64, []byte, [][]*agentv1.Resource) {
+	return st.a.SnapshotChunks(st.chunkSize)
 }

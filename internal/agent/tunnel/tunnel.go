@@ -9,8 +9,10 @@ package tunnel
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -54,6 +56,29 @@ var (
 	ErrHTTPSProxy = errors.New("https:// proxies are not supported: use an http:// proxy URL (the hub connection inside it is still TLS)")
 )
 
+// StateSource is the agent's observed state as the tunnel needs it
+// (ADR-0010): the generation and hash for every heartbeat, and the full
+// state when the hub asks for a snapshot.
+type StateSource interface {
+	// Version returns the current generation and protocol.StateHash bytes.
+	Version() (generation uint64, hash []byte)
+	// Snapshot returns the full state at one generation, split into chunks
+	// (each well under 1 MiB encoded, ADR-0007), and its hash.
+	Snapshot() (generation uint64, hash []byte, chunks [][]*agentv1.Resource)
+}
+
+// EmptyState is a StateSource with nothing observed yet (generation 0).
+type EmptyState struct{}
+
+// Version implements StateSource.
+func (EmptyState) Version() (uint64, []byte) { var h protocol.StateHash; return 0, h.Bytes() }
+
+// Snapshot implements StateSource.
+func (EmptyState) Snapshot() (uint64, []byte, [][]*agentv1.Resource) {
+	var h protocol.StateHash
+	return 0, h.Bytes(), nil
+}
+
 // silentAfter is how many heartbeat intervals without hearing from the hub
 // end a session. The gateway pings once per interval.
 const silentAfter = 3
@@ -68,7 +93,11 @@ type Client struct {
 	Version string
 	// OnFrame receives frames from the hub other than HelloAck.
 	OnFrame func(ctx context.Context, f *agentv1.Frame)
-	Log     *slog.Logger
+	// State is reported in heartbeats and sent as a snapshot whenever the
+	// hub asks (HelloAck.snapshot_required, ResyncRequest). Default
+	// EmptyState.
+	State StateSource
+	Log   *slog.Logger
 	// MinBackoff and MaxBackoff bound reconnect delays (default 1s and 5m).
 	MinBackoff, MaxBackoff time.Duration
 	// Sleep and Jitter are replaceable in tests.
@@ -321,36 +350,61 @@ func (c *Client) session(ctx context.Context) error {
 	}()
 	c.Log.InfoContext(ctx, "tunnel connected", "session", cn.session, "heartbeat", interval)
 	heard.Store(time.Now().UnixNano())
+	resync := make(chan struct{}, 1) // the hub asked for a snapshot
+	if ha.GetSnapshotRequired() {
+		resync <- struct{}{}
+	}
 
 	sctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	go func() { // reads; the read context is never cancelled (see the gateway)
-		for {
-			f, readErr := read(context.WithoutCancel(sctx), ws)
-			if readErr != nil {
-				stop(readErr)
-				return
-			}
-			heard.Store(time.Now().UnixNano())
-			c.OnFrame(sctx, f)
+	go c.readLoop(sctx, stop, ws, &heard, resync)
+	return c.heartbeatLoop(ctx, sctx, ws, cn, interval, &heard, resync)
+}
+
+// readLoop hands the hub's frames to OnFrame and notes snapshot requests
+// (served by the heartbeat loop, so reads keep flowing). The read context is
+// never cancelled (see the gateway): closing the connection ends it.
+func (c *Client) readLoop(ctx context.Context, stop context.CancelCauseFunc, ws *websocket.Conn, heard *atomic.Int64, resync chan<- struct{}) {
+	for {
+		f, err := read(context.WithoutCancel(ctx), ws)
+		if err != nil {
+			stop(err)
+			return
 		}
-	}()
+		heard.Store(time.Now().UnixNano())
+		if f.GetResync() != nil {
+			select {
+			case resync <- struct{}{}:
+			default: // one is already due
+			}
+		}
+		c.OnFrame(ctx, f)
+	}
+}
+
+// heartbeatLoop sends heartbeats (with the state's generation and hash) and
+// snapshots when asked, until the session ends.
+func (c *Client) heartbeatLoop(ctx, sctx context.Context, ws *websocket.Conn, cn *conn, interval time.Duration, heard *atomic.Int64, resync <-chan struct{}) error {
 	for {
 		// Heartbeats at the hub's interval, ±10% jitter so a fleet spreads out.
-		wait := interval - interval/10 + c.Jitter(interval/5)
-		t := time.NewTimer(wait)
+		t := time.NewTimer(interval - interval/10 + c.Jitter(interval/5))
 		select {
 		case <-sctx.Done():
 			t.Stop()
-			err = context.Cause(sctx)
 			if ctx.Err() != nil {
 				_ = ws.Close(websocket.StatusGoingAway, "agent stopping")
 			}
-			return err
+			return context.Cause(sctx)
 		case <-c.renewed:
 			t.Stop()
 			_ = ws.Close(websocket.StatusNormalClosure, "certificate renewed")
 			return errRenewed
+		case <-resync:
+			t.Stop()
+			if err := c.sendSnapshot(sctx, cn); err != nil {
+				return err
+			}
+			continue
 		case <-t.C:
 		}
 		// The agent checks liveness itself: a hub that vanished without a FIN
@@ -358,12 +412,47 @@ func (c *Client) session(ctx context.Context) error {
 		if time.Since(time.Unix(0, heard.Load())) > silentAfter*interval {
 			return errHubSilent
 		}
-		if err = cn.send(sctx, &agentv1.Frame{Body: &agentv1.Frame_Heartbeat{Heartbeat: &agentv1.Heartbeat{
-			Uptime: durationpb.New(time.Since(c.start)),
+		gen, hash := c.state().Version()
+		if err := cn.send(sctx, &agentv1.Frame{Body: &agentv1.Frame_Heartbeat{Heartbeat: &agentv1.Heartbeat{
+			Generation: gen, StateHash: hash, Uptime: durationpb.New(time.Since(c.start)),
 		}}}); err != nil {
 			return err
 		}
 	}
+}
+
+func (c *Client) state() StateSource {
+	if c.State == nil {
+		return EmptyState{}
+	}
+	return c.State
+}
+
+// sendSnapshot sends the full state under a new snapshot ID (unique per
+// attempt, ADR-0007). TCP back-pressure from the gateway paces it.
+func (c *Client) sendSnapshot(ctx context.Context, cn *conn) error {
+	gen, hash, chunks := c.state().Snapshot()
+	if len(chunks) == 0 {
+		chunks = [][]*agentv1.Resource{nil} // an empty state is one empty chunk
+	}
+	raw := make([]byte, 8)
+	if _, err := cryptorand.Read(raw); err != nil {
+		return fmt.Errorf("snapshot ID: %w", err)
+	}
+	id := hex.EncodeToString(raw)
+	for i, rs := range chunks {
+		s := &agentv1.StateSnapshot{
+			SnapshotId: id, Generation: gen, ChunkIndex: uint32(i), ChunkCount: uint32(len(chunks)), Resources: rs, //nolint:gosec // chunk counts are small
+		}
+		if i == len(chunks)-1 {
+			s.StateHash = hash
+		}
+		if err := cn.send(ctx, &agentv1.Frame{Body: &agentv1.Frame_Snapshot{Snapshot: s}}); err != nil {
+			return fmt.Errorf("sending snapshot: %w", err)
+		}
+	}
+	c.Log.InfoContext(ctx, "snapshot sent", "generation", gen, "chunks", len(chunks))
+	return nil
 }
 
 // Send delivers a frame to the hub over the current tunnel.
