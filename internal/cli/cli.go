@@ -59,6 +59,11 @@ with - for no cluster):
                                             bp agent call retail/lyon/edge get_logs namespace=shop pod=web-1 tailLines=50
   bp audit tool-calls [--fleet F] [--site S] who called which tool, and how it went (admin)
          [--limit 50] [-o json]
+  bp tool-policy list [--fleet F] [-o json] which tools agents offer, per fleet, site or agent
+  bp tool-policy get AGENT [-o json]        the policy in effect for an agent, and its site lock
+  bp tool-policy set SCOPE                  SCOPE is FLEET, FLEET/SITE or an AGENT (admin); the
+         [--disable a,b] [--allow-write[=false]] most specific wins; a setting not given is kept
+  bp tool-policy clear SCOPE                the policy above it applies again (admin)
 
 Access (ADR-0014; the first admin token: bp-hub admin-token create):
   bp api-token create --name N              create an API token for a person or tool
@@ -196,6 +201,14 @@ func dispatch(e env, rest []string) error {
 		return agentTools(e, rest[2:])
 	case cmd == "agent" && sub == "call":
 		return agentCall(e, rest[2:])
+	case cmd == "tool-policy" && sub == "list":
+		return policyList(e, rest[2:])
+	case cmd == "tool-policy" && sub == "get":
+		return policyGet(e, rest[2:])
+	case cmd == "tool-policy" && sub == "set":
+		return policySet(e, rest[2:])
+	case cmd == "tool-policy" && sub == "clear":
+		return policyClear(e, rest[2:])
 	case cmd == "audit" && sub == "tool-calls":
 		return auditToolCalls(e, rest[2:])
 	case cmd == "sites" && sub == "list":

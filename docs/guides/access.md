@@ -15,6 +15,25 @@ Each role includes the ones below it. Calling an agent's tool needs operator bec
 
 **Fleets:** a token can be limited to some fleets, such as `lab`. It then sees only those fleets' sites, everywhere: lists, counts, the map and searches. To that token, other fleets don't exist. A token with no fleets listed sees them all.
 
+## Choose which tools agents offer
+
+Agents answer questions with their tools ([ADR-0016](../adr/0016-mcp-tools-over-the-tunnel.md)). Which tools each agent offers is set here, on the hub, by an **admin**; agents can't be talked into more. Out of the box every agent offers its read-only tools and nothing that can change anything.
+
+A policy can be set for a whole fleet, one site, or one agent. The most specific one wins.
+
+```bash
+bp tool-policy set retail --disable get_logs          # no pod logs anywhere in the retail fleet
+bp tool-policy set retail/lyon                         # ...except in Lyon: a site policy replaces the fleet's
+bp tool-policy get retail/lyon/edge                    # what's in effect for one agent, and why
+bp tool-policy list --fleet retail
+bp tool-policy clear retail/lyon                       # back to the fleet's policy
+```
+
+- Connected agents get a change within seconds; others when they next connect.
+- `set` changes only what you give: `--disable a,b` (or `--disable ""` to enable all) and/or `--allow-write` / `--allow-write=false`; the other setting keeps its value at that scope.
+- `--allow-write` allows read-write tools. None exist yet: they arrive with change management, and even then every single write needs an approved, signed plan. Allowing them is logged as a warning, and every policy change is kept in a history.
+- **Site lock.** A site can refuse read-write tools whatever the hub says, by setting `BP_MCP_NEVER_ALLOW_WRITE=true` on its agents (or `mcp.neverAllowWrite=true` in the Helm chart). `bp tool-policy get` shows when a site has the lock.
+
 ## Get the first admin token
 
 The first admin token is made on the hub itself, because nobody can sign in yet.

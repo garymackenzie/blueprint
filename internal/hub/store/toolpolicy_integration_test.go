@@ -55,14 +55,14 @@ func TestToolPolicies(t *testing.T) {
 
 	// Removing the agent override brings back the site policy at a HIGHER
 	// version (ADR-0016: agents ignore older versions).
-	v4, err := s.Clear(ctx, PolicyScope{Fleet: "retail", Site: "lyon", Cluster: "edge"}, "bo")
+	v4, err := s.Clear(ctx, PolicyScope{Fleet: "retail", Site: "lyon", Cluster: "edge"}, "bo", "tok-1")
 	if err != nil || v4 <= v3 {
 		t.Fatalf("clear version %d after %d: %v", v4, v3, err)
 	}
 	if e := effective(); e.Policy.Scope.Level() != "site" || !e.Policy.AllowReadWrite || e.Version != v4 {
 		t.Fatalf("after clearing = %+v", e)
 	}
-	if _, err = s.Clear(ctx, PolicyScope{Fleet: "retail", Site: "lyon", Cluster: "edge"}, "bo"); !errors.Is(err, ErrNoPolicy) {
+	if _, err = s.Clear(ctx, PolicyScope{Fleet: "retail", Site: "lyon", Cluster: "edge"}, "bo", "tok-1"); !errors.Is(err, ErrNoPolicy) {
 		t.Fatalf("clearing twice: %v", err)
 	}
 	// Updating in place keeps one row.

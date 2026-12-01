@@ -106,7 +106,7 @@ This one ran in a SLES 16 container, which has no snapper and no systemd. On a r
 
 The hub can ask the agent questions over the agent's own connection ([ADR-0016](../adr/0016-mcp-tools-over-the-tunnel.md)). The hub never connects in. So far: `get_node_inventory`, the same redacted inventory the agent reports, filtered by kind or name and paged. The hub API and CLI to call it follow.
 
-Which tools are on is set on the hub; only read-only tools are on by default. `BP_MCP_NEVER_ALLOW_WRITE=true` locks read-write tools off on this machine whatever the hub says.
+Which tools are on is set on the hub with `bp tool-policy` ([how](access.md#choose-which-tools-agents-offer)); only read-only tools are on by default. `BP_MCP_NEVER_ALLOW_WRITE=true` locks read-write tools off on this machine whatever the hub says.
 
 ## Settings
 
