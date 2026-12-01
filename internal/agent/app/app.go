@@ -94,7 +94,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	var state *observe.State
 	if mgr != nil && cfg.Mode == agentv1.AgentMode_AGENT_MODE_CLUSTER {
 		state = observe.NewState()
-		if watcher, err = clusterWatcher(state, log); err != nil {
+		if watcher, err = clusterWatcher(state, cfg.WatchExclude, log); err != nil {
 			_ = ln.Close()
 			return err
 		}

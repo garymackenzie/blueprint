@@ -44,6 +44,9 @@ type Config struct {
 	// Labs only: the registration token travels unencrypted, and the agent
 	// trusts the root of whichever hub answers its first registration.
 	AllowInsecureHub bool
+	// WatchExclude names kinds the cluster agent doesn't watch (ConfigMap,
+	// Pod, ...; the default watches everything in observe.DefaultKinds).
+	WatchExclude []string
 	// HTTPAddr serves /healthz, /readyz and /metrics.
 	HTTPAddr  string
 	LogLevel  string
@@ -93,6 +96,11 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 	fs.StringVar(&insecure, "allow-insecure-hub", insecure, "lab only: allow a plain http:// hub URL; the registration token travels unencrypted [BP_ALLOW_INSECURE_HUB]")
 	if mode == agentv1.AgentMode_AGENT_MODE_CLUSTER {
 		fs.StringVar(&c.IdentitySecret, "identity-secret", envOr("BP_IDENTITY_SECRET", "bp-agent-identity"), "Secret holding the agent's key and certificate [BP_IDENTITY_SECRET]")
+		fs.Func("watch-exclude", "comma-separated kinds not to watch, e.g. ConfigMap,Pod [BP_WATCH_EXCLUDE]", func(v string) error {
+			c.WatchExclude = splitList(v)
+			return nil
+		})
+		c.WatchExclude = splitList(envOr("BP_WATCH_EXCLUDE", ""))
 	}
 	if mode == agentv1.AgentMode_AGENT_MODE_NODE {
 		fs.StringVar(&c.StateDir, "state-dir", envOr("BP_STATE_DIR", "/var/lib/blueprint/identity"), "where the agent keeps its key and certificate [BP_STATE_DIR]")
@@ -180,4 +188,15 @@ func (c Config) TunnelURL() (string, error) {
 	}
 	u.Scheme = "wss"
 	return u.String(), nil
+}
+
+// splitList splits a comma-separated list, dropping empty items.
+func splitList(v string) []string {
+	var out []string
+	for _, s := range strings.Split(v, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }

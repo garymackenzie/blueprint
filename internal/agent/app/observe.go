@@ -22,15 +22,19 @@ const flushInterval = time.Second
 // clusterWatcher returns a watcher of the cluster the agent runs in,
 // feeding state, using the pod's service account (read-only RBAC from the
 // Helm chart).
-func clusterWatcher(state *observe.State, log *slog.Logger) (*k8s.Watcher, error) {
+func clusterWatcher(state *observe.State, exclude []string, log *slog.Logger) (*k8s.Watcher, error) {
 	cfg, err := rest.InClusterConfig()
 	if err != nil {
 		return nil, fmt.Errorf("cluster agent: loading in-cluster Kubernetes config: %w", err)
 	}
-	return newWatcher(cfg, state, log)
+	return newWatcher(cfg, state, exclude, log)
 }
 
-func newWatcher(cfg *rest.Config, state *observe.State, log *slog.Logger) (*k8s.Watcher, error) {
+func newWatcher(cfg *rest.Config, state *observe.State, exclude []string, log *slog.Logger) (*k8s.Watcher, error) {
+	kinds, err := observe.SelectKinds(observe.DefaultKinds(), exclude)
+	if err != nil {
+		return nil, err
+	}
 	cfg = rest.CopyConfig(cfg)
 	cfg.UserAgent = "blueprint-agent"
 	cfg.QPS, cfg.Burst = 5, 10 // a few lists at start, then watches only
@@ -48,7 +52,7 @@ func newWatcher(cfg *rest.Config, state *observe.State, log *slog.Logger) (*k8s.
 	}
 	return &k8s.Watcher{
 		Dynamic: dyn, Metadata: md, Discovery: disc,
-		Kinds: observe.DefaultKinds(), Sink: state, Log: log,
+		Kinds: kinds, Sink: &observe.Summarizer{State: state}, Log: log,
 	}, nil
 }
 
