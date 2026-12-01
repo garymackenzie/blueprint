@@ -38,13 +38,27 @@ fi
 [[ "$(kubectl auth can-i list secrets -n "${ns}" --as "${sa}")" == "no" ]]
 [[ "$(kubectl auth can-i delete secret/bp-agent-identity -n "${ns}" --as "${sa}")" == "no" ]]
 [[ "$(kubectl auth can-i delete pods --all-namespaces --as "${sa}")" == "no" ]]
-# Every kind the cluster agent watches (#23), read-only.
-for r in nodes namespaces configmaps pods storageclasses.storage.k8s.io csidrivers.storage.k8s.io \
-  customresourcedefinitions.apiextensions.k8s.io deployments.apps statefulsets.apps daemonsets.apps \
-  volumes.longhorn.io replicas.longhorn.io helmcharts.helm.cattle.io subscriptions.operators.coreos.com; do
-  [[ "$(kubectl auth can-i watch "${r}" --all-namespaces --as "${sa}")" == "yes" ]] || { echo "agent cannot watch ${r}" >&2; exit 1; }
+# Every kind the cluster agent watches (#23), read-only. A SubjectAccessReview
+# names the API group explicitly, so it works for APIs kind doesn't have
+# installed (Longhorn, helm-controller, OLM), unlike kubectl auth can-i.
+allowed() { # group resource verb
+  kubectl create -o jsonpath='{.status.allowed}' -f - <<EOF
+apiVersion: authorization.k8s.io/v1
+kind: SubjectAccessReview
+spec:
+  user: ${sa}
+  resourceAttributes: {group: "$1", resource: "$2", verb: "$3"}
+EOF
+}
+for gr in /nodes /namespaces /configmaps /pods storage.k8s.io/storageclasses storage.k8s.io/csidrivers \
+  apiextensions.k8s.io/customresourcedefinitions apps/deployments apps/statefulsets apps/daemonsets \
+  longhorn.io/volumes longhorn.io/replicas helm.cattle.io/helmcharts operators.coreos.com/subscriptions; do
+  for verb in list watch; do
+    [[ "$(allowed "${gr%%/*}" "${gr#*/}" "${verb}")" == "true" ]] || { echo "agent cannot ${verb} ${gr}" >&2; exit 1; }
+  done
 done
-[[ "$(kubectl auth can-i update helmcharts.helm.cattle.io --all-namespaces --as "${sa}")" == "no" ]]
+[[ "$(allowed helm.cattle.io helmcharts update)" != "true" ]] || { echo "agent can update helmcharts" >&2; exit 1; }
+[[ "$(allowed longhorn.io volumes delete)" != "true" ]] || { echo "agent can delete Longhorn volumes" >&2; exit 1; }
 
 # check_metrics port-forwards to the agent, checks its identity in /metrics
 # and that resident memory is within budget.
