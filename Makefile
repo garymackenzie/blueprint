@@ -145,6 +145,10 @@ scale-test: ## Scale and resync test (#28): SCALE_SITES (2000) simulated sites, 
 	  BP_SCALE_HEARTBEAT=$${BP_SCALE_HEARTBEAT:-30s} BP_SCALE_LAG_WINDOW=$${BP_SCALE_LAG_WINDOW:-10m} BP_SCALE_OUTAGE=$${BP_SCALE_OUTAGE:-3m} \
 	  go test -tags integration -run '^TestScale$$' -count=1 -timeout 90m -v ./test/scale/
 
+.PHONY: soak-agent
+soak-agent: build ## Agent footprint soak (#28): MODE=node|cluster for DURATION (1h) after WARMUP (10m); see scripts/soak-agent.sh
+	./scripts/soak-agent.sh $(MODE)
+
 .PHONY: footprint-agent
 footprint-agent: ## Cluster agent footprint on 3-node K3s (k3d) with PODS=200 pods; fails over 50 MiB / 50m
 	./scripts/footprint-agent.sh up
