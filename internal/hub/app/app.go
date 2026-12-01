@@ -106,18 +106,23 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		reg.MustRegister(tunnel.collectors()...)
 	}
 
+	opts := server.Options{
+		Logger:    log,
+		Registry:  reg,
+		Auth:      auth,
+		Readiness: map[string]server.ReadinessCheck{"postgres": pool.Ping},
+		Registrar: registrar,
+		Tokens:    tokens,
+		Inventory: inventoryReader{&store.Inventory{Pool: pool}},
+		Sessions:  sessions,
+		UI:        webui.Handler(),
+	}
+	if tunnel != nil { // agents' tools are reached through the gateway (ADR-0016)
+		opts.Tools = toolCaller{client: tunnel.tools}
+		opts.ToolAudit = toolAudit{calls: &store.ToolCalls{Pool: pool}}
+	}
 	srv := &http.Server{
-		Handler: server.New(server.Options{
-			Logger:    log,
-			Registry:  reg,
-			Auth:      auth,
-			Readiness: map[string]server.ReadinessCheck{"postgres": pool.Ping},
-			Registrar: registrar,
-			Tokens:    tokens,
-			Inventory: inventoryReader{&store.Inventory{Pool: pool}},
-			Sessions:  sessions,
-			UI:        webui.Handler(),
-		}),
+		Handler:           server.New(opts),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
