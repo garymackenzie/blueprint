@@ -45,3 +45,13 @@ ADR-0002 put MCP and Blueprint control traffic on one agent-initiated WebSocket.
 - Each hop compresses again: the relay, and the gateway-to-NATS path, which isn't compressed by this mechanism. If NATS bandwidth or storage becomes a concern at the P9 scale tests, we can compress large payloads before publishing to NATS without changing the agent protocol.
 - Validation of resource bodies happens in the drift engine and per-layer code, not in the protocol.
 - Contributors must run `make proto` and commit generated code; CI enforces it.
+
+## Update 2026-11-30: the state hash (#26)
+
+`Heartbeat.state_hash` and the last `StateSnapshot.state_hash` carry `protocol.StateHash`: the XOR of `SHA-256("<key>\x00<resourceVersion>")` over every resource, where `<key>` is `protocol.ResourceKeyString`: the layer number, apiVersion, kind, namespace and name, joined with NUL. Two rules for resource keys:
+- NUL and invalid UTF-8 are not allowed in key fields or resource versions.
+- Layers must be in 1..32767; unknown values in that range are accepted, for newer agents.
+
+Two further rules:
+- `StateSnapshot.snapshot_id` is required and unique per snapshot attempt. It is never reused, including across agent restarts, because the hub ignores an ID it applied recently as a redelivery.
+- A delete carries the full key. It is 32 bytes, all zeros for an empty state. It is order-independent and updates one resource at a time (ADR-0010). Changing its inputs needs a new protocol version.
