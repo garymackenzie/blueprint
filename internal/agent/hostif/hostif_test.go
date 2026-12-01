@@ -265,3 +265,14 @@ func TestServiceSubnet(t *testing.T) {
 		t.Errorf("ServiceNet() without a mask = %s, want the link-local /16", got)
 	}
 }
+
+// FuzzParse checks that no table, however broken, makes Parse panic: the
+// table comes from firmware, not from us.
+func FuzzParse(f *testing.F) {
+	f.Add(cat(bios, type42(idrac, staticRec.bytes()), end))
+	f.Add(cat(type42(ilo, dhcpRec.bytes()), end))
+	f.Add(cat(type42(pciV2, ipv6Rec.bytes()), end))
+	f.Fuzz(func(_ *testing.T, b []byte) {
+		_, _ = Parse(b)
+	})
+}
