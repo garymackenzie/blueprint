@@ -63,6 +63,18 @@ func (h *hub) fromAgent(_ context.Context, m *agentv1.McpMessage) error {
 	return c.Deliver(m)
 }
 
+// waitFor polls cond for up to 5 seconds.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 func (h *hub) endsSent() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -233,6 +245,7 @@ func TestSessionLimitClosesLeastRecent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	waitFor(t, "the eviction's end", func() bool { return len(h.endsSent()) == 1 })
 	if ends := h.endsSent(); len(ends) != 1 || ends[0] != first.SessionID() {
 		t.Fatalf("ends sent %v, want only %s", ends, first.SessionID())
 	}
@@ -265,6 +278,7 @@ func TestUnknownStreamIsRefused(t *testing.T) {
 	id := mcptunnel.NewStreamID()
 	call := []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 	h.srv.HandleFrame(t.Context(), &agentv1.Frame{Body: &agentv1.Frame_Mcp{Mcp: &agentv1.McpMessage{StreamId: id, Jsonrpc: call}}})
+	waitFor(t, "the refusal", func() bool { return len(h.endsSent()) == 1 })
 	if diff := cmp.Diff([]string{id}, h.endsSent()); diff != "" {
 		t.Fatalf("ends (-want +got):\n%s", diff)
 	}
@@ -354,4 +368,89 @@ func TestConcurrentCallsAreBounded(t *testing.T) {
 	if peak != 2 {
 		t.Fatalf("peak concurrent calls = %d, want 2", peak)
 	}
+}
+
+// A session busy with a slow call is evicted without blocking the frame
+// handler (the tunnel's read loop).
+func TestEvictionDoesNotBlockFrames(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	slow := Tool{Name: "slow", Class: ReadOnly, Add: func(s *mcp.Server) {
+		mcp.AddTool(s, &mcp.Tool{Name: "slow"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ noArgs) (*mcp.CallToolResult, map[string]int, error) {
+			started <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return nil, map[string]int{}, nil
+		})
+	}}
+	h := newHub(t, Config{Tools: []Tool{slow}, MaxSessions: 1})
+	defer close(release)
+	busy, _ := h.connect()
+	go func() { _, _ = busy.CallTool(context.WithoutCancel(t.Context()), &mcp.CallToolParams{Name: "slow"}) }()
+	<-started
+	done := make(chan struct{})
+	go func() { defer close(done); h.connect() }() // evicts the busy session
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("opening a session blocked behind the evicted session's call")
+	}
+}
+
+// Applying a policy while a session's stream is broken doesn't deadlock:
+// the SDK's notification fails and closes the session, which takes the
+// server's lock.
+func TestPolicyWithBrokenSession(t *testing.T) {
+	t.Parallel()
+	var broken atomicBool
+	h := &hub{t: t, conns: map[string]*mcptunnel.Conn{}}
+	srv, err := New(Config{Tools: testTools(), Send: func(ctx context.Context, m *agentv1.McpMessage) error {
+		if broken.get() {
+			return errors.New("tunnel gone")
+		}
+		return h.fromAgent(ctx, m)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.srv = srv
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { _ = srv.Run(ctx) }()
+	waitFor(t, "Run", func() bool { srv.mu.Lock(); defer srv.mu.Unlock(); return srv.ctx != nil })
+	h.connect()
+	broken.set(true)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.ApplyPolicy(t.Context(), &agentv1.ToolPolicy{Version: 1, DisabledTools: []string{"read_a"}})
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ApplyPolicy deadlocked")
+	}
+	if diff := cmp.Diff([]string{"read_b"}, srv.Exposed()); diff != "" {
+		t.Errorf("Exposed (-want +got):\n%s", diff)
+	}
+}
+
+type atomicBool struct {
+	mu sync.Mutex
+	v  bool
+}
+
+func (b *atomicBool) get() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.v
+}
+
+func (b *atomicBool) set(v bool) {
+	b.mu.Lock()
+	b.v = v
+	b.mu.Unlock()
 }

@@ -67,6 +67,7 @@ const (
 	DefaultMaxCalls     = 4
 	implementationName  = "blueprint-agent"
 	minSweepInterval    = 10 * time.Second
+	workQueue           = 32
 	refusedStreamReason = "stream unknown to the agent: open a new session"
 )
 
@@ -98,6 +99,12 @@ type Server struct {
 	srv   *mcp.Server
 	tools map[string]Tool
 	calls chan struct{} // tool-call slots
+	// work is done by Run, off the tunnel's read loop: closing evicted
+	// sessions (which waits for their calls) and refusing unknown streams.
+	work chan func()
+	// policyMu serialises policy changes, which call into the SDK (and so
+	// the network) without holding mu.
+	policyMu sync.Mutex
 
 	mu       sync.Mutex
 	ctx      context.Context // set by Run; sessions live within it
@@ -130,7 +137,7 @@ func New(cfg Config) (*Server, error) {
 		cfg.Now = time.Now
 	}
 	s := &Server{
-		cfg: cfg, tools: map[string]Tool{}, calls: make(chan struct{}, cfg.MaxCalls),
+		cfg: cfg, tools: map[string]Tool{}, calls: make(chan struct{}, cfg.MaxCalls), work: make(chan func(), workQueue),
 		sessions: map[string]*session{}, exposed: map[string]bool{},
 	}
 	for _, t := range cfg.Tools {
@@ -144,9 +151,7 @@ func New(cfg Config) (*Server, error) {
 		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{ListChanged: true}},
 	})
 	s.srv.AddReceivingMiddleware(s.limitCalls)
-	s.mu.Lock()
-	s.applyLocked(nil)
-	s.mu.Unlock()
+	s.expose(nil)
 	return s, nil
 }
 
@@ -198,9 +203,11 @@ func (s *Server) handleMCP(ctx context.Context, m *agentv1.McpMessage) {
 		// A stream the agent doesn't know (it restarted, or closed it): say
 		// so at once rather than leaving the hub to time out.
 		s.cfg.Log.DebugContext(ctx, "refusing mcp message", "stream", id, "reason", refusedStreamReason)
-		if err := s.cfg.Send(ctx, &agentv1.McpMessage{StreamId: id, End: true}); err != nil {
-			s.cfg.Log.DebugContext(ctx, "refusing mcp stream", "stream", id, "err", err)
-		}
+		s.later(ctx, func(ctx context.Context) {
+			if err := s.cfg.Send(ctx, &agentv1.McpMessage{StreamId: id, End: true}); err != nil {
+				s.cfg.Log.DebugContext(ctx, "refusing mcp stream", "stream", id, "err", err)
+			}
+		}, nil)
 		return
 	}
 	var evict *session
@@ -219,7 +226,10 @@ func (s *Server) handleMCP(ctx context.Context, m *agentv1.McpMessage) {
 	s.sessions[id] = sess
 	s.mu.Unlock()
 	if evict != nil {
-		evict.close()
+		// Closing waits for the session's calls: not on the read loop. If
+		// the queue is full, drop it without telling the hub (its next
+		// message on that stream is refused).
+		s.later(ctx, func(context.Context) { evict.close() }, evict.drop)
 	}
 	if err = conn.Deliver(m); err != nil {
 		return
@@ -311,7 +321,22 @@ func (s *Server) Sessions() int {
 	return len(s.sessions)
 }
 
-// Run serves sessions until ctx ends, closing idle ones.
+// later queues f for Run, without blocking. If the queue is full, it runs
+// fallback instead (if any), which must not block.
+func (s *Server) later(ctx context.Context, f func(context.Context), fallback func()) {
+	work := func() { f(ctx) }
+	select {
+	case s.work <- work:
+	default:
+		s.cfg.Log.DebugContext(ctx, "mcp work queue full")
+		if fallback != nil {
+			fallback()
+		}
+	}
+}
+
+// Run serves sessions until ctx ends, closing idle ones and doing work
+// queued off the tunnel's read loop.
 func (s *Server) Run(ctx context.Context) error {
 	s.mu.Lock()
 	s.ctx = ctx
@@ -326,6 +351,8 @@ func (s *Server) Run(ctx context.Context) error {
 			return nil
 		case <-t.C:
 			s.closeIdle()
+		case f := <-s.work:
+			f()
 		}
 	}
 }
@@ -340,18 +367,59 @@ func (s *Server) closeIdle() {
 // ApplyPolicy exposes the tools p allows. A policy older than the one held
 // is ignored (it can arrive late through another hub replica).
 func (s *Server) ApplyPolicy(ctx context.Context, p *agentv1.ToolPolicy) {
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.policy != nil && p.GetVersion() < s.policy.GetVersion() {
-		s.cfg.Log.DebugContext(ctx, "ignoring an older tool policy", "version", p.GetVersion(), "held", s.policy.GetVersion())
+	if held := s.policy; held != nil && p.GetVersion() < held.GetVersion() {
+		s.mu.Unlock()
+		s.cfg.Log.DebugContext(ctx, "ignoring an older tool policy", "version", p.GetVersion(), "held", held.GetVersion())
 		return
 	}
 	s.policy = p
-	s.applyLocked(p)
+	s.mu.Unlock()
+	changed, exposed := s.expose(p)
 	if p.GetAllowReadWrite() && s.cfg.NeverAllowWrite {
-		s.cfg.Log.WarnContext(ctx, "the hub allows read-write tools, but this site forbids them locally", "version", p.GetVersion())
+		s.cfg.Log.DebugContext(ctx, "the hub allows read-write tools, but this site forbids them locally", "version", p.GetVersion())
 	}
-	s.cfg.Log.InfoContext(ctx, "tool policy applied", "version", p.GetVersion(), "tools", s.exposedLocked())
+	// The hub resends its policy on every connect: say so at info level
+	// only when the exposed tools change.
+	level := slog.LevelDebug
+	if changed {
+		level = slog.LevelInfo
+	}
+	s.cfg.Log.Log(ctx, level, "tool policy applied", "version", p.GetVersion(), "tools", exposed, "write_locked", s.cfg.NeverAllowWrite)
+}
+
+// expose adds and removes tools to match policy p (nil: the default),
+// reporting whether anything changed and what is now exposed. The SDK is
+// called without holding mu: it notifies open sessions over the tunnel, and
+// a failed write closes a session, which takes mu. Callers other than New
+// hold policyMu.
+func (s *Server) expose(p *agentv1.ToolPolicy) (bool, []string) {
+	var add []Tool
+	var remove []string
+	s.mu.Lock()
+	for _, name := range sortedNames(s.tools) {
+		t := s.tools[name]
+		want := s.allowed(p, t)
+		switch {
+		case want && !s.exposed[name]:
+			add = append(add, t)
+			s.exposed[name] = true
+		case !want && s.exposed[name]:
+			remove = append(remove, name)
+			delete(s.exposed, name)
+		}
+	}
+	exposed := s.exposedLocked()
+	s.mu.Unlock()
+	for _, t := range add {
+		t.Add(s.srv)
+	}
+	if len(remove) > 0 {
+		s.srv.RemoveTools(remove...)
+	}
+	return len(add)+len(remove) > 0, exposed
 }
 
 // allowed reports whether policy p (nil: the default) exposes t.
@@ -368,22 +436,13 @@ func (s *Server) allowed(p *agentv1.ToolPolicy, t Tool) bool {
 	return false
 }
 
-func (s *Server) applyLocked(p *agentv1.ToolPolicy) {
-	var remove []string
-	for name, t := range s.tools {
-		want := s.allowed(p, t)
-		switch {
-		case want && !s.exposed[name]:
-			t.Add(s.srv)
-			s.exposed[name] = true
-		case !want && s.exposed[name]:
-			remove = append(remove, name)
-			delete(s.exposed, name)
-		}
+func sortedNames(m map[string]Tool) []string {
+	out := make([]string, 0, len(m))
+	for name := range m {
+		out = append(out, name)
 	}
-	if len(remove) > 0 {
-		s.srv.RemoveTools(remove...)
-	}
+	sort.Strings(out)
+	return out
 }
 
 // Exposed lists the exposed tools, sorted.
