@@ -61,6 +61,11 @@ type Conn struct {
 	Remote    string
 	Since     time.Time
 	Hello     *agentv1.Hello
+	// Via is the site relay whose relay tunnel carries this agent's tunnel,
+	// and ViaSession that relay tunnel's session; nil for a direct tunnel
+	// (ADR-0019).
+	Via        *agentv1.Identity
+	ViaSession string
 }
 
 // Events is told about tunnels coming and going (NATS in production).
@@ -103,7 +108,18 @@ type Config struct {
 	// disables.
 	FrameRate, FrameBurst float64
 	ByteRate, ByteBurst   float64
-	Now                   func() time.Time
+	// Site relays (ADR-0019). RelayMaxStreams bounds the streams on one relay
+	// tunnel (default 256), RelayMaxPending those still in their handshake
+	// (default 32), RelayHandshake how long a stream may take to become an
+	// authenticated tunnel (default 10s), RelayWindow the initial window per
+	// stream (default relaymux.DefaultWindow) and RelayPerSite the relay
+	// tunnels one site may hold on this replica (default 2, for handovers).
+	RelayMaxStreams int
+	RelayMaxPending int
+	RelayHandshake  time.Duration
+	RelayWindow     uint32
+	RelayPerSite    int
+	Now             func() time.Time
 }
 
 // Gateway holds this replica's tunnels.
@@ -114,9 +130,12 @@ type Gateway struct {
 	dropped atomic.Uint64 // frames dropped because a tunnel's queue was full
 
 	mu     sync.Mutex
-	conns  map[string]*tunnel // by identity key
-	closed bool               // shutting down: no new tunnels
-	active sync.WaitGroup     // ServeHTTP calls in progress
+	conns  map[string]*tunnel      // by identity key
+	relays map[string]*relayTunnel // by the relay's identity key
+	closed bool                    // shutting down: no new tunnels
+	active sync.WaitGroup          // ServeHTTP calls in progress
+
+	relayLn *relayListener
 }
 
 type tunnel struct {
@@ -174,9 +193,10 @@ func New(cfg Config) *Gateway {
 	defaults(&cfg.FrameBurst, 1000)
 	defaults(&cfg.ByteRate, 4<<20)
 	defaults(&cfg.ByteBurst, 64<<20)
+	relayDefaults(&cfg)
 	roots := x509.NewCertPool()
 	roots.AddCert(cfg.Anchor)
-	return &Gateway{cfg: cfg, roots: roots, conns: map[string]*tunnel{}}
+	return &Gateway{cfg: cfg, roots: roots, conns: map[string]*tunnel{}, relays: map[string]*relayTunnel{}, relayLn: newRelayListener()}
 }
 
 func identityKey(id *agentv1.Identity) string {
@@ -222,6 +242,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Unlock()
 	defer g.active.Done()
 	id, mode, fp, err := g.authenticate(r)
+	rc := relayConnFrom(r.Context())
+	if err == nil && rc != nil {
+		err = rc.admit(id)
+	}
 	if err != nil {
 		g.cfg.Logger.WarnContext(r.Context(), "tunnel refused", "remote", r.RemoteAddr, "err", err)
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -245,12 +269,18 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel(nil)
 
 	t := &tunnel{ws: ws, cancel: cancel, keyFP: fp, info: Conn{Identity: id, Mode: mode, Remote: r.RemoteAddr, Since: g.cfg.Now()}}
+	if rc != nil {
+		rc.describe(&t.info)
+	}
 	if err = g.handshake(ctx, t); err != nil {
 		g.cfg.Logger.WarnContext(ctx, "tunnel handshake failed", "identity", identityKey(id), "err", err)
 		_ = ws.Close(websocket.StatusPolicyViolation, "handshake failed")
 		return
 	}
 	g.register(ctx, t)
+	if rc != nil {
+		rc.registered(ctx, id)
+	}
 	reason := g.serve(ctx, t)
 	g.unregister(ctx, t, reason)
 }
@@ -323,7 +353,7 @@ func (g *Gateway) send(ctx context.Context, t *tunnel, f *agentv1.Frame) error {
 // serve runs the read and ping loops until the tunnel ends; it returns why.
 func (g *Gateway) serve(ctx context.Context, t *tunnel) string {
 	errs := make(chan error, 2)
-	go func() { errs <- g.pingLoop(ctx, t) }()
+	go func() { errs <- g.pingLoop(ctx, t.ws, func() bool { return g.busy(t) }) }()
 	// Reads use a context that is never cancelled: cancelling a coder/websocket
 	// read tears the connection down without a close frame. Closing the
 	// connection below ends the read instead, after a proper close handshake.
@@ -386,7 +416,7 @@ func closeReason(err error) string {
 	return s
 }
 
-func (g *Gateway) pingLoop(ctx context.Context, t *tunnel) error {
+func (g *Gateway) pingLoop(ctx context.Context, ws *websocket.Conn, busy func() bool) error {
 	tick := time.NewTicker(g.cfg.Heartbeat)
 	defer tick.Stop()
 	missed := 0
@@ -397,9 +427,9 @@ func (g *Gateway) pingLoop(ctx context.Context, t *tunnel) error {
 		case <-tick.C:
 		}
 		pctx, cancel := context.WithTimeout(ctx, g.cfg.Heartbeat)
-		err := t.ws.Ping(pctx)
+		err := ws.Ping(pctx)
 		cancel()
-		if err == nil || g.busy(t) {
+		if err == nil || busy() {
 			// A pong waits behind any data the agent already sent, so frames
 			// still arriving (or a read loop paused by the hub's own
 			// back-pressure) prove the agent is alive too.
@@ -507,9 +537,13 @@ func (g *Gateway) CloseAll(wait time.Duration) {
 	for _, t := range g.conns {
 		all = append(all, t)
 	}
+	relays := g.relayList()
 	g.mu.Unlock()
 	for _, t := range all {
 		t.cancel(errShutdown)
+	}
+	for _, rt := range relays {
+		rt.cancel(errShutdown)
 	}
 	done := make(chan struct{})
 	go func() { g.active.Wait(); close(done) }()
@@ -632,6 +666,7 @@ func (g *Gateway) Revalidate(ctx context.Context) {
 			g.cfg.Logger.WarnContext(ctx, "could not re-validate tunnel; keeping it", "identity", identityKey(t.info.Identity), "err", err)
 		}
 	}
+	g.revalidateRelays(ctx)
 }
 
 func newSessionID() string {
