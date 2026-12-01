@@ -14,6 +14,7 @@ import (
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/bmc"
+	"github.com/garymackenzie/blueprint/internal/agent/bmclink"
 	"github.com/garymackenzie/blueprint/internal/agent/fwinv"
 	"github.com/garymackenzie/blueprint/internal/agent/observe"
 )
@@ -23,11 +24,17 @@ type firmwareSource interface {
 	Firmware(ctx context.Context) (*fwinv.Report, error)
 }
 
+// linkSource is the link helper (bmclink.Client).
+type linkSource interface {
+	Link(ctx context.Context) (fwinv.Link, error)
+}
+
 // nodeFirmware polls the server's firmware inventory from the BMC helper
 // into the observed state (#25, ADR-0017). It never talks to the BMC itself
 // and never sees the BMC credential.
 type nodeFirmware struct {
 	src      firmwareSource // nil: turned off
+	link     linkSource     // nil: turned off
 	root     fs.FS          // the host filesystem, for /sys/class/dmi
 	state    *observe.State
 	interval time.Duration
@@ -42,13 +49,16 @@ const defaultFirmwareInterval = 6 * time.Hour
 // dmiDir exists on machines with SMBIOS (not on a Raspberry Pi).
 const dmiDir = "sys/class/dmi/id"
 
-func newNodeFirmware(state *observe.State, socket string, interval time.Duration, log *slog.Logger) *nodeFirmware {
+func newNodeFirmware(state *observe.State, socket, linkSocket string, interval time.Duration, log *slog.Logger) *nodeFirmware {
 	if interval <= 0 {
 		interval = defaultFirmwareInterval
 	}
 	n := &nodeFirmware{root: os.DirFS("/"), state: state, interval: interval, log: log}
 	if socket != "" {
 		n.src = bmc.Client{Socket: socket}
+		if linkSocket != "" {
+			n.link = bmclink.Client{Socket: linkSocket}
+		}
 	}
 	return n
 }
@@ -71,7 +81,8 @@ func (n *nodeFirmware) Run(ctx context.Context) error {
 	}
 }
 
-// report asks the helper, or says why there is nothing to ask.
+// report asks the link helper to bring the Host Interface up, then the BMC
+// helper for the firmware, or says why there is nothing to ask.
 func (n *nodeFirmware) report(ctx context.Context) *fwinv.Report {
 	if _, err := fs.Stat(n.root, dmiDir); errors.Is(err, fs.ErrNotExist) {
 		return fwinv.NotAvailable(fwinv.StateNotAvailable, fwinv.ReasonNoBMC, "no SMBIOS: this machine has no BMC")
@@ -79,6 +90,42 @@ func (n *nodeFirmware) report(ctx context.Context) *fwinv.Report {
 	if n.src == nil {
 		return fwinv.NotAvailable(fwinv.StateNotAvailable, fwinv.ReasonDisabled, "the BMC helper is turned off (BP_BMC_SOCKET is empty)")
 	}
+	link := n.ensureLink(ctx)
+	r := n.firmware(ctx)
+	if link != nil {
+		r.Status.Link = link
+		// The link helper knows why the BMC couldn't be reached.
+		if r.Status.Reason == fwinv.ReasonHIDown {
+			switch link.State {
+			case bmclink.StateManaged:
+				r.Status.Reason = fwinv.ReasonHIManagedElsewhere
+			case bmclink.StateFailed:
+				r.Status.Reason = fwinv.ReasonHIConfigFailed
+			}
+			if link.Message != "" {
+				r.Status.Message += " (" + link.Message + ")"
+			}
+		}
+	}
+	return r
+}
+
+// ensureLink asks the link helper, if installed.
+func (n *nodeFirmware) ensureLink(ctx context.Context) *fwinv.Link {
+	if n.link == nil {
+		return nil
+	}
+	l, err := n.link.Link(ctx)
+	switch {
+	case errors.Is(err, bmclink.ErrNoHelper):
+		return nil
+	case err != nil:
+		return &fwinv.Link{State: bmclink.StateFailed, Message: err.Error()}
+	}
+	return &l
+}
+
+func (n *nodeFirmware) firmware(ctx context.Context) *fwinv.Report {
 	r, err := n.src.Firmware(ctx)
 	switch {
 	case errors.Is(err, bmc.ErrNoHelper):
@@ -131,9 +178,9 @@ func (n *nodeFirmware) collect(ctx context.Context) {
 }
 
 // PrintFirmware writes the firmware report as indented JSON (bp-agent
-// inventory --firmware), from the BMC helper at socket.
-func PrintFirmware(ctx context.Context, w io.Writer, socket string) error {
-	n := newNodeFirmware(nil, socket, 0, slog.New(slog.DiscardHandler))
+// inventory --firmware), from the helpers at socket and linkSocket.
+func PrintFirmware(ctx context.Context, w io.Writer, socket, linkSocket string) error {
+	n := newNodeFirmware(nil, socket, linkSocket, 0, slog.New(slog.DiscardHandler))
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(n.report(ctx)); err != nil {

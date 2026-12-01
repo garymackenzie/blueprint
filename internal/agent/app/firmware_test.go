@@ -13,6 +13,7 @@ import (
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/bmc"
+	"github.com/garymackenzie/blueprint/internal/agent/bmclink"
 	"github.com/garymackenzie/blueprint/internal/agent/fwinv"
 	"github.com/garymackenzie/blueprint/internal/agent/observe"
 )
@@ -80,6 +81,51 @@ func TestNodeFirmwareReport(t *testing.T) {
 			r := n.report(t.Context())
 			if r.Status.State != tt.state || r.Status.Reason != tt.reason || !strings.Contains(r.Status.Message, tt.message) {
 				t.Errorf("status = %+v", r.Status)
+			}
+		})
+	}
+}
+
+type fakeLink struct {
+	l   fwinv.Link
+	err error
+}
+
+func (f fakeLink) Link(context.Context) (fwinv.Link, error) { return f.l, f.err }
+
+func TestNodeFirmwareLink(t *testing.T) {
+	t.Parallel()
+	down := fwinv.NotAvailable(fwinv.StateDegraded, fwinv.ReasonHIDown, "dial tcp 169.254.1.1:443: no route to host")
+	tests := []struct {
+		name   string
+		link   linkSource
+		report *fwinv.Report
+		reason string
+		link2  string // the link state reported, "" for none
+	}{
+		{name: "no link helper", link: fakeLink{err: bmclink.ErrNoHelper}, report: down, reason: fwinv.ReasonHIDown},
+		{name: "link helper broken", link: fakeLink{err: errors.New("EOF")}, report: down, reason: fwinv.ReasonHIConfigFailed, link2: bmclink.StateFailed},
+		{name: "managed elsewhere and unreachable", link: fakeLink{l: fwinv.Link{State: bmclink.StateManaged, Manager: "NetworkManager", Message: "NetworkManager manages idrac"}}, report: down, reason: fwinv.ReasonHIManagedElsewhere, link2: bmclink.StateManaged},
+		{name: "configuring failed", link: fakeLink{l: fwinv.Link{State: bmclink.StateFailed, Message: "EPERM"}}, report: down, reason: fwinv.ReasonHIConfigFailed, link2: bmclink.StateFailed},
+		{name: "NIC not found", link: fakeLink{l: fwinv.Link{State: bmclink.StateNotFound}}, report: down, reason: fwinv.ReasonHIDown, link2: bmclink.StateNotFound},
+		{name: "configured and read", link: fakeLink{l: fwinv.Link{State: bmclink.StateConfigured, Interface: "idrac", Address: "169.254.1.2/24"}}, report: available("a"), link2: bmclink.StateConfigured},
+		{name: "managed elsewhere but reachable", link: fakeLink{l: fwinv.Link{State: bmclink.StateManaged}}, report: available("a"), link2: bmclink.StateManaged},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			copied := *tt.report
+			n := &nodeFirmware{src: &fakeFirmware{out: []*fwinv.Report{&copied}, errs: []error{nil}}, link: tt.link, root: server}
+			r := n.report(t.Context())
+			if r.Status.Reason != tt.reason {
+				t.Errorf("reason = %q, want %q (%s)", r.Status.Reason, tt.reason, r.Status.Message)
+			}
+			got := ""
+			if r.Status.Link != nil {
+				got = r.Status.Link.State
+			}
+			if got != tt.link2 {
+				t.Errorf("link = %q, want %q", got, tt.link2)
 			}
 		})
 	}
@@ -168,26 +214,33 @@ func TestNodeFirmwareRun(t *testing.T) {
 
 func TestNewNodeFirmware(t *testing.T) {
 	t.Parallel()
-	n := newNodeFirmware(observe.NewState(), "", 0, slog.New(slog.DiscardHandler))
-	if n.src != nil || n.interval != defaultFirmwareInterval {
-		t.Errorf("src %v, interval %v", n.src, n.interval)
+	n := newNodeFirmware(observe.NewState(), "", "/run/l.sock", 0, slog.New(slog.DiscardHandler))
+	if n.src != nil || n.link != nil || n.interval != defaultFirmwareInterval {
+		t.Errorf("src %v, link %v, interval %v", n.src, n.link, n.interval)
 	}
-	if c, ok := newNodeFirmware(nil, "/run/x.sock", time.Hour, nil).src.(bmc.Client); !ok || c.Socket != "/run/x.sock" {
+	n = newNodeFirmware(nil, "/run/x.sock", "/run/l.sock", time.Hour, nil)
+	if c, ok := n.src.(bmc.Client); !ok || c.Socket != "/run/x.sock" {
 		t.Error("socket not used")
+	}
+	if c, ok := n.link.(bmclink.Client); !ok || c.Socket != "/run/l.sock" {
+		t.Error("link socket not used")
+	}
+	if newNodeFirmware(nil, "/run/x.sock", "", time.Hour, nil).link != nil {
+		t.Error("link helper not turned off")
 	}
 }
 
 func TestPrintFirmware(t *testing.T) {
 	t.Parallel()
 	var b bytes.Buffer
-	if err := PrintFirmware(t.Context(), &b, t.TempDir()+"/absent.sock"); err != nil {
+	if err := PrintFirmware(t.Context(), &b, t.TempDir()+"/absent.sock", t.TempDir()+"/absent-link.sock"); err != nil {
 		t.Fatal(err)
 	}
 	// On a test machine: no SMBIOS (no-bmc) or no helper; either is "not available".
 	if !strings.Contains(b.String(), `"state": "not-available"`) {
 		t.Errorf("PrintFirmware() = %s", b.String())
 	}
-	if err := PrintFirmware(t.Context(), failingWriter{}, ""); err == nil {
+	if err := PrintFirmware(t.Context(), failingWriter{}, "", ""); err == nil {
 		t.Error("write error not returned")
 	}
 }
