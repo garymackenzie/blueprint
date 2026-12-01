@@ -464,3 +464,21 @@ func TestStateSync(t *testing.T) {
 		t.Errorf("retaining sync: %d changed, %d held", n, s.Len())
 	}
 }
+
+func TestRedactConfigWithFingerprint(t *testing.T) {
+	t.Parallel()
+	fp := func(s string) string { return "[fp:" + s + "]" } // a real one is a salted HMAC
+	in := map[string]any{"token": "abc", "nested": map[string]any{"password": 42, "keys": map[string]any{"b": 1, "a": 2}}, "region": "eu"}
+	got, _ := json.Marshal(RedactConfigWith(in, fp))
+	want := `{"nested":{"keys":{"a":2,"b":1},"password":"[fp:42]"},"region":"eu","token":"[fp:abc]"}`
+	if string(got) != want {
+		t.Errorf("got %s\nwant %s", got, want)
+	}
+	obj, _ := json.Marshal(RedactConfigWith(map[string]any{"secret": map[string]any{"b": 1, "a": 2}}, fp))
+	if string(obj) != `{"secret":"[fp:{\"a\":2,\"b\":1}]"}` {
+		t.Errorf("object secret = %s", obj)
+	}
+	if v := redactedValue(make(chan int), fp); v != Redacted {
+		t.Errorf("unencodable secret = %q", v)
+	}
+}

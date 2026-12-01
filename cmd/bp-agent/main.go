@@ -20,6 +20,7 @@ import (
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/app"
 	"github.com/garymackenzie/blueprint/internal/agent/config"
+	"github.com/garymackenzie/blueprint/internal/agent/priv"
 	"github.com/garymackenzie/blueprint/internal/logging"
 	"github.com/garymackenzie/blueprint/internal/version"
 )
@@ -30,6 +31,7 @@ commands:
   node      run the node agent (systemd service on each host)
   cluster   run the cluster agent (Deployment in Kubernetes)
   inventory print this host's OS inventory (what the node agent reports) as JSON
+  priv      privileged helper for the node agent (run by systemd, not by hand)
   version   print version and exit
 
 Run "bp-agent <command> --help" for flags.`
@@ -52,8 +54,20 @@ func run(args []string) int {
 		mode = agentv1.AgentMode_AGENT_MODE_CLUSTER
 	case "inventory":
 		// The node agent's OS inventory as JSON (labs, debugging, CI).
-		if err := app.PrintInventory(context.Background(), os.Stdout, nil); err != nil {
+		sock, set := os.LookupEnv("BP_PRIV_SOCKET")
+		if !set {
+			sock = priv.DefaultSocket // the helper fills in what this user can't read
+		}
+		if err := app.PrintInventory(context.Background(), os.Stdout, nil, sock); err != nil {
 			fmt.Fprintln(os.Stderr, "bp-agent:", err)
+			return 1
+		}
+		return 0
+	case "priv":
+		// The privileged helper (ADR-0013), started by systemd per connection
+		// on bp-agent-priv.socket with the connection as stdout.
+		if err := app.ServePrivileged(context.Background(), os.Stdout, os.Getenv); err != nil {
+			fmt.Fprintln(os.Stderr, "bp-agent priv:", err)
 			return 1
 		}
 		return 0

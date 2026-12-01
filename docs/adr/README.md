@@ -14,5 +14,6 @@
 | [0010](0010-observed-state-store.md) | Store observed state in Postgres, fed through JetStream, kept honest by a set hash | accepted |
 | [0011](0011-cluster-agent-kubernetes-watch.md) | Watch the cluster with client-go informers that cache only what is reported | accepted |
 | [0012](0012-node-agent-os-inventory.md) | Inventory the host OS by polling read-only sources, unprivileged | accepted |
+| [0013](0013-node-agent-privilege-separation.md) | Separate the node agent's privileges into a socket-activated helper | accepted |
 
 New ADR: copy [`0000-template.md`](0000-template.md), take the next number, add a row here.

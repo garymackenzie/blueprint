@@ -25,6 +25,9 @@ type Sources struct {
 	Root fs.FS
 	// Run runs commands; nil skips everything that needs one.
 	Run Runner
+	// Privileged, if set, is the privileged helper (ADR-0013): it reads what
+	// the unprivileged agent can't (snapshot list, root-only files).
+	Privileged PrivilegedSource
 	// ManagedPaths are files (fs.Glob patterns relative to Root, e.g.
 	// "etc/rancher/k3s/config.yaml") reported by hash; DefaultManagedPaths
 	// if nil.
@@ -144,10 +147,14 @@ type Unit struct {
 }
 
 // ManagedFile is a file reported by hash: never its contents, which may hold
-// credentials (a k3s token, say).
+// credentials (a k3s token, say). A file that isn't world-readable, hashed by
+// the privileged helper, gets a salted HMAC and no size instead: its plain
+// hash would let anyone who sees the report test guesses at the secrets in
+// it, offline (ADR-0013).
 type ManagedFile struct {
 	Path   string `json:"path"`
 	SHA256 string `json:"sha256,omitempty"`
+	HMAC   string `json:"hmac,omitempty"`
 	Mode   string `json:"mode,omitempty"`
 	Size   int64  `json:"size,omitempty"`
 	Error  string `json:"error,omitempty"` // why it couldn't be hashed
