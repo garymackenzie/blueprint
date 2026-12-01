@@ -51,6 +51,15 @@ Fleet (#27):
   bp node inventory FLEET/SITE/NODE         what a node agent reports: OS, packages,
          [--layer os|kubernetes|N] [--kind K] [--search Q] [--limit 500] [-o json]
 
+Agent tools (ADR-0016; AGENT is FLEET/SITE/CLUSTER, or FLEET/SITE/CLUSTER/NODE
+with - for no cluster):
+  bp agent tools AGENT [-o json]            the tools an agent offers
+  bp agent call AGENT TOOL [key=value]...   call one (operator); log lines print as
+         [--timeout 30s] [-o json]            text, other results as JSON, e.g.
+                                            bp agent call retail/lyon/edge get_logs namespace=shop pod=web-1 tailLines=50
+  bp audit tool-calls [--fleet F] [--site S] who called which tool, and how it went (admin)
+         [--limit 50] [-o json]
+
 Access (ADR-0014; the first admin token: bp-hub admin-token create):
   bp api-token create --name N              create an API token for a person or tool
          [--role viewer|operator|approver|admin] [--fleet F,G] [--expires-in 720h]
@@ -183,6 +192,12 @@ func dispatch(e env, rest []string) error {
 		return login(e, rest[1:])
 	case cmd == "logout":
 		return logout(e, rest[1:])
+	case cmd == "agent" && sub == "tools":
+		return agentTools(e, rest[2:])
+	case cmd == "agent" && sub == "call":
+		return agentCall(e, rest[2:])
+	case cmd == "audit" && sub == "tool-calls":
+		return auditToolCalls(e, rest[2:])
 	case cmd == "sites" && sub == "list":
 		return sitesList(e, rest[2:])
 	case cmd == "site" && sub == "get":
@@ -212,7 +227,7 @@ func parse(fs *flag.FlagSet, args []string, positional int) ([]string, error) {
 		pos = append(pos, fs.Arg(0))
 		args = fs.Args()[1:]
 	}
-	if len(pos) != positional {
+	if positional >= 0 && len(pos) != positional { // negative: any number
 		return nil, fmt.Errorf("%w: %s expects %d argument(s), got %d", ErrUsage, fs.Name(), positional, len(pos))
 	}
 	return pos, nil
