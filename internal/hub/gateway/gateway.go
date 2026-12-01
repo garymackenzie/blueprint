@@ -477,6 +477,13 @@ func (g *Gateway) Send(ctx context.Context, id *agentv1.Identity, f *agentv1.Fra
 	return g.send(ctx, t, f)
 }
 
+// Connected reports whether this gateway holds id's tunnel.
+func (g *Gateway) Connected(id *agentv1.Identity) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.conns[identityKey(id)] != nil
+}
+
 // errShutdown closes tunnels when the hub stops; agents reconnect elsewhere.
 var errShutdown = errors.New("hub shutting down")
 

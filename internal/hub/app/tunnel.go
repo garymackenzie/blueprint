@@ -14,6 +14,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/hub/agentmcp"
 	"github.com/garymackenzie/blueprint/internal/hub/config"
 	"github.com/garymackenzie/blueprint/internal/hub/gateway"
 	"github.com/garymackenzie/blueprint/internal/hub/ingest"
@@ -22,6 +23,7 @@ import (
 	"github.com/garymackenzie/blueprint/internal/hub/servertls"
 	"github.com/garymackenzie/blueprint/internal/hub/store"
 	"github.com/garymackenzie/blueprint/internal/pki"
+	"github.com/garymackenzie/blueprint/internal/version"
 )
 
 // agentDirectory answers the gateway rule from the agents table.
@@ -42,8 +44,11 @@ func (d agentDirectory) CurrentKey(ctx context.Context, id *agentv1.Identity) (s
 type tunnelServer struct {
 	gw  *gateway.Gateway
 	bus *natsbus.Bus // nil without NATS
-	srv *http.Server
-	ln  net.Listener
+	// tools calls agents' MCP tools (ADR-0016), through NATS or this
+	// gateway.
+	tools *agentmcp.Client
+	srv   *http.Server
+	ln    net.Listener
 
 	observed *store.Observed
 	ingest   *ingest.Ingestor
@@ -80,6 +85,38 @@ func stateFrame(f *agentv1.Frame) bool {
 	return false
 }
 
+// agentFrames handles frames from agents' tunnels. State frames go to NATS
+// for the ingest workers, or straight to ingest with one replica (no
+// redelivery there, so a gap resyncs at once). MCP messages go to the
+// replica whose session they belong to (NATS), or to this replica's
+// sessions, stamped with the tunnel's verified identity (ADR-0016).
+func agentFrames(bus func() *natsbus.Bus, local *agentmcp.LocalRouter, ing *ingest.Ingestor, log *slog.Logger) gateway.FrameHandler {
+	return func(ctx context.Context, c gateway.Conn, f *agentv1.Frame) {
+		b := bus()
+		if m := f.GetMcp(); m != nil {
+			if b == nil {
+				local.Deliver(c.Identity, m)
+			} else if err := b.PublishMCP(ctx, c.Identity, m); err != nil {
+				log.DebugContext(ctx, "agent mcp message not published", "agent", store.AgentKey(c.Identity), "err", err)
+			}
+			return
+		}
+		if !stateFrame(f) {
+			return
+		}
+		if b == nil {
+			hctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			ing.Handle(hctx, c.Identity, c.Mode, f, ingest.LastAttempt)
+			return
+		}
+		if err := b.PublishState(ctx, c, f); err != nil {
+			// The agent's next heartbeat shows the gap; the hub then resyncs.
+			log.WarnContext(ctx, "agent state not queued", "agent", store.AgentKey(c.Identity), "err", err)
+		}
+	}
+}
+
 // newTunnel builds the gateway (ADR-0009), or nil when it is disabled or
 // there is no agent CA. hubTLS is the hub's own TLS config, if any.
 func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authority *pki.CA, hubTLS *tls.Config, pool *pgxpool.Pool) (*tunnelServer, error) {
@@ -113,23 +150,8 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 	observed := &store.Observed{Pool: pool}
 	ing := &ingest.Ingestor{Store: observed, Log: log, Frames: ingest.NewFramesCounter()}
 	var bus *natsbus.Bus
-	// State frames go to NATS for the ingest workers, or straight to ingest
-	// with one replica (no redelivery there, so a gap resyncs at once).
-	gcfg.OnFrame = func(ctx context.Context, c gateway.Conn, f *agentv1.Frame) {
-		if !stateFrame(f) {
-			return
-		}
-		if bus == nil {
-			hctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			defer cancel()
-			ing.Handle(hctx, c.Identity, c.Mode, f, ingest.LastAttempt)
-			return
-		}
-		if pubErr := bus.PublishState(ctx, c, f); pubErr != nil {
-			// The agent's next heartbeat shows the gap; the hub then resyncs.
-			log.WarnContext(ctx, "agent state not queued", "agent", store.AgentKey(c.Identity), "err", pubErr)
-		}
-	}
+	local := &agentmcp.LocalRouter{}
+	gcfg.OnFrame = agentFrames(func() *natsbus.Bus { return bus }, local, ing, log)
 	if cfg.Tunnel.NATSURL != "" {
 		if bus, err = natsbus.Connect(ctx, cfg.Tunnel.NATSURL, cfg.Tunnel.ReplicaID, log, natsbus.Namespace(cfg.Tunnel.NATSNamespace)); err != nil {
 			_ = raw.Close()
@@ -145,6 +167,12 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 		log.InfoContext(ctx, "no NATS configured: single gateway replica, events logged")
 	}
 	gw := gateway.New(gcfg)
+	local.Tunnels = gw
+	var router agentmcp.Router = local
+	if bus != nil {
+		router = bus
+	}
+	tools := agentmcp.New(agentmcp.Config{Router: router, Version: version.Get().Version, Log: log})
 	ing.Resync = func(ctx context.Context, id *agentv1.Identity, req *agentv1.ResyncRequest) error {
 		f := &agentv1.Frame{Body: &agentv1.Frame_Resync{Resync: req}}
 		if bus != nil {
@@ -163,7 +191,7 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 	mux.Handle("GET "+gateway.Path, gw)
 	log.InfoContext(ctx, "agent tunnel gateway listening", "addr", raw.Addr().String())
 	return &tunnelServer{
-		gw: gw, bus: bus, ln: tls.NewListener(raw, tlsCfg),
+		gw: gw, bus: bus, tools: tools, ln: tls.NewListener(raw, tlsCfg),
 		observed: observed, ingest: ing, workers: cfg.Tunnel.IngestWorkers, history: cfg.Tunnel.HistoryMonths,
 		stale: 3 * cfg.Tunnel.Heartbeat, log: log,
 		staleAgents: prometheus.NewGauge(prometheus.GaugeOpts{
@@ -185,6 +213,8 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 func (t *tunnelServer) run(ctx context.Context) error {
 	errc := make(chan error, 4)
 	go func() { errc <- t.gw.Run(ctx) }()
+	toolsDone := make(chan struct{}) // the MCP client closes its sessions through the bus
+	go func() { defer close(toolsDone); _ = t.tools.Run(ctx) }()
 	go func() { errc <- t.housekeeping(ctx) }()
 	if t.bus != nil {
 		go func() {
@@ -213,6 +243,9 @@ func (t *tunnelServer) run(ctx context.Context) error {
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	err := t.srv.Shutdown(sctx)
+	if ctx.Err() != nil {
+		<-toolsDone // its sessions' end messages go out before the bus closes
+	}
 	if t.bus != nil {
 		t.bus.Close() // after the disconnect events have been published
 	}

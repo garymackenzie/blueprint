@@ -20,6 +20,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/hub/agentmcp"
 	"github.com/garymackenzie/blueprint/internal/hub/gateway"
 	"github.com/garymackenzie/blueprint/internal/hub/ingest"
 )
@@ -392,5 +393,98 @@ func TestSubjectFullDetected(t *testing.T) {
 	}
 	if subjectFull(errors.New("maximum messages per subject")) {
 		t.Fatal("a plain error matched")
+	}
+}
+
+func TestMCPRouting(t *testing.T) {
+	url := natsURL(t)
+	ctx := context.Background()
+	log := slog.New(slog.DiscardHandler)
+	suffix := make([]byte, 4)
+	_, _ = rand.Read(suffix)
+	ns := "mcp-" + hex.EncodeToString(suffix)
+	holder, err := Connect(ctx, url, "a", log, Namespace(ns))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	caller, err := Connect(ctx, url, "b", log, Namespace(ns))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer caller.Close()
+	gw := &fakeGateway{}
+	if err = holder.Attach(gw); err != nil {
+		t.Fatal(err)
+	}
+	id := &agentv1.Identity{Fleet: "retail", Site: "lyon", Cluster: "edge"}
+
+	// Offline until a replica holds the tunnel; then reachable from any replica.
+	if err = caller.Reachable(ctx, id); !errors.Is(err, agentmcp.ErrAgentOffline) {
+		t.Fatalf("Reachable before connect: %v", err)
+	}
+	holder.Connected(ctx, gateway.Conn{Identity: id, SessionID: "s1", Since: time.Now()})
+	if err = caller.Reachable(ctx, id); err != nil {
+		t.Fatalf("Reachable: %v", err)
+	}
+
+	// Caller → agent: an MCP frame reaches the holding replica's gateway.
+	stream := "0123456789abcdef0123456789abcdef"
+	if err = caller.SendMCP(ctx, id, &agentv1.McpMessage{StreamId: stream, Jsonrpc: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the frame at the holding gateway", func() bool { n, _ := gw.counts(); return n == 1 })
+	gw.mu.Lock()
+	if gw.sent[0].GetMcp().GetStreamId() != stream {
+		t.Fatalf("forwarded %v", gw.sent[0])
+	}
+	gw.mu.Unlock()
+
+	// Agent → caller: published with the tunnel's identity.
+	type reply struct {
+		from *agentv1.Identity
+		m    *agentv1.McpMessage
+	}
+	got := make(chan reply, 4)
+	stop, err := caller.ListenMCP(stream, func(from *agentv1.Identity, m *agentv1.McpMessage) { got <- reply{from, m} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = holder.PublishMCP(ctx, id, &agentv1.McpMessage{StreamId: stream, Jsonrpc: []byte(`{"ok":1}`)}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-got:
+		if !proto.Equal(r.from, id) || string(r.m.GetJsonrpc()) != `{"ok":1}` {
+			t.Fatalf("got %v %v", r.from, r.m)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reply not received")
+	}
+
+	// Malformed messages (no identity header, wrong stream in the body) are dropped.
+	if err = holder.nc.Publish(holder.mcpPrefix+"."+stream, []byte("junk")); err != nil {
+		t.Fatal(err)
+	}
+	other, _ := proto.Marshal(&agentv1.McpMessage{StreamId: "ffffffffffffffffffffffffffffffff"})
+	msg := &nats.Msg{Subject: holder.mcpPrefix + "." + stream, Data: other, Header: nats.Header{}}
+	msg.Header.Set(agentHeader, tokens(id))
+	if err = holder.nc.PublishMsg(msg); err != nil {
+		t.Fatal(err)
+	}
+	_ = holder.nc.Flush()
+	stop()
+	select {
+	case r := <-got:
+		t.Fatalf("malformed message delivered: %v", r.m)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// Stream IDs must be safe subject tokens.
+	if _, err = caller.ListenMCP("a.>", func(*agentv1.Identity, *agentv1.McpMessage) {}); err == nil {
+		t.Fatal("listened on a wildcard")
+	}
+	if err = holder.PublishMCP(ctx, id, &agentv1.McpMessage{StreamId: "*"}); err == nil {
+		t.Fatal("published on a wildcard")
 	}
 }

@@ -16,6 +16,7 @@ internal/cli                           85
 internal/hub/store                     80     db
 internal/hub/app                       70     db
 internal/hub/natsbus                   75     nats
+internal/hub/agentmcp                  85
 internal/agent/config                  90
 internal/agent/identity                80
 internal/agent/metrics                 85
