@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -65,9 +66,35 @@ type ToolCallRecord struct {
 	ResultBytes int
 }
 
-// ToolAudit records tool calls.
+// ToolAudit records tool calls and lists them.
 type ToolAudit interface {
 	Record(ctx context.Context, rec ToolCallRecord) error
+	List(ctx context.Context, q ToolCallQuery) ([]ToolCallView, error)
+}
+
+// ToolCallQuery selects audited calls, newest first.
+type ToolCallQuery struct {
+	Fleets      []string // the caller's scope (nil: all)
+	Fleet, Site string
+	BeforeID    int64
+	Limit       int
+}
+
+// ToolCallView is an audited call as the API shows it.
+type ToolCallView struct {
+	ID          int64           `json:"id"`
+	At          time.Time       `json:"at"`
+	Fleet       string          `json:"fleet"`
+	Site        string          `json:"site"`
+	Cluster     string          `json:"cluster,omitempty"`
+	Node        string          `json:"node,omitempty"`
+	Tool        string          `json:"tool"`
+	Arguments   json.RawMessage `json:"arguments"`
+	Caller      string          `json:"caller"`
+	Outcome     string          `json:"outcome"`
+	Error       string          `json:"error,omitempty"`
+	DurationMS  int64           `json:"duration_ms"`
+	ResultBytes int             `json:"result_bytes"`
 }
 
 // Tool-call limits.
@@ -91,6 +118,47 @@ func registerToolRoutes(o Options, route func(string, http.Handler)) {
 	h := toolHandlers{o: o}
 	route("GET /api/v1/agents/{fleet}/{site}/{cluster}/{node}/tools", requireRole(o, rbac.Viewer, http.HandlerFunc(h.list)))
 	route("POST /api/v1/agents/{fleet}/{site}/{cluster}/{node}/tools/{tool}/call", requireRole(o, rbac.Operator, http.HandlerFunc(h.call)))
+	if o.ToolAudit != nil {
+		route("GET /api/v1/audit/tool-calls", requireRole(o, rbac.Admin, http.HandlerFunc(h.auditList)))
+	}
+}
+
+// auditList: GET /api/v1/audit/tool-calls?fleet=&site=&before=&limit= (admin,
+// within the caller's fleets).
+func (h toolHandlers) auditList(w http.ResponseWriter, r *http.Request) {
+	qs := r.URL.Query()
+	q := ToolCallQuery{Fleets: scopeOf(r).Fleets, Fleet: qs.Get("fleet"), Site: qs.Get("site")}
+	if q.Fleet != "" && !identityLabelRE.MatchString(q.Fleet) || q.Site != "" && !identityLabelRE.MatchString(q.Site) {
+		badRequest(w, "fleet and site must be DNS labels")
+		return
+	}
+	if b := qs.Get("before"); b != "" {
+		n, err := strconv.ParseInt(b, 10, 64)
+		if err != nil || n <= 0 {
+			badRequest(w, "before must be a call id")
+			return
+		}
+		q.BeforeID = n
+	}
+	q.Limit, _ = strconv.Atoi(qs.Get("limit"))
+	if q.Limit <= 0 {
+		q.Limit = 100
+	}
+	q.Limit = min(q.Limit, 500)
+	calls, err := h.o.ToolAudit.List(r.Context(), q)
+	if err != nil {
+		h.o.Logger.ErrorContext(r.Context(), "listing tool calls", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		return
+	}
+	if calls == nil {
+		calls = []ToolCallView{}
+	}
+	next := ""
+	if len(calls) == q.Limit {
+		next = strconv.FormatInt(calls[len(calls)-1].ID, 10)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"calls": calls, "next": next})
 }
 
 // agentIdentity reads and validates the agent in the path; ok is false (and

@@ -88,3 +88,20 @@ func (a toolAudit) Record(ctx context.Context, rec server.ToolCallRecord) error 
 		Outcome: rec.Outcome, Error: rec.Error, Duration: rec.Duration, ResultBytes: rec.ResultBytes,
 	})
 }
+
+// List implements server.ToolAudit.
+func (a toolAudit) List(ctx context.Context, q server.ToolCallQuery) ([]server.ToolCallView, error) {
+	calls, err := a.calls.List(ctx, store.ToolCallQuery{Fleets: q.Fleets, Fleet: q.Fleet, Site: q.Site, BeforeID: q.BeforeID, Limit: q.Limit})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]server.ToolCallView, 0, len(calls))
+	for _, c := range calls {
+		out = append(out, server.ToolCallView{
+			ID: c.ID, At: c.At, Fleet: c.Fleet, Site: c.Site, Cluster: c.Cluster, Node: c.Node, Tool: c.Tool,
+			Arguments: c.Arguments, Caller: c.Caller, Outcome: c.Outcome, Error: c.Error,
+			DurationMS: c.Duration.Milliseconds(), ResultBytes: c.ResultBytes,
+		})
+	}
+	return out, nil
+}

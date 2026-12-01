@@ -89,6 +89,30 @@ os     SystemdUnit  sshd.service                  1m ago
 
 You give the node by fleet, site and node name. `bp` finds its cluster from the site. To see a resource's full details, use the [web UI](web-ui.md#details-and-secrets).
 
+## Ask an agent
+
+Agents answer questions over their own connection to the hub ([ADR-0016](../adr/0016-mcp-tools-over-the-tunnel.md)). Name the agent as `FLEET/SITE/CLUSTER` for a cluster agent, or `FLEET/SITE/CLUSTER/NODE` for a node agent (`-` when it isn't in a cluster).
+
+```bash
+bp agent tools retail/lyon/edge            # what this cluster agent can answer
+bp agent call retail/lyon/edge get_logs namespace=shop pod=web-1 tailLines=50
+bp agent call retail/lyon/edge get_logs namespace=shop pod=web-1 previous=true   # after a crash
+bp agent call retail/lyon/edge get_events namespace=shop type=Warning
+bp agent call retail/lyon/edge get_resources kind=Pod namespace=shop labels=app=web
+bp agent call retail/lyon/-/pi-1 get_node_inventory kind=Package name=openssh
+```
+
+- Arguments are `key=value`; numbers, `true`/`false` and JSON lists are sent as such. Quote a value to send it as text: `name="123"`.
+- Log lines print as plain text; other answers print as JSON. Add `-o json` for the full reply.
+- Calling a tool needs the **operator** role; listing tools needs viewer. Secrets are blanked out on the site before anything is sent.
+- `--timeout` (default `30s`, at most `2m`) bounds the wait. An agent that isn't connected fails at once.
+
+Every call is recorded. Admins can see who asked what:
+
+```bash
+bp audit tool-calls --fleet retail --limit 20
+```
+
 ## Script it
 
 Every list takes `-o json`, so it works with `jq`:

@@ -42,9 +42,10 @@ func (f *fakeTools) Call(_ context.Context, id *agentv1.Identity, tool string, a
 }
 
 type fakeAudit struct {
-	mu   sync.Mutex
-	recs []ToolCallRecord
-	err  error
+	mu    sync.Mutex
+	recs  []ToolCallRecord
+	query ToolCallQuery
+	err   error
 }
 
 func (f *fakeAudit) Record(_ context.Context, rec ToolCallRecord) error {
@@ -52,6 +53,20 @@ func (f *fakeAudit) Record(_ context.Context, rec ToolCallRecord) error {
 	defer f.mu.Unlock()
 	f.recs = append(f.recs, rec)
 	return f.err
+}
+
+func (f *fakeAudit) List(_ context.Context, q ToolCallQuery) ([]ToolCallView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.query = q
+	if f.err != nil {
+		return nil, f.err
+	}
+	var out []ToolCallView
+	for i := range q.Limit {
+		out = append(out, ToolCallView{ID: int64(100 - i), Tool: "get_logs", Outcome: "ok"})
+	}
+	return out, nil
 }
 
 func (f *fakeAudit) last() ToolCallRecord {
@@ -67,6 +82,8 @@ func toolsHub(t *testing.T) (http.Handler, *fakeTools, *fakeAudit, map[string]st
 		"viewer":      m.issue(t, "v", rbac.Grant{Role: rbac.Viewer}, nil),
 		"operator":    m.issue(t, "ana", rbac.Grant{Role: rbac.Operator}, nil),
 		"laboperator": m.issue(t, "lo", rbac.Grant{Role: rbac.Operator, Fleets: []string{"lab"}}, nil),
+		"admin":       m.issue(t, "adm", rbac.Grant{Role: rbac.Admin}, nil),
+		"labadmin":    m.issue(t, "ladm", rbac.Grant{Role: rbac.Admin, Fleets: []string{"lab"}}, nil),
 	}
 	ft := &fakeTools{result: ToolResult{Result: map[string]any{"lines": []string{"ok"}}, Text: "1 line", Bytes: 17}}
 	fa := &fakeAudit{}
@@ -227,5 +244,39 @@ func TestNoToolRoutesWithoutCaller(t *testing.T) {
 	h := New(Options{Auth: StaticToken{Token: "dev"}})
 	if rec := doBody(t, h, http.MethodPost, callPath, "", bearer("dev")); rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("tool route without a caller: %d", rec.Code)
+	}
+}
+
+func TestAuditList(t *testing.T) {
+	t.Parallel()
+	h, _, fa, tok := toolsHub(t)
+	rec := do(t, h, http.MethodGet, "/api/v1/audit/tool-calls?fleet=lab&site=bench&before=50&limit=2", bearer(tok["labadmin"]))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"next":"99"`) || !strings.Contains(rec.Body.String(), `"tool":"get_logs"`) {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
+	}
+	if q := fa.query; len(q.Fleets) != 1 || q.Fleets[0] != "lab" || q.Fleet != "lab" || q.Site != "bench" || q.BeforeID != 50 || q.Limit != 2 {
+		t.Fatalf("query = %+v", q)
+	}
+	if rec = do(t, h, http.MethodGet, "/api/v1/audit/tool-calls", bearer(tok["admin"])); rec.Code != http.StatusOK || fa.query.Limit != 100 || fa.query.Fleets != nil {
+		t.Fatalf("defaults: %d %+v", rec.Code, fa.query)
+	}
+	if rec = do(t, h, http.MethodGet, "/api/v1/audit/tool-calls?limit=1000", bearer(tok["admin"])); rec.Code != http.StatusOK || fa.query.Limit != 500 {
+		t.Fatalf("large limit: %d %d", rec.Code, fa.query.Limit)
+	}
+	for path, want := range map[string]int{
+		"/api/v1/audit/tool-calls?before=x":   http.StatusBadRequest,
+		"/api/v1/audit/tool-calls?fleet=Bad!": http.StatusBadRequest,
+		"/api/v1/audit/tool-calls?site=a_b":   http.StatusBadRequest,
+	} {
+		if rec = do(t, h, http.MethodGet, path, bearer(tok["admin"])); rec.Code != want {
+			t.Errorf("%s: %d", path, rec.Code)
+		}
+	}
+	if rec = do(t, h, http.MethodGet, "/api/v1/audit/tool-calls", bearer(tok["operator"])); rec.Code != http.StatusForbidden {
+		t.Fatalf("operator: %d", rec.Code)
+	}
+	fa.err = errors.New("db down")
+	if rec = do(t, h, http.MethodGet, "/api/v1/audit/tool-calls", bearer(tok["admin"])); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("store error: %d", rec.Code)
 	}
 }
