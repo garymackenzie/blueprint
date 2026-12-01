@@ -575,27 +575,36 @@ func (o *Observed) Heartbeat(ctx context.Context, id *agentv1.Identity, mode age
 	return v, err
 }
 
+// ResyncResult is what RequestResync did.
+type ResyncResult struct {
+	// Recorded: send the request now. False if one was sent recently or a
+	// snapshot is being staged.
+	Recorded bool
+	// Staging: a snapshot for the agent is arriving (probably the answer).
+	Staging bool
+	// HubGeneration is the generation the hub holds (for ResyncRequest).
+	HubGeneration uint64
+}
+
 // RequestResync records that the hub is asking the agent for a snapshot
-// (e.g. after a delta gap that didn't close) and returns the generation the
-// hub holds. It returns false, recording nothing, if one was requested
+// (e.g. after a delta gap that didn't close), unless one was requested
 // within the policy's interval or a snapshot is being staged.
-func (o *Observed) RequestResync(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, reason agentv1.ResyncRequest_Reason) (bool, uint64, error) {
-	ok := false
-	var hubGen uint64
+func (o *Observed) RequestResync(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, reason agentv1.ResyncRequest_Reason) (ResyncResult, error) {
+	var res ResyncResult
 	err := o.inTx(ctx, func(tx pgx.Tx) error {
 		cur, _, err := lockAgent(ctx, tx, id, mode)
 		if err != nil {
 			return err
 		}
-		hubGen = cur.Generation
+		res.HubGeneration = cur.Generation
 		at := o.now()
+		if res.Staging, err = stagingActive(ctx, tx, AgentKey(id), at); err != nil || res.Staging {
+			return err
+		}
 		if !cur.ResyncRequestedAt.IsZero() && at.Sub(cur.ResyncRequestedAt) < o.policy().MinResyncInterval {
 			return nil
 		}
-		if staging, sErr := stagingActive(ctx, tx, AgentKey(id), at); sErr != nil || staging {
-			return sErr
-		}
-		ok = true
+		res.Recorded = true
 		_, err = tx.Exec(ctx, `UPDATE agent_state SET resync_requested_at = $2, resync_reason = $3, updated_at = $2
 			WHERE agent_id = $1`, AgentKey(id), at, reason.String())
 		if err != nil {
@@ -603,7 +612,7 @@ func (o *Observed) RequestResync(ctx context.Context, id *agentv1.Identity, mode
 		}
 		return nil
 	})
-	return ok, hubGen, err
+	return res, err
 }
 
 // Agent returns the stored summary for one agent, or ErrNotFound.

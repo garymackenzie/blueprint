@@ -23,7 +23,7 @@ type Store interface {
 	ApplyDelta(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, d *agentv1.StateDelta) (state.DeltaDecision, error)
 	AddSnapshotChunk(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, s *agentv1.StateSnapshot) (store.SnapshotResult, error)
 	Heartbeat(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, hb *agentv1.Heartbeat) (state.HeartbeatVerdict, error)
-	RequestResync(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, reason agentv1.ResyncRequest_Reason) (bool, uint64, error)
+	RequestResync(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, reason agentv1.ResyncRequest_Reason) (store.ResyncResult, error)
 }
 
 // Resyncer sends a ResyncRequest to an agent, wherever its tunnel is.
@@ -161,7 +161,9 @@ func (i *Ingestor) delta(ctx context.Context, id *agentv1.Identity, mode agentv1
 	if attempt < maxRetries {
 		return Retry // the missing delta may still be in flight
 	}
-	i.request(ctx, id, mode, agentv1.ResyncRequest_REASON_GENERATION_GAP)
+	if res := i.request(ctx, id, mode, agentv1.ResyncRequest_REASON_GENERATION_GAP); res.Staging && attempt < i.maxStoreRetries() {
+		return Retry // a snapshot is arriving: this delta probably follows on from it
+	}
 	return Done
 }
 
@@ -177,15 +179,16 @@ func (i *Ingestor) storeError(ctx context.Context, id *agentv1.Identity, what st
 }
 
 // request records a resync (rate-limited) and sends it if recorded.
-func (i *Ingestor) request(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, reason agentv1.ResyncRequest_Reason) {
-	ok, hubGen, err := i.Store.RequestResync(ctx, id, mode, reason)
+func (i *Ingestor) request(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, reason agentv1.ResyncRequest_Reason) store.ResyncResult {
+	res, err := i.Store.RequestResync(ctx, id, mode, reason)
 	if err != nil {
 		i.log().WarnContext(ctx, "recording resync request failed", "agent", store.AgentKey(id), "err", err)
-		return
+		return res
 	}
-	if ok {
-		i.send(ctx, id, reason, hubGen)
+	if res.Recorded {
+		i.send(ctx, id, reason, res.HubGeneration)
 	}
+	return res
 }
 
 func (i *Ingestor) send(ctx context.Context, id *agentv1.Identity, reason agentv1.ResyncRequest_Reason, hubGen uint64) {

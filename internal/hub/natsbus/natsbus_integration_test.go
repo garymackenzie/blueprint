@@ -330,12 +330,15 @@ func TestStateStreamIngest(t *testing.T) {
 	}
 
 	// SendTo reaches whoever serves the agent's subject.
-	sub, err := nc.SubscribeSync(SubjectTo(node))
+	sub, err := nc.SubscribeSync(b.SubjectTo(node))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = nc.Flush(); err != nil {
 		t.Fatal(err)
+	}
+	if b.SubjectTo(node) == SubjectTo(node) || b.EventSubject(node, "connected") == EventsPrefix+"."+tokens(node)+".connected" {
+		t.Fatal("namespaced bus uses default subjects")
 	}
 	if err = b.SendTo(node, &agentv1.Frame{Body: &agentv1.Frame_Resync{Resync: &agentv1.ResyncRequest{Reason: agentv1.ResyncRequest_REASON_HASH_MISMATCH}}}); err != nil {
 		t.Fatal(err)

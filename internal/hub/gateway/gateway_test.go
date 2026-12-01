@@ -545,10 +545,13 @@ func TestCloseAllShutsDown(t *testing.T) {
 func TestRateLimitClosesTunnel(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	h := newHarness(t, time.Minute, func(c *Config) { c.FrameRate, c.FrameBurst = 1, 3 })
+	// Rate 1/s with no burst and a 1s heartbeat (pauses of up to 500ms):
+	// the second frame would need a 1s pause, so the tunnel is closed.
+	// (Within maxPause, the gateway only slows the agent: see below.)
+	h := newHarness(t, time.Second, func(c *Config) { c.FrameRate, c.FrameBurst = 1, 1 })
 	a := h.newAgent(h.ca, "pi-1", true)
 	c := h.connect(ctx, a)
-	for range 5 {
+	for range 3 {
 		c.send(ctx, t, &agentv1.Frame{Body: &agentv1.Frame_Ack{Ack: &agentv1.Ack{Seq: 1}}})
 	}
 	for { // read (completing the close handshake) until the hub closes
@@ -590,22 +593,47 @@ func TestFullFrameQueueDropsFrames(t *testing.T) {
 	close(release)
 }
 
+func TestRateLimitPausesInsteadOfClosing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t, time.Minute, func(c *Config) { c.FrameRate, c.FrameBurst = 20, 2 })
+	a := h.newAgent(h.ca, "pi-1", true)
+	c := h.connect(ctx, a)
+	start := time.Now()
+	for range 8 {
+		c.send(ctx, t, &agentv1.Frame{Body: &agentv1.Frame_Ack{Ack: &agentv1.Ack{Seq: 1}}})
+	}
+	for range 8 { // all delivered, paced at 20/s after the burst of 2
+		select {
+		case <-h.frames:
+		case <-time.After(5 * time.Second):
+			t.Fatal("frame not delivered")
+		}
+	}
+	if d := time.Since(start); d < 250*time.Millisecond {
+		t.Fatalf("8 frames at 20/s (burst 2) took only %v", d)
+	}
+	if h.gw.Connections() != 1 {
+		t.Fatal("a briefly busy agent was disconnected")
+	}
+}
+
 func TestBucket(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(0, 0)
 	b := newBucket(2, 4, now)
 	for i := range 4 {
-		if !b.take(1, now) {
-			t.Fatalf("take %d within the burst refused", i)
+		if d := b.wait(1, now); d != 0 {
+			t.Fatalf("frame %d within the burst paused %v", i, d)
 		}
 	}
-	if b.take(1, now) {
-		t.Fatal("take beyond the burst allowed")
+	if d := b.wait(1, now); d != 500*time.Millisecond {
+		t.Fatalf("beyond the burst: pause %v, want 500ms", d)
 	}
-	if !b.take(2, now.Add(time.Second)) { // refilled at 2/s
-		t.Fatal("refill not applied")
+	if d := b.wait(1, now.Add(time.Second)); d != 0 { // refilled at 2/s, debt repaid
+		t.Fatalf("after a second: pause %v", d)
 	}
-	if !newBucket(0, 0, now).take(1e9, now) {
+	if d := newBucket(0, 0, now).wait(1e9, now); d != 0 {
 		t.Fatal("rate 0 should be unlimited")
 	}
 }

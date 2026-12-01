@@ -100,11 +100,16 @@ Every change for an agent first locks its `agent_state` row, so updates for one 
 
 ## Update 2026-12-01: ingest limits (#66 review)
 
-- **Per-agent limit on the stream.** At most 256 messages per agent subject (`DiscardNewPerSubject`), so a full subject refuses only that agent's frames.
+- **Per-agent limit on the stream.** At most 512 messages per agent subject (`DiscardNewPerSubject`), so a full subject refuses only that agent's frames. While an agent's subject is full, publishing waits and retries for up to 10 s. Back-pressure then flows from the tunnel queue to the agent, instead of frames being lost.
 - **Prefetch of one.** Each worker holds one message at a time, so AckWait measures handling time (not time spent in a client buffer) and replicas share the load. `InProgress` restarts AckWait when handling starts.
 - **Store errors are retried at most 20 times**, then the frame is dropped; a resync recovers the state. Postgres data errors anywhere count as unstorable data and are dropped at once.
-- **No second resync request while a snapshot is staged.** While a snapshot has been staged in the last 2 minutes, heartbeats and gaps don't request another. It is probably the answer to the last request.
+- **No second resync request while a snapshot is staged.** While a snapshot has been staged in the last 2 minutes, heartbeats and gaps don't request another. It is probably the answer to the last request. Deltas that gap meanwhile are kept and retried rather than acknowledged, because they probably follow on from that snapshot.
 - **`ResyncRequest.hub_generation`** carries the generation the hub holds.
 - **Snapshot IDs** are at most 128 bytes, valid UTF-8, and without NUL.
-- **Hubs sharing a NATS server** can set `BP_NATS_NAMESPACE`. Each hub then gets its own stream, `AGENT_STATE-<ns>`, on subjects `bp.ns.<ns>.state.…`. Work-queue streams allow only one consumer per subject, so two hubs on the default stream would take each other's frames.
+- **Hubs sharing a NATS server** set `BP_NATS_NAMESPACE`. Every name then moves under `bp.ns.<ns>`:
+  - the routing bucket becomes `agent-routes-<ns>`;
+  - the subjects become `bp.ns.<ns>.agent.events.…`, `bp.ns.<ns>.agent.to.…` and `bp.ns.<ns>.state.…`;
+  - the stream becomes `AGENT_STATE-<ns>`.
+
+  So hubs can't evict each other's tunnels, deliver frames to each other's agents, or take each other's state frames. For a strong boundary between organisations, also use separate NATS accounts.
 

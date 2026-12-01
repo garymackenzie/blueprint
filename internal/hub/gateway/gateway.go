@@ -94,10 +94,13 @@ type Config struct {
 	// are always read; when the queue is full, frames are dropped (state
 	// recovers through a resync) and counted in DroppedFrames.
 	FrameQueue int
-	// Per-tunnel rate limits (frames/s and bytes/s, with bursts). A tunnel
-	// over either is closed with a policy violation, so one agent can't flood
-	// the hub. Defaults: 100 frames/s (burst 1000), 4 MiB/s (burst 64 MiB);
-	// negative disables.
+	// Per-tunnel rate limits (frames/s and bytes/s, with bursts). Above them
+	// the gateway pauses reading that tunnel, so TCP slows the agent down
+	// (a large snapshot just takes longer); only a frame that would need a
+	// pause longer than half a heartbeat closes the tunnel with a policy
+	// violation (limits far below the agent's frame sizes).
+	// Defaults: 100 frames/s (burst 1000), 4 MiB/s (burst 64 MiB); negative
+	// disables.
 	FrameRate, FrameBurst float64
 	ByteRate, ByteBurst   float64
 	Now                   func() time.Time
@@ -334,18 +337,13 @@ func (g *Gateway) serve(ctx context.Context, t *tunnel) string {
 		for {
 			f, err := g.read(readCtx, t)
 			if err == nil {
-				err = g.limit(t, f)
+				err = g.throttle(ctx, t, f)
 			}
 			if err != nil {
 				errs <- err
 				return
 			}
-			select {
-			case queue <- f:
-			default:
-				g.dropped.Add(1)
-				g.cfg.Logger.DebugContext(ctx, "frame queue full; dropping frame", "agent", identityKey(t.info.Identity))
-			}
+			g.enqueue(ctx, t, queue, f)
 		}
 	}()
 	var err error
@@ -502,17 +500,58 @@ func (g *Gateway) Evict(id *agentv1.Identity, session string) {
 	}
 }
 
-// limit charges a frame against the tunnel's rate limits.
-func (g *Gateway) limit(t *tunnel, f *agentv1.Frame) error {
+// maxPause is the longest the read loop pauses for back-pressure: short
+// enough that pongs are still read well before a tunnel is judged dead.
+func (g *Gateway) maxPause() time.Duration { return g.cfg.Heartbeat / 2 }
+
+// throttle charges a frame against the tunnel's rate limits and pauses the
+// read loop until the tunnel is back within them. A tunnel that would need
+// a longer pause than maxPause is flooding: errRateLimited.
+func (g *Gateway) throttle(ctx context.Context, t *tunnel, f *agentv1.Frame) error {
 	now := g.cfg.Now()
 	if t.frameLimit == nil {
 		t.frameLimit = newBucket(g.cfg.FrameRate, g.cfg.FrameBurst, now)
 		t.byteLimit = newBucket(g.cfg.ByteRate, g.cfg.ByteBurst, now)
 	}
-	if !t.frameLimit.take(1, now) || !t.byteLimit.take(float64(proto.Size(f)), now) {
+	pause := max(t.frameLimit.wait(1, now), t.byteLimit.wait(float64(proto.Size(f)), now))
+	if pause <= 0 {
+		return nil
+	}
+	if pause > g.maxPause() {
 		return errRateLimited
 	}
-	return nil
+	timer := time.NewTimer(pause)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+}
+
+// enqueue hands a frame to the tunnel's handler. Snapshot chunks wait up to
+// maxPause for room (back-pressure: losing one would waste the snapshot);
+// other frames are dropped at once when the queue is full (state recovers
+// through the heartbeat hash check).
+func (g *Gateway) enqueue(ctx context.Context, t *tunnel, queue chan<- *agentv1.Frame, f *agentv1.Frame) {
+	select {
+	case queue <- f:
+		return
+	default:
+	}
+	if f.GetSnapshot() != nil {
+		timer := time.NewTimer(g.maxPause())
+		defer timer.Stop()
+		select {
+		case queue <- f:
+			return
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+	}
+	g.dropped.Add(1)
+	g.cfg.Logger.DebugContext(ctx, "frame queue full; dropping frame", "agent", identityKey(t.info.Identity))
 }
 
 // DroppedFrames counts frames dropped because a tunnel's queue was full.

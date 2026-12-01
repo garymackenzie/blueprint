@@ -74,14 +74,6 @@ func del(r *agentv1.Resource) *agentv1.Change {
 	return &agentv1.Change{Op: agentv1.Change_OP_DELETE, Resource: &agentv1.Resource{Key: r.GetKey(), ResourceVersion: r.GetResourceVersion()}}
 }
 
-// must2 is must for two values.
-func must2[A, B any](a A, b B, err error) (A, B) {
-	if err != nil {
-		panic(err)
-	}
-	return a, b
-}
-
 // must returns v, failing the test (by panicking) on err. Go can't pass a
 // two-value call alongside t, hence no *testing.T.
 func must[T any](v T, err error) T {
@@ -246,12 +238,12 @@ func TestObservedHeartbeatsAndResync(t *testing.T) {
 	}
 
 	// RequestResync shares the same rate limit.
-	if ok, _ := must2(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_GENERATION_GAP)); ok {
+	if r := must(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_GENERATION_GAP)); r.Recorded {
 		t.Fatal("resync recorded twice within the interval")
 	}
 	clk.add(10 * time.Minute)
-	if ok, gen := must2(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_OPERATOR_REQUEST)); !ok || gen != 1 {
-		t.Fatalf("resync after the interval: %v, hub generation %d", ok, gen)
+	if r := must(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_OPERATOR_REQUEST)); !r.Recorded || r.HubGeneration != 1 {
+		t.Fatalf("resync after the interval: %+v", r)
 	}
 
 	// While a snapshot is being staged, the hub doesn't ask for another.
@@ -260,12 +252,12 @@ func TestObservedHeartbeatsAndResync(t *testing.T) {
 	if v = must(o.Heartbeat(ctx, cluster, cm, hb(9, a))); v.Resync {
 		t.Fatal("resync asked for while a snapshot is being staged")
 	}
-	if ok, _ := must2(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_GENERATION_GAP)); ok {
-		t.Fatal("resync recorded while a snapshot is being staged")
+	if r := must(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_GENERATION_GAP)); r.Recorded || !r.Staging {
+		t.Fatalf("resync while a snapshot is being staged: %+v", r)
 	}
 	clk.add(3 * time.Minute) // the staged snapshot is stale now
-	if ok, _ := must2(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_GENERATION_GAP)); !ok {
-		t.Fatal("resync refused although the staged snapshot is stale")
+	if r := must(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_GENERATION_GAP)); !r.Recorded || r.Staging {
+		t.Fatalf("resync although the staged snapshot is stale: %+v", r)
 	}
 
 	// Staleness.

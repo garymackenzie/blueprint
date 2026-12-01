@@ -80,9 +80,13 @@ Then:
 
 ## Update 2026-12-01: per-tunnel limits (#26)
 
-- **The read loop never waits for frame handling.** Frames go to a bounded per-tunnel queue (64 by default) with its own goroutine, so pongs and close frames are always read and a slow store or NATS can't get healthy tunnels killed as dead. When the queue is full, frames are dropped and counted in `bp_hub_dropped_frames_total`; the next heartbeat's hash check recovers the state.
-- **Per-tunnel rate limits.** A tunnel is closed with a policy violation above either limit, so one agent can't flood the hub:
+- **Frame handling never blocks the read loop for long.** Frames go to a bounded per-tunnel queue (64 by default) with its own goroutine, so a slow store or NATS can't get a healthy tunnel killed as dead.
+  - When the queue is full, a snapshot chunk waits up to half a heartbeat for room. That is back-pressure: TCP slows the agent rather than the hub wasting the snapshot.
+  - Other frames are dropped at once and counted in `bp_hub_dropped_frames_total`. The next heartbeat's hash check recovers the state.
+- **Per-tunnel rate limits.** Above either limit the gateway pauses reading that tunnel, so the agent is slowed down rather than disconnected, and a large snapshot just takes longer:
   - 100 frames/s, burst 1,000;
   - 4 MiB/s, burst 64 MiB.
+
+  A frame whose cost would need a pause longer than half a heartbeat closes the tunnel with a policy violation. That only happens with limits set far below the agent's frame sizes. Future MCP traffic shares the same per-tunnel budget.
 - **The largest frame is capped by NATS.** It is 4 MiB by default, but with NATS it is NATS's `max_payload` (1 MB by default) minus headroom, because frames are forwarded there.
 

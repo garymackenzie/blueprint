@@ -58,5 +58,5 @@ Two further rules:
 
 ## Update 2026-12-01: frame size
 
-Agents keep frames under 1 MiB, the default NATS `max_payload` that the hub forwards through: snapshot chunks of about 512 KiB or less. The gateway refuses larger frames (ADR-0009).
+Agents keep frames under 1 MiB, the default NATS `max_payload` that the hub forwards through: snapshot chunks of about 512 KiB or less. The gateway refuses larger frames (ADR-0009). Agents need no pacing logic of their own: they send at the pace TCP allows, and the gateway slows a busy tunnel by pausing its reads.
 

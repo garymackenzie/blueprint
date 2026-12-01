@@ -19,6 +19,7 @@ type fakeStore struct {
 	verdict   state.HeartbeatVerdict
 	err       error
 	allow     bool // RequestResync result
+	staging   bool
 	requested []agentv1.ResyncRequest_Reason
 }
 
@@ -34,9 +35,9 @@ func (f *fakeStore) Heartbeat(context.Context, *agentv1.Identity, agentv1.AgentM
 	return f.verdict, f.err
 }
 
-func (f *fakeStore) RequestResync(_ context.Context, _ *agentv1.Identity, _ agentv1.AgentMode, r agentv1.ResyncRequest_Reason) (bool, uint64, error) {
+func (f *fakeStore) RequestResync(_ context.Context, _ *agentv1.Identity, _ agentv1.AgentMode, r agentv1.ResyncRequest_Reason) (store.ResyncResult, error) {
 	f.requested = append(f.requested, r)
-	return f.allow, 41, nil
+	return store.ResyncResult{Recorded: f.allow, Staging: f.staging, HubGeneration: 41}, nil
 }
 
 var id = &agentv1.Identity{Fleet: "f", Site: "s", Node: "n"}
@@ -74,6 +75,7 @@ func TestHandle(t *testing.T) {
 		{"delta gap: retry", fakeStore{delta: state.DeltaGap}, frame(&agentv1.StateDelta{}), 2, Retry, nil, nil},
 		{"delta gap persists: resync", fakeStore{delta: state.DeltaGap, allow: true}, frame(&agentv1.StateDelta{}), 3, Done, []agentv1.ResyncRequest_Reason{gap}, []agentv1.ResyncRequest_Reason{gap}},
 		{"delta gap, resync rate-limited", fakeStore{delta: state.DeltaGap}, frame(&agentv1.StateDelta{}), 3, Done, []agentv1.ResyncRequest_Reason{gap}, nil},
+		{"delta gap while a snapshot arrives: keep it", fakeStore{delta: state.DeltaGap, staging: true}, frame(&agentv1.StateDelta{}), 3, Retry, []agentv1.ResyncRequest_Reason{gap}, nil},
 		{"snapshot applied", fakeStore{snap: store.SnapshotApplied}, frame(&agentv1.StateSnapshot{}), 1, Done, nil, nil},
 		{"snapshot corrupt: ask again", fakeStore{snap: store.SnapshotCorrupt, allow: true}, frame(&agentv1.StateSnapshot{}), 1, Done, []agentv1.ResyncRequest_Reason{mismatch}, []agentv1.ResyncRequest_Reason{mismatch}},
 		{"heartbeat in step", fakeStore{}, frame(&agentv1.Heartbeat{}), 1, Done, nil, nil},

@@ -13,16 +13,17 @@ func newBucket(rate, burst float64, now time.Time) *bucket {
 	return &bucket{rate: rate, burst: burst, tokens: burst, last: now}
 }
 
-// take removes n tokens if available and reports whether it did.
-func (b *bucket) take(n float64, now time.Time) bool {
+// wait charges n tokens (going into debt if need be) and returns how long
+// the caller should pause so the average stays within rate.
+func (b *bucket) wait(n float64, now time.Time) time.Duration {
 	if b.rate <= 0 {
-		return true // unlimited
+		return 0
 	}
 	b.tokens = min(b.burst, b.tokens+now.Sub(b.last).Seconds()*b.rate)
 	b.last = now
-	if b.tokens < n {
-		return false
-	}
 	b.tokens -= n
-	return true
+	if b.tokens >= 0 {
+		return 0
+	}
+	return time.Duration(-b.tokens / b.rate * float64(time.Second))
 }

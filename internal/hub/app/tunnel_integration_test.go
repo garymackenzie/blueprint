@@ -71,6 +71,11 @@ func TestTunnelEndToEnd(t *testing.T) {
 	caDir := filepath.Join(t.TempDir(), "ca")
 	// With NATS available, the hub publishes connect/disconnect events there.
 	natsURL := os.Getenv("BP_TEST_NATS_URL")
+	nsBytes := make([]byte, 3)
+	if _, err = rand.Read(nsBytes); err != nil {
+		t.Fatal(err)
+	}
+	natsNS := "it" + hex.EncodeToString(nsBytes) // a stream of its own: tests share the NATS server
 	var natsEvents chan *nats.Msg
 	if natsURL != "" {
 		nc, natsErr := nats.Connect(natsURL)
@@ -79,7 +84,7 @@ func TestTunnelEndToEnd(t *testing.T) {
 		}
 		t.Cleanup(nc.Close)
 		natsEvents = make(chan *nats.Msg, 16)
-		if _, natsErr = nc.ChanSubscribe("bp.agent.events.lab.bench.>", natsEvents); natsErr != nil {
+		if _, natsErr = nc.ChanSubscribe("bp.ns."+natsNS+".agent.events.lab.bench.>", natsEvents); natsErr != nil {
 			t.Fatal(natsErr)
 		}
 		if natsErr = nc.Flush(); natsErr != nil {
@@ -104,11 +109,6 @@ func TestTunnelEndToEnd(t *testing.T) {
 			}
 		}
 	}
-	nsBytes := make([]byte, 3)
-	if _, err = rand.Read(nsBytes); err != nil {
-		t.Fatal(err)
-	}
-	natsNS := "it" + hex.EncodeToString(nsBytes) // a stream of its own: tests share the NATS server
 	hubCtx, stopHub := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -314,7 +314,7 @@ func TestTunnelEndToEnd(t *testing.T) {
 		if natsErr != nil {
 			t.Fatal(natsErr)
 		}
-		kv, natsErr := js.KeyValue(ctx, "agent-routes")
+		kv, natsErr := js.KeyValue(ctx, "agent-routes-"+natsNS)
 		if natsErr != nil {
 			t.Fatal(natsErr)
 		}
