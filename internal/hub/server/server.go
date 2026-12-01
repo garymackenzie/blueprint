@@ -77,6 +77,8 @@ type Options struct {
 	Registrar Registrar
 	// Tokens manages operator API tokens (ADR-0014). Nil disables the routes.
 	Tokens TokenManager
+	// Inventory serves the read API (#27). Nil disables the routes.
+	Inventory InventoryReader
 }
 
 type principalKey struct{}
@@ -129,6 +131,7 @@ func New(o Options) http.Handler {
 	route("GET /api/v1/whoami", requireRole(o, rbac.Viewer, http.HandlerFunc(whoami)))
 	registerRegistrationRoutes(o, route)
 	registerTokenRoutes(o, route)
+	registerInventoryRoutes(o, route)
 
 	return logRequests(o.Logger, mux)
 }

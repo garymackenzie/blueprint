@@ -113,6 +113,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 			Readiness: map[string]server.ReadinessCheck{"postgres": pool.Ping},
 			Registrar: registrar,
 			Tokens:    tokens,
+			Inventory: inventoryReader{&store.Inventory{Pool: pool}},
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,

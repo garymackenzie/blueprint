@@ -5,8 +5,10 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +17,8 @@ import (
 
 // testPool connects to BP_TEST_DATABASE_URL on a fresh schema, so tests can't
 // interfere with each other or with leftovers from earlier runs.
+var schemaSeq atomic.Int64
+
 func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	url := os.Getenv("BP_TEST_DATABASE_URL")
@@ -31,7 +35,8 @@ func testPool(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	schema := "t_" + time.Now().Format("150405_000000000")
+	// The clock alone can repeat between parallel tests: add a counter.
+	schema := fmt.Sprintf("t_%s_%d", time.Now().Format("150405_000000000"), schemaSeq.Add(1))
 	if _, execErr := admin.Exec(ctx, "CREATE SCHEMA "+schema); execErr != nil {
 		t.Fatal(execErr)
 	}
