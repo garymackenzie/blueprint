@@ -212,3 +212,82 @@ export const LAYERS: Record<number, string> = {
   5: "Operators",
   6: "Workloads",
 };
+
+// Agent tools over MCP (ADR-0016): listing needs viewer, calling operator.
+
+const ROLES = ["viewer", "operator", "approver", "admin"];
+
+/** Whether role is at least min (viewer < operator < approver < admin). */
+export function roleAtLeast(role: string | undefined, min: string): boolean {
+  return ROLES.indexOf(role ?? "") >= ROLES.indexOf(min);
+}
+
+export interface ToolInfo {
+  name: string;
+  title?: string;
+  description?: string;
+  read_only: boolean;
+  input_schema?: { properties?: Record<string, { type?: string; description?: string }>; required?: string[] };
+}
+
+/** A tool's answer. result is cluster data: untrusted, shown as text only. */
+export interface ToolResult<T = unknown> {
+  is_error: boolean;
+  result?: T;
+  text?: string;
+  untrusted: boolean;
+  duration_ms: number;
+}
+
+export function useAgentTools(agent: AgentRef, enabled = true) {
+  return useQuery({
+    enabled,
+    queryKey: ["tools", agent],
+    queryFn: () => api<{ tools: ToolInfo[] }>(`/api/v1/agents/${agentPath(agent)}/tools`),
+    retry: false,
+    staleTime: 30_000,
+  });
+}
+
+export function callTool<T = unknown>(agent: AgentRef, tool: string, args: Record<string, unknown>, timeoutSeconds = 30) {
+  return api<ToolResult<T>>(`/api/v1/agents/${agentPath(agent)}/tools/${encodeURIComponent(tool)}/call`, {
+    method: "POST",
+    body: JSON.stringify({ arguments: args, timeout_seconds: timeoutSeconds }),
+  });
+}
+
+/** Calls a tool as a query: refreshed every refreshMs if set, while enabled. */
+export function useToolQuery<T>(agent: AgentRef, tool: string, args: Record<string, unknown>, opts: { enabled?: boolean; refreshMs?: number } = {}) {
+  return useQuery({
+    enabled: opts.enabled ?? true,
+    queryKey: ["tool", agent, tool, args],
+    queryFn: () => callTool<T>(agent, tool, args),
+    refetchInterval: opts.refreshMs,
+    retry: false,
+  });
+}
+
+export interface LogsResult {
+  pod: string;
+  container?: string;
+  lines: string[];
+  redacted: number;
+  truncated?: boolean;
+}
+
+export interface KubeEvent {
+  type: string;
+  reason: string;
+  message: string;
+  object: string;
+  count: number;
+  first?: string;
+  last?: string;
+  source?: string;
+}
+
+export interface EventsResult {
+  events: KubeEvent[];
+  matched: number;
+  incomplete?: boolean;
+}

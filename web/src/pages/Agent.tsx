@@ -1,6 +1,7 @@
 import { ArrowLeft, Search, X } from "lucide-react";
 import { useDeferredValue, useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
+import { EventList, PodLogs } from "../components/AgentTools";
 import { JsonView } from "../components/JsonView";
 import { Chip, Empty, ErrorBox, Skeleton } from "../components/Ui";
 import { type AgentRef, LAYERS, type Resource, useResource, useResources } from "../lib/api";
@@ -39,6 +40,13 @@ export function AgentPage() {
         <h1 className="mt-1 text-2xl font-semibold tracking-tight text-white">{title}</h1>
         <p className="text-sm text-slate-400">{agent.node ? "Node agent: the host, its OS and Kubernetes install" : "Cluster agent: what runs in the cluster"}</p>
       </div>
+
+      {!agent.node && (
+        <section className="card p-5">
+          <h2 className="mb-2 text-sm font-medium text-slate-300">Recent warnings</h2>
+          <EventList agent={agent} filter={{ type: "Warning" }} limit={5} />
+        </section>
+      )}
 
       <div className="flex flex-wrap gap-2 border-b border-white/5 pb-3">
         <Tab active={layer === 0} onClick={() => { setLayer(0); setKind(""); }} label="All layers" count={total} />
@@ -125,8 +133,21 @@ function Tab({ active, onClick, label, count }: { active: boolean; onClick: () =
   );
 }
 
+/** The container names in a reported Pod body (spec.containers[].name). */
+export function podContainers(body: unknown): string[] {
+  const spec = (body as { spec?: { containers?: { name?: string }[] } } | undefined)?.spec;
+  return (spec?.containers ?? []).map((c) => c.name ?? "").filter(Boolean);
+}
+
+/** Kubernetes objects a cluster agent watches (not its own summaries). */
+function isKubeObject(r: Resource): boolean {
+  return r.layer >= 3 && !r.api_version.endsWith(".blueprint.dev/v1alpha1");
+}
+
 function Drawer({ agent, resource, onClose }: { agent: AgentRef; resource: Resource; onClose: () => void }) {
   const q = useResource(agent, resource);
+  // Logs and events are asked of the cluster agent, live.
+  const live = !agent.node && isKubeObject(resource);
   return (
     <div className="fixed inset-0 z-30 flex justify-end bg-black/40 backdrop-blur-sm" onClick={onClose}>
       <aside className="h-full w-full max-w-2xl overflow-y-auto border-l border-white/10 bg-ink-900 p-6 shadow-2xl animate-fade-in" onClick={(e) => e.stopPropagation()}>
@@ -144,6 +165,18 @@ function Drawer({ agent, resource, onClose }: { agent: AgentRef; resource: Resou
             <X className="h-4 w-4" />
           </button>
         </div>
+        {live && resource.kind === "Pod" && resource.namespace && (
+          <section className="mt-5">
+            <h3 className="mb-2 text-sm font-medium text-slate-300">Logs</h3>
+            <PodLogs agent={agent} namespace={resource.namespace} pod={resource.name} containers={podContainers(q.data?.body)} />
+          </section>
+        )}
+        {live && (
+          <section className="mt-5">
+            <h3 className="mb-1 text-sm font-medium text-slate-300">Events</h3>
+            <EventList agent={agent} filter={{ namespace: resource.namespace, kind: resource.kind, name: resource.name }} compact />
+          </section>
+        )}
         <div className="mt-5">
           {q.error ? <ErrorBox error={q.error} /> : q.data ? <JsonView value={q.data.body} /> : <Skeleton className="h-64" />}
         </div>
