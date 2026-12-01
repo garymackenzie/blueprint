@@ -80,7 +80,7 @@ Both parts are built from **one Go codebase** into a single static binary with t
 - *Observes:* firmware, OS release and transactional-update snapshot, installed packages, kernel and boot command line, sysctl, systemd units, files under `/etc` that are under management, disks, NICs, container runtime and the Kubernetes binaries (RKE2/K3s version and config).
 - *Firmware: Redfish driver first, for HPE (iLO 5/6) and Dell (iDRAC 9/10):*
   - Inventory comes from `UpdateService/FirmwareInventory`, covering BIOS, BMC, NIC, storage controller, drives, CPLD and power supplies. BIOS settings that matter for policy (Secure Boot, virtualisation, power profile) come from `Systems/…/Bios`.
-  - **How the agent reaches the BMC.** The preferred path is the BMC's **Redfish Host Interface** from the host it sits in (iLO's virtual NIC, iDRAC's USB NIC), so no separate management network is needed. If that's turned off, the site relay reaches the BMC over the local management network. The hub never connects to a BMC directly.
+  - **How the agent reaches the BMC.** The preferred path is the BMC's **Redfish Host Interface** from the host it sits in (iLO's virtual NIC, iDRAC's USB NIC), so no separate management network is needed. If that's turned off, the site relay reaches the BMC over the local management network. The hub never connects to a BMC directly. ([ADR-0017](adr/0017-firmware-inventory-via-redfish-host-interface.md): the Host Interface is found from SMBIOS type 42; a small helper brings its link up if nothing else manages it; a second helper holds the read-only BMC account, which never leaves the host.)
   - Updates use `SimpleUpdate` or a multipart push of the vendor package (HPE SPP components, Dell DUPs) from the hub's firmware cache, pre-loaded to the site in advance. The agent then tracks the Redfish task, stages the update for the next reboot where the vendor supports it, and checks the new inventory afterwards.
   - Vendor quirks live behind a small `FirmwareDriver` interface, with HPE and Dell implementations sharing the common Redfish code.
   - Later: `fwupd`/LVFS, `rpi-eeprom-update` for Raspberry Pi, and other Redfish vendors (Lenovo XCC, Supermicro).
@@ -265,7 +265,9 @@ DriftReport (per layer) ─▶ fingerprint ─▶ plan cache hit? ─yes─▶ r
   - Local policy on the agents.
   - Signed runbooks only.
   - Firmware images checked against vendor signatures or LVFS metadata.
-- **BMC credentials** are stored encrypted on the hub and passed into a single action for its duration only.
+- **BMC credentials:**
+  - for reading inventory, a read-only BMC account stays on the host, as a systemd credential only the BMC helper can read (ADR-0017); credential bootstrapping (DSP0270) replaces it where the BMC supports it;
+  - for writes (P6), credentials are stored encrypted on the hub and passed into a single action for its duration only.
 - **Audit:** an append-only log of model calls (provider, model, prompt hash, response, tokens), plans, approvals, actions and results.
 
 ---
