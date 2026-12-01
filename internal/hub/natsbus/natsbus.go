@@ -9,7 +9,11 @@
 //     each message (one protobuf Frame) down the tunnel, so any hub component
 //     reaches any agent without knowing which replica holds it;
 //   - when an agent reconnects to another replica, the old replica sees the
-//     connected event and closes its stale tunnel.
+//     connected event and closes its stale tunnel. Both replicas can be
+//     subscribed to the agent's subject for a moment, but a frame still
+//     reaches the agent once: the agent closes its old tunnel before it
+//     dials again, and the new replica subscribes only once the new tunnel
+//     is up, so the stale replica's copy goes to a closed tunnel (ADR-0018).
 package natsbus
 
 import (
