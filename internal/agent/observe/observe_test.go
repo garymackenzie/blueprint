@@ -438,3 +438,29 @@ func TestRedactKernelArgs(t *testing.T) {
 		t.Errorf("RedactKernelArgs =\n%s\nwant\n%s", got, want)
 	}
 }
+
+func TestStateSync(t *testing.T) {
+	t.Parallel()
+	res := func(name, rv string) *agentv1.Resource {
+		return &agentv1.Resource{Key: &agentv1.ResourceKey{Layer: agentv1.Layer_LAYER_OS, ApiVersion: "node.blueprint.dev/v1alpha1", Kind: "Package", Name: name}, ResourceVersion: rv, Json: []byte("{}")}
+	}
+	s := NewState()
+	if n := s.Sync([]*agentv1.Resource{res("a", "1"), res("b", "1")}, nil); n != 2 || s.Len() != 2 {
+		t.Fatalf("first sync: %d changed, %d held", n, s.Len())
+	}
+	if n := s.Sync([]*agentv1.Resource{res("a", "1"), res("b", "1")}, nil); n != 0 {
+		t.Errorf("unchanged sync changed %d", n)
+	}
+	if n := s.Sync([]*agentv1.Resource{res("a", "2"), res("c", "1")}, nil); n != 3 || s.Len() != 2 {
+		t.Errorf("third sync: %d changed (want 3: a updated, c added, b deleted), %d held", n, s.Len())
+	}
+	d := s.Flush()
+	if d == nil || len(d.GetChanges()) != 3 {
+		t.Fatalf("delta = %v", d)
+	}
+	// Retained resources survive a sync that doesn't include them.
+	keepC := func(k *agentv1.ResourceKey) bool { return k.GetName() == "c" }
+	if n := s.Sync([]*agentv1.Resource{res("a", "2")}, keepC); n != 0 || s.Len() != 2 {
+		t.Errorf("retaining sync: %d changed, %d held", n, s.Len())
+	}
+}

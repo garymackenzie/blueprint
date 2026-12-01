@@ -100,21 +100,35 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		}
 		tun.State = state
 	}
+	var inventory *nodeInventory
+	if mgr != nil && cfg.Mode == agentv1.AgentMode_AGENT_MODE_NODE {
+		state = observe.NewState()
+		inventory = newNodeInventory(state, cfg.ManagedPaths, cfg.InventoryInterval, log)
+		tun.State = state
+	}
 
 	g, gctx := errgroup.WithContext(ctx)
 	if mgr != nil {
 		g.Go(func() error { return runIdentity(gctx, mgr, log) })
 		g.Go(func() error {
-			if watcher != nil {
-				// The hub replaces its copy with the first snapshot: don't
-				// send one of a half-listed cluster.
+			// The hub replaces its copy with the first snapshot: don't send
+			// one of a half-listed cluster or a half-read host.
+			switch {
+			case watcher != nil:
 				waitSynced(gctx, watcher.Synced, initialSyncTimeout, log)
+			case inventory != nil:
+				waitSynced(gctx, inventory.collected, initialSyncTimeout, log)
 			}
 			return tun.Run(gctx)
 		})
 	}
 	if watcher != nil {
 		g.Go(func() error { return watcher.Run(gctx) })
+	}
+	if inventory != nil {
+		g.Go(func() error { return inventory.Run(gctx) })
+	}
+	if state != nil {
 		g.Go(func() error { return flushLoop(gctx, state, tun, flushInterval, log) })
 	}
 	g.Go(func() error {

@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"testing"
+	"time"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 )
@@ -179,5 +180,32 @@ func TestWatchExclude(t *testing.T) {
 	}
 	if _, err := Load(node, []string{"--watch-exclude", "Pod"}, e, func() (string, error) { return "n", nil }); !errors.Is(err, ErrInvalid) {
 		t.Errorf("node agent accepted --watch-exclude: %v", err)
+	}
+}
+
+func TestNodeInventorySettings(t *testing.T) {
+	t.Parallel()
+	hn := func() (string, error) { return "n1", nil }
+	e := env(map[string]string{"BP_FLEET": "f", "BP_SITE": "s"})
+	c, err := Load(node, nil, e, hn)
+	if err != nil || c.InventoryInterval != 5*time.Minute || c.ManagedPaths != nil {
+		t.Fatalf("defaults: %v %q %v", c.InventoryInterval, c.ManagedPaths, err)
+	}
+	e = env(map[string]string{"BP_FLEET": "f", "BP_SITE": "s", "BP_INVENTORY_INTERVAL": "10m", "BP_MANAGED_PATHS": "/etc/a.conf, etc/b/*.conf"})
+	c, err = Load(node, []string{"--inventory-interval", "2m"}, e, hn)
+	if err != nil || c.InventoryInterval != 2*time.Minute || len(c.ManagedPaths) != 2 || c.ManagedPaths[0] != "etc/a.conf" || c.ManagedPaths[1] != "etc/b/*.conf" {
+		t.Fatalf("set: %v %q %v", c.InventoryInterval, c.ManagedPaths, err)
+	}
+	c, err = Load(node, []string{"--managed-paths", "/etc/x"}, e, hn)
+	if err != nil || len(c.ManagedPaths) != 1 || c.ManagedPaths[0] != "etc/x" {
+		t.Fatalf("flag: %q %v", c.ManagedPaths, err)
+	}
+	for _, bad := range []string{"30s", "soon", "-5m"} {
+		if _, err := Load(node, []string{"--inventory-interval", bad}, e, hn); !errors.Is(err, ErrInvalid) {
+			t.Errorf("interval %q accepted: %v", bad, err)
+		}
+	}
+	if c, err := Load(cluster, nil, env(map[string]string{"BP_FLEET": "f", "BP_SITE": "s", "BP_CLUSTER": "c"}), nil); err != nil || c.InventoryInterval != 0 {
+		t.Errorf("cluster agent inventory interval = %v, %v", c.InventoryInterval, err)
 	}
 }

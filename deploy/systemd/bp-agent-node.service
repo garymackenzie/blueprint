@@ -7,8 +7,12 @@
 #   BP_TUNNEL_URL=wss://tunnel.example.com:8443/v1/tunnel   # optional; default <hub host>:8443
 #   BP_ALLOW_INSECURE_HUB=true   # lab only, for an http:// hub URL (the token travels unencrypted)
 #
-# This skeleton is read-only and runs unprivileged with a hardened sandbox.
-# OS and firmware management (#24, P4, P6) will need specific privileges
+# The agent is read-only and runs unprivileged with a hardened sandbox. Its OS
+# inventory (#24, ADR-0012) reads what an unprivileged user may; the snapshot
+# list and root-only files (k3s config) are reported as unavailable.
+#   BP_INVENTORY_INTERVAL=5m                      # how often (at least 1m)
+#   BP_MANAGED_PATHS=/etc/chrony.conf,/etc/sysctl.d/*.conf   # files reported by hash
+# OS and firmware management (P4, P6) will need specific privileges
 # (e.g. transactional-update, Redfish Host Interface); those will be added
 # deliberately, one capability at a time, with a security review.
 [Unit]
