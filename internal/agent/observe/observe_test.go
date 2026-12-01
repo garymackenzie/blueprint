@@ -482,3 +482,34 @@ func TestRedactConfigWithFingerprint(t *testing.T) {
 		t.Errorf("unencodable secret = %q", v)
 	}
 }
+
+func TestStateResourcesSortedAndFiltered(t *testing.T) {
+	t.Parallel()
+	st := NewState()
+	for _, k := range []*agentv1.ResourceKey{
+		{Layer: agentv1.Layer_LAYER_WORKLOADS, ApiVersion: "v1", Kind: "Pod", Namespace: "b", Name: "x"},
+		{Layer: agentv1.Layer_LAYER_WORKLOADS, ApiVersion: "v1", Kind: "Pod", Namespace: "a", Name: "y"},
+		{Layer: agentv1.Layer_LAYER_KUBERNETES, ApiVersion: "v1", Kind: "Node", Name: "n1"},
+		{Layer: agentv1.Layer_LAYER_WORKLOADS, ApiVersion: "v2", Kind: "Pod", Namespace: "a", Name: "y"},
+	} {
+		st.Upsert(&agentv1.Resource{Key: k, ResourceVersion: "1", Json: []byte(`{}`)})
+	}
+	var got []string
+	for _, r := range st.Resources(nil) {
+		k := r.GetKey()
+		got = append(got, k.GetKind()+"/"+k.GetNamespace()+"/"+k.GetName()+"@"+k.GetApiVersion())
+	}
+	want := []string{"Node//n1@v1", "Pod/a/y@v1", "Pod/a/y@v2", "Pod/b/x@v1"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+	pods := st.Resources(func(k *agentv1.ResourceKey) bool { return k.GetKind() == "Pod" })
+	if len(pods) != 3 {
+		t.Fatalf("filtered = %d, want 3", len(pods))
+	}
+	same := &agentv1.ResourceKey{Layer: agentv1.Layer_LAYER_OS, Kind: "K", Name: "n"}
+	other := &agentv1.ResourceKey{Layer: agentv1.Layer_LAYER_FIRMWARE, Kind: "K", Name: "n"}
+	if !KeyLess(other, same) || KeyLess(same, other) || KeyLess(same, same) {
+		t.Fatal("layer breaks ties")
+	}
+}
