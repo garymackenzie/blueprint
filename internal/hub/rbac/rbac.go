@@ -174,3 +174,14 @@ func (t Token) Validate() error {
 	}
 	return nil
 }
+
+// ErrSessionNotFound means no live web UI session has the ID.
+var ErrSessionNotFound = errors.New("session not found")
+
+// Session is a web UI session: who signed in, with what grant, until when.
+type Session struct {
+	TokenID   string // the API token used; empty for the development token
+	Name      string
+	Grant     Grant
+	ExpiresAt time.Time
+}

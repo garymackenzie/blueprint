@@ -110,6 +110,20 @@ dev-fleet: ## Dev fleet: compose stack + REAL k3d clusters with the real agent +
 dev-fleet-down: ## Tear down the dev fleet (k3d clusters + compose stack and volumes)
 	./scripts/dev-fleet.sh down
 
+.PHONY: ui
+ui: ## Build the web UI (web/, React) into the hub's embed directory; needs Node 22+ (ADR-0015)
+	cd web && npm ci --ignore-scripts --no-audit && npm run build
+	@touch internal/hub/webui/dist/.gitkeep
+
+.PHONY: ui-check
+ui-check: ## Typecheck, test, audit and build the web UI (CI runs this)
+	cd web && npm ci --ignore-scripts --no-audit && npm run typecheck && npm test && npm audit --omit=dev --audit-level=high && npm run build
+	@touch internal/hub/webui/dist/.gitkeep
+
+.PHONY: ui-dev
+ui-dev: ## Run the web UI with hot reload against a hub on localhost:8080 (make dev-up)
+	cd web && npm ci --ignore-scripts --no-audit && npm run dev
+
 .PHONY: inventory-images
 inventory-images: ## Run bp-agent inventory in SLE BCI 16, Tumbleweed and Ubuntu images; check driver and packages (#24)
 	./scripts/inventory-images.sh

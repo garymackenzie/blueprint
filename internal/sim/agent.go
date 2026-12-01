@@ -20,13 +20,15 @@ import (
 // Agent is one simulated agent and its observed state.
 type Agent struct {
 	// mu guards the state: the runner changes it while tunnels read it.
-	mu        sync.Mutex
-	identity  *agentv1.Identity
-	mode      agentv1.AgentMode
-	resources map[string]*agentv1.Resource // keyed by keyString
-	gen       uint64
-	seq       uint64
-	rng       *rand.Rand
+	mu       sync.Mutex
+	identity *agentv1.Identity
+	mode     agentv1.AgentMode
+	// siteLabels are the labels of the agent's site (for the hub's inventory).
+	siteLabels map[string]string
+	resources  map[string]*agentv1.Resource // keyed by keyString
+	gen        uint64
+	seq        uint64
+	rng        *rand.Rand
 	// incarnation and snapshots make snapshot IDs unique per attempt, also
 	// across simulator restarts (the protocol requires it).
 	incarnation uint64
@@ -53,6 +55,7 @@ func newAgent(s *Site, mode agentv1.AgentMode, node string, seed uint64) *Agent 
 	a := &Agent{
 		identity:    &agentv1.Identity{Fleet: s.Fleet, Site: s.Name, Cluster: s.Cluster, Node: node},
 		mode:        mode,
+		siteLabels:  s.Labels(),
 		resources:   map[string]*agentv1.Resource{},
 		rng:         rand.New(rand.NewPCG(seed, 0x6270)), //nolint:gosec // deterministic test data
 		incarnation: uint64(time.Now().UnixNano()),
@@ -294,3 +297,6 @@ func (a *Agent) delta(op agentv1.Change_Op, r *agentv1.Resource) *agentv1.Frame 
 		}}
 	})
 }
+
+// SiteLabels are the labels of the agent's site.
+func (a *Agent) SiteLabels() map[string]string { return a.siteLabels }

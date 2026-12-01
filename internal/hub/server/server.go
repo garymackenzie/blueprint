@@ -79,6 +79,10 @@ type Options struct {
 	Tokens TokenManager
 	// Inventory serves the read API (#27). Nil disables the routes.
 	Inventory InventoryReader
+	// Sessions keeps web UI sessions (#27). Nil disables sign-in.
+	Sessions SessionStore
+	// UI serves the web UI at / (#27). Nil serves nothing there.
+	UI http.Handler
 }
 
 type principalKey struct{}
@@ -132,6 +136,10 @@ func New(o Options) http.Handler {
 	registerRegistrationRoutes(o, route)
 	registerTokenRoutes(o, route)
 	registerInventoryRoutes(o, route)
+	registerSessionRoutes(o, route)
+	if o.UI != nil {
+		route("GET /", o.UI)
+	}
 
 	return logRequests(o.Logger, mux)
 }

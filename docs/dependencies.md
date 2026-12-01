@@ -16,6 +16,23 @@ Adding a dependency means adding a row here, with a justification, in the same P
 | `sigs.k8s.io/yaml` | node agent | Reading k3s/RKE2 `config.yaml` for the OS inventory (#24); already in the module graph through apimachinery, tiny, pure Go |
 | `golang.org/x/crypto` (`acme/autocert`) v0.59.0 | hub only | Let's Encrypt for the hub certificate (ADR-0008 `letsencrypt` mode): the Go team's ACME client, TLS-ALPN-01, no CGO |
 
+### Web UI (`web/`, ADR-0015)
+
+Exact versions in `web/package.json` and the lockfile; installed with `npm ci --ignore-scripts`; `npm audit` in CI.
+
+| Package | Kind | Why |
+|---|---|---|
+| `react`, `react-dom` | runtime | UI components |
+| `react-router` | runtime | Pages and links |
+| `@tanstack/react-query` | runtime | Data fetching, caching and live refresh (polling) |
+| `d3-geo`, `topojson-client`, `world-atlas` | runtime | Bundled world map (no tiles, no third-party hosts) |
+| `lucide-react` | runtime | Icons |
+| `clsx` | runtime | Class names |
+| `vite`, `@vitejs/plugin-react`, `typescript` | build | Bundling and type checking |
+| `tailwindcss`, `@tailwindcss/vite` | build | Styling |
+| `vitest`, `@testing-library/react`, `@testing-library/jest-dom`, `jsdom` | test | UI tests |
+| `@types/*` | build | Type definitions |
+
 ## Pre-approved for upcoming phases (add a row when first used)
 
 | Module | Phase | Why |
@@ -37,6 +54,7 @@ Adding a dependency means adding a row here, with a justification, in the same P
 | `govulncheck` | v1.10.0 | `Makefile` (`GOVULNCHECK_VERSION`) |
 | `buf` | v1.75.0 | `Makefile` (`BUF_VERSION`) |
 | `protoc-gen-go` | v1.36.12 | `Makefile` (`PROTOC_GEN_GO_VERSION`); must match the `google.golang.org/protobuf` version in `go.mod` |
+| Node.js | 22.23.5 | `web/.nvmrc`, `Dockerfile` (`NODE_VERSION`); web UI only (ADR-0015) |
 | `kind` | v0.33.0 | `.github/workflows/ci.yml` |
 | `k3d` | v5.9.0 | `Makefile` (`K3D_VERSION`, `make tools-k3d`); dev fleet only |
 | `helm` (CLI) | v3 or v4 | Runner's preinstalled helm in CI; charts use `apiVersion: v2` (both) |

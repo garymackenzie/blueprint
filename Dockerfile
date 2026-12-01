@@ -3,6 +3,16 @@
 # Go cross-compiles natively on the build platform; no emulation is needed.
 
 ARG GO_VERSION=1.27.4
+ARG NODE_VERSION=22.23.5
+
+# The hub's web UI (ADR-0015), built once on the build platform and embedded
+# into bp-hub. Install scripts are off; the lockfile pins every package.
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS ui
+WORKDIR /web
+COPY web/package.json web/package-lock.json web/.npmrc ./
+RUN npm ci --ignore-scripts --no-audit
+COPY web/ ./
+RUN npm run build
 
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION} AS build
 ARG BINARY
@@ -15,6 +25,7 @@ WORKDIR /src
 COPY go.mod ./
 RUN go mod download
 COPY . .
+COPY --from=ui /internal/hub/webui/dist/ ./internal/hub/webui/dist/
 RUN test -n "$BINARY" && \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -ldflags "-s -w \

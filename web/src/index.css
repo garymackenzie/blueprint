@@ -1,0 +1,33 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --color-ink-950: #070b16;
+  --color-ink-900: #0b1120;
+  --color-ink-850: #0f172a;
+  --color-ink-800: #131c31;
+  --color-ink-700: #1e293b;
+  --animate-ping-slow: ping 2.4s cubic-bezier(0, 0, 0.2, 1) infinite;
+  --animate-fade-in: fade-in 0.35s ease-out;
+}
+
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+html, body, #root { height: 100%; }
+body {
+  @apply bg-ink-950 text-slate-200 antialiased;
+  background-image:
+    radial-gradient(60rem 40rem at 10% -10%, rgb(56 189 248 / 0.08), transparent 60%),
+    radial-gradient(50rem 40rem at 110% 0%, rgb(99 102 241 / 0.10), transparent 60%);
+  background-attachment: fixed;
+}
+
+.card {
+  @apply rounded-2xl border border-white/5 bg-ink-850/70 shadow-xl shadow-black/20 backdrop-blur;
+}
+.num { font-variant-numeric: tabular-nums; }
+::selection { @apply bg-sky-500/30; }

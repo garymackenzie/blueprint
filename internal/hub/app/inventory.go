@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"time"
 
 	"github.com/garymackenzie/blueprint/internal/hub/inventory"
 	"github.com/garymackenzie/blueprint/internal/hub/server"
@@ -34,4 +36,26 @@ func (r inventoryReader) Resources(ctx context.Context, sc inventory.Scope, flee
 func (r inventoryReader) Resource(ctx context.Context, sc inventory.Scope, fleet, site, cluster, node string, layer int, apiVersion, kind, namespace, name string) (inventory.Resource, json.RawMessage, error) {
 	m, b, err := r.Inventory.Resource(ctx, sc, fleet, site, cluster, node, layer, apiVersion, kind, namespace, name)
 	return m, b, notFound(err)
+}
+
+// sessionSweepEvery is how often expired web UI sessions are deleted.
+const sessionSweepEvery = time.Hour
+
+// sweepSessions deletes expired web UI sessions every interval until ctx
+// ends. Failures are logged and retried.
+func sweepSessions(ctx context.Context, s *store.Sessions, every time.Duration, log *slog.Logger) error {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+			if n, err := s.Sweep(ctx, time.Now()); err != nil {
+				log.WarnContext(ctx, "sweeping expired sessions failed", "err", err)
+			} else if n > 0 {
+				log.DebugContext(ctx, "swept expired sessions", "count", n)
+			}
+		}
+	}
 }

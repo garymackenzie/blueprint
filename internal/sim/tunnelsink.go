@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -261,6 +262,7 @@ func (s *TunnelSink) siteTokens(ctx context.Context, hc *http.Client, agents []*
 			return nil, err
 		}
 		out[id.GetSite()] = tok
+		s.labelSite(ctx, hc, id.GetFleet(), id.GetSite(), a.SiteLabels())
 	}
 	return out, nil
 }
@@ -288,6 +290,39 @@ func (s *TunnelSink) createToken(ctx context.Context, hc *http.Client, fleet, si
 		return "", fmt.Errorf("creating a registration token for site %s: HTTP %d (is the dev API token right?)", site, resp.StatusCode)
 	}
 	return tok.Token, nil
+}
+
+func (s *TunnelSink) log() *slog.Logger {
+	if s.Log == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return s.Log
+}
+
+// labelSite sets a simulated site's labels in the hub (its place on the UI's
+// map). Best effort: an older hub without the labels API, or a failure, only
+// leaves the site unplaced.
+func (s *TunnelSink) labelSite(ctx context.Context, hc *http.Client, fleet, site string, labels map[string]string) {
+	body, err := json.Marshal(map[string]any{"labels": labels})
+	if err != nil {
+		return
+	}
+	u := strings.TrimRight(s.HubURL, "/") + "/api/v1/sites/" + url.PathEscape(fleet) + "/" + url.PathEscape(site) + "/labels"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, u, bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+s.DevToken)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := hc.Do(req)
+	if err != nil {
+		s.log().DebugContext(ctx, "labelling simulated site", "site", site, "err", err)
+		return
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		s.log().DebugContext(ctx, "labelling simulated site", "site", site, "status", resp.StatusCode)
+	}
 }
 
 // limitedHub bounds concurrent machine-API calls, so thousands of simulated

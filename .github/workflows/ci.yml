@@ -191,8 +191,39 @@ jobs:
           done
           echo "observed from the real cluster (nodes|kube-system pods): ${got}"
           [[ "$got" =~ ^[1-9][0-9]*\|[1-9][0-9]*$ ]] || { docker compose -f deploy/compose/compose.yaml --profile fleet logs --tail 50 hub; kubectl --context k3d-bp-dev-1 -n blueprint-system logs deploy/bp-agent-blueprint-agent --tail 50; exit 1; }
+          # The web UI (#27): served by the hub image, browser sign-in, the fleet API,
+          # and simulated sites placed on the map.
+          curl -fsS localhost:8080/ | grep -q '<div id="root">'
+          curl -fsS -c /tmp/bp-cookie -H 'X-Blueprint-UI: 1' -H 'Content-Type: application/json' \
+            -d '{"token":"dev-token"}' localhost:8080/api/v1/session | grep -q '"role":"admin"'
+          curl -fsS -b /tmp/bp-cookie -H 'X-Blueprint-UI: 1' localhost:8080/api/v1/fleet/summary | tee /tmp/summary.json
+          placed=$(curl -fsS -b /tmp/bp-cookie -H 'X-Blueprint-UI: 1' 'localhost:8080/api/v1/sites?limit=500' | grep -o '"location"' | wc -l)
+          echo "sites on the map: ${placed}"
+          [ "${placed}" -ge 50 ]
       - if: always()
         run: make dev-fleet-down
+
+  ui:
+    name: web UI (typecheck, test, audit, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: make ui-check
+      - name: Bundle size
+        run: |
+          {
+            echo "### Web UI bundle"
+            echo "| File | Bytes | Gzipped |"
+            echo "|---|---|---|"
+            for f in internal/hub/webui/dist/assets/*; do
+              echo "| $(basename "$f") | $(stat -c %s "$f") | $(gzip -c "$f" | wc -c) |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
 
   inventory:
     name: OS inventory (SLE BCI 16, Tumbleweed, Ubuntu)
