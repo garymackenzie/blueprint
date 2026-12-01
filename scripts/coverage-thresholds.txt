@@ -43,5 +43,6 @@ internal/agent/tools                   90
 internal/hub/rbac                      90
 internal/hub/inventory                 90
 internal/hub/gateway                   75
+internal/hub/relays                     90
 # Default for any other package that has tests:
 *                                      60
