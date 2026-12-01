@@ -149,7 +149,7 @@ func oneShot(args []string) int {
 	case "bmc-link":
 		// The link helper (ADR-0017), started by systemd per connection on
 		// bp-agent-bmc-link.socket with the connection as stdout.
-		src := bmclink.Sources{Root: os.DirFS("/"), Getenv: os.Getenv, Links: bmclink.HostLinks{}, Netlink: bmclink.RouteNetlink{}}
+		src := bmclink.Sources{Root: os.DirFS("/"), Getenv: os.Getenv, Links: bmclink.HostLinks{}, Netlink: bmclink.RouteNetlink{}, DHCP: bmclink.DHCPClient{}}
 		if err := bmclink.Serve(context.Background(), os.Stdout, src); err != nil {
 			fmt.Fprintln(os.Stderr, "bp-agent bmc-link:", err)
 			return 1

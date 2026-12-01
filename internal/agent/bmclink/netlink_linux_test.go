@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/garymackenzie/blueprint/internal/agent/hostif"
 )
 
 func TestLinkUpMessage(t *testing.T) {
@@ -140,5 +142,25 @@ func TestRealNetlink(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("loopback not listed up with addresses: %+v", ifs)
+	}
+}
+
+// TestDialDHCP opens the real socket on loopback: with CAP_NET_RAW and
+// CAP_NET_BIND_SERVICE it works, without them it fails cleanly.
+func TestDialDHCP(t *testing.T) {
+	t.Parallel()
+	pc, server, err := dialDHCP(hostif.NIC{Name: "lo"})
+	if err != nil {
+		if !errors.Is(err, syscall.EPERM) && !errors.Is(err, syscall.EACCES) && !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("dialDHCP(lo) = %v", err)
+		}
+		return
+	}
+	defer func() { _ = pc.Close() }()
+	if server.String() != "255.255.255.255:67" {
+		t.Errorf("server = %s", server)
+	}
+	if _, _, err := dialDHCP(hostif.NIC{Name: "no-such-nic0"}); err == nil {
+		t.Error("bound to a NIC that doesn't exist")
 	}
 }
