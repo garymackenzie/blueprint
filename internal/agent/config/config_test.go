@@ -165,3 +165,19 @@ func TestTunnelURL(t *testing.T) {
 		}
 	}
 }
+
+func TestWatchExclude(t *testing.T) {
+	t.Parallel()
+	e := env(map[string]string{"BP_FLEET": "f", "BP_SITE": "s", "BP_CLUSTER": "c", "BP_WATCH_EXCLUDE": " ConfigMap, ,Pod "})
+	c, err := Load(cluster, nil, e, nil)
+	if err != nil || len(c.WatchExclude) != 2 || c.WatchExclude[0] != "ConfigMap" || c.WatchExclude[1] != "Pod" {
+		t.Fatalf("from env: %q, %v", c.WatchExclude, err)
+	}
+	c, err = Load(cluster, []string{"--watch-exclude", "Node"}, e, nil)
+	if err != nil || len(c.WatchExclude) != 1 || c.WatchExclude[0] != "Node" {
+		t.Fatalf("flag over env: %q, %v", c.WatchExclude, err)
+	}
+	if _, err := Load(node, []string{"--watch-exclude", "Pod"}, e, func() (string, error) { return "n", nil }); !errors.Is(err, ErrInvalid) {
+		t.Errorf("node agent accepted --watch-exclude: %v", err)
+	}
+}

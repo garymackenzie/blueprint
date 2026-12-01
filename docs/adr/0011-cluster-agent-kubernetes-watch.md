@@ -35,8 +35,14 @@ Constraints:
    - While the tunnel is down nothing is sent: the snapshot on reconnect carries everything.
    - The tunnel holds frames back while a snapshot is being sent, so a delta taken after the snapshot can't overtake it. The hub would otherwise drop that delta as already covered.
    - A delta lost to a failed send leaves a generation gap, which the hub repairs with a resync (ADR-0010).
-8. **No zstd.** ADR-0007's per-message `permessage-deflate` already compresses snapshots and deltas. `klauspost/compress` stays pre-approved for later, if hub-side NATS bandwidth calls for it.
-9. **RBAC grows by read-only rules** for `longhorn.io` volumes and replicas, `helm.cattle.io` helmcharts and `operators.coreos.com` subscriptions. The e2e test checks that every watched kind is watchable and that the agent can't update or delete anything.
+8. **The watch list is configurable, and the agent adds summaries.**
+   - `watch.exclude` (chart) or `--watch-exclude`/`BP_WATCH_EXCLUDE` leaves kinds out, for example `Pod` on a cluster with a great many pods. An unknown kind name is a startup error, not a silent no-op.
+   - The agent derives two summaries from what it already reports, with no extra API calls:
+     - `CNI/<type>`: type, version from the image tag, image and health, from the CNI's DaemonSet; on k3s, flannel embedded in k3s from node annotations;
+     - `Cluster/cluster`: kubelet versions, distribution (k3s, rke2 or upstream) and node readiness.
+   - Summaries use the apiVersion `observe.blueprint.dev/v1alpha1`, so they never collide with Kubernetes objects.
+9. **No zstd.** ADR-0007's per-message `permessage-deflate` already compresses snapshots and deltas. `klauspost/compress` stays pre-approved for later, if hub-side NATS bandwidth calls for it.
+10. **RBAC grows by read-only rules** for `longhorn.io` volumes and replicas, `helm.cattle.io` helmcharts and `operators.coreos.com` subscriptions. The e2e test checks that every watched kind is watchable and that the agent can't update or delete anything.
 
 ## Alternatives considered
 
@@ -48,6 +54,6 @@ Constraints:
 ## Consequences
 
 - Adding a reported attribute means editing a kind's `Normalize`. The content-hash version changes, so the hub resyncs automatically after the upgrade.
-- Informer memory is now one small value per object plus client-go's overhead. `make e2e-agent` checks RSS against the 50 MiB budget with the watch running. #23's third PR measures it on a 3-node K3s cluster with about 200 pods.
+- Informer memory is now one small value per object plus client-go's overhead. `make e2e-agent` checks RSS against the 50 MiB budget with the watch running. `make footprint-agent` (a CI job) measures RSS and CPU on a 3-node K3s cluster with 200 pods, at steady state and during a rolling restart, and fails over budget.
 - client-go logs through the agent's rate-limited `slog` logger (`component=client-go`), set once in `cmd/bp-agent`.
 - If the binary or RSS budget is threatened, the first levers are fewer default kinds, and a hand-rolled watcher behind the same `Sink` interface.

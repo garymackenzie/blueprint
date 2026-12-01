@@ -29,6 +29,14 @@ registration:
   allowInsecureHub: false
 identitySecret: bp-agent-identity
 
+# What the agent watches and reports (ADR-0011). Every kind is watched by
+# default; list kinds to leave out, e.g. [Pod] on a cluster with a great many
+# pods, or [ConfigMap]. Kinds: Node, Namespace, ConfigMap, StorageClass,
+# CSIDriver, Volume, Replica, CustomResourceDefinition, HelmChart,
+# Subscription, Deployment, StatefulSet, DaemonSet, Pod.
+watch:
+  exclude: []
+
 image:
   repository: ghcr.io/garymackenzie/blueprint/bp-agent
   # Defaults to the chart's appVersion. Pin an immutable sha-<short> tag in production.

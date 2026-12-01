@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 )
@@ -319,4 +320,35 @@ func DefaultKinds() []Kind {
 		{Group: "apps", Version: "v1", Resource: "daemonsets", Kind: "DaemonSet", Layer: wl, Normalize: normalizeWorkload},
 		{Version: "v1", Resource: "pods", Kind: "Pod", Layer: wl, Normalize: normalizePod},
 	}
+}
+
+// ErrUnknownKind means a watch-list setting names a kind that isn't watched.
+var ErrUnknownKind = errors.New("unknown kind")
+
+// SelectKinds returns kinds without those named in exclude (kind names, such
+// as ConfigMap or Pod; case-insensitive).
+func SelectKinds(kinds []Kind, exclude []string) ([]Kind, error) {
+	drop := map[string]bool{}
+	for _, name := range exclude {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		found := false
+		for _, k := range kinds {
+			if strings.EqualFold(k.Kind, name) {
+				drop[k.Kind], found = true, true
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("%w %q in the watch exclude list", ErrUnknownKind, name)
+		}
+	}
+	out := make([]Kind, 0, len(kinds))
+	for _, k := range kinds {
+		if !drop[k.Kind] {
+			out = append(out, k)
+		}
+	}
+	return out, nil
 }

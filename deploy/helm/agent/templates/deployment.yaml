@@ -63,6 +63,10 @@ spec:
             {{- end }}
             - name: BP_IDENTITY_SECRET
               value: {{ .Values.identitySecret | quote }}
+            {{- with .Values.watch.exclude }}
+            - name: BP_WATCH_EXCLUDE
+              value: {{ join "," . | quote }}
+            {{- end }}
             {{- if or .Values.registration.tokenSecret .Values.registration.token }}
             - name: BP_REGISTRATION_TOKEN
               valueFrom:

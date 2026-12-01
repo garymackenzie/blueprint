@@ -107,21 +107,29 @@ func TestFlushLoop(t *testing.T) {
 
 func TestNewWatcher(t *testing.T) {
 	t.Parallel()
-	w, err := newWatcher(&rest.Config{Host: "https://127.0.0.1:1"}, observe.NewState(), slog.New(slog.DiscardHandler))
+	w, err := newWatcher(&rest.Config{Host: "https://127.0.0.1:1"}, observe.NewState(), []string{"configmap"}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if w.Dynamic == nil || w.Metadata == nil || w.Discovery == nil || len(w.Kinds) == 0 || w.Sink == nil {
 		t.Errorf("watcher not fully configured: %+v", w)
 	}
-	if _, err := newWatcher(&rest.Config{Host: "::bad::"}, observe.NewState(), slog.New(slog.DiscardHandler)); err == nil {
+	for _, k := range w.Kinds {
+		if k.Kind == "ConfigMap" {
+			t.Error("excluded kind ConfigMap is watched")
+		}
+	}
+	if _, err := newWatcher(&rest.Config{Host: "::bad::"}, observe.NewState(), nil, slog.New(slog.DiscardHandler)); err == nil {
 		t.Error("newWatcher accepted a bad host")
+	}
+	if _, err := newWatcher(&rest.Config{Host: "https://h"}, observe.NewState(), []string{"Secret"}, slog.New(slog.DiscardHandler)); !errors.Is(err, observe.ErrUnknownKind) {
+		t.Errorf("unknown kind: err = %v", err)
 	}
 }
 
 func TestClusterWatcherOutsideCluster(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
-	if _, err := clusterWatcher(observe.NewState(), slog.New(slog.DiscardHandler)); err == nil {
+	if _, err := clusterWatcher(observe.NewState(), nil, slog.New(slog.DiscardHandler)); err == nil {
 		t.Error("clusterWatcher succeeded outside a cluster")
 	}
 }

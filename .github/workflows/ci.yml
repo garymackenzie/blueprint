@@ -194,6 +194,22 @@ jobs:
       - if: always()
         run: make dev-fleet-down
 
+  footprint:
+    name: agent footprint (3-node K3s, 200 pods)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make tools-k3d
+      - name: make footprint-agent (#23, invariant 9)
+        run: make footprint-agent PODS=200
+      - if: failure()
+        run: kubectl --context k3d-bp-footprint -n blueprint-system logs deploy/bp-agent-blueprint-agent --tail 100 || true
+      - if: always()
+        run: make footprint-agent-down
+
   images:
     name: images (${{ matrix.binary }})
     runs-on: ubuntu-latest
