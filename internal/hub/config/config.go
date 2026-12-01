@@ -67,11 +67,40 @@ type Tunnel struct {
 	// NATSNamespace keeps this hub's agent state stream apart from others
 	// sharing the NATS server (empty: the default stream).
 	NATSNamespace string
+	// NATSAuth is how the hub authenticates to NATS and checks its server.
+	NATSAuth NATSAuth
 	// IngestWorkers is how many workers per replica apply agent state from
 	// NATS (ADR-0010).
 	IngestWorkers int
 	// HistoryMonths is how many months of observed-state history are kept.
 	HistoryMonths int
+}
+
+// NATSAuth holds the files the hub uses to authenticate to NATS and verify
+// its server (ADR-0018). Every field is optional.
+type NATSAuth struct {
+	// Creds is a JWT credentials file (.creds); NKey an nkey seed file. At
+	// most one of them.
+	Creds, NKey string
+	// CA verifies the NATS server's certificate (a custom CA).
+	CA string
+	// Cert and Key are the hub's client certificate for mutual TLS: both or
+	// neither.
+	Cert, Key string
+}
+
+// set reports whether any field is set.
+func (a NATSAuth) set() bool { return a != NATSAuth{} }
+
+// Validate checks the combination of files.
+func (a NATSAuth) Validate() error {
+	if a.Creds != "" && a.NKey != "" {
+		return errors.New("NATS: use a creds file or an nkey seed, not both (BP_NATS_CREDS, BP_NATS_NKEY)")
+	}
+	if (a.Cert == "") != (a.Key == "") {
+		return errors.New("NATS: client certificate and key go together (BP_NATS_CERT, BP_NATS_KEY)")
+	}
+	return nil
 }
 
 // Load parses args (without the program name) using getenv for BP_* defaults.
@@ -118,6 +147,11 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	tunnelRevalidate := envOr("BP_TUNNEL_REVALIDATE", "5m")
 	fs.StringVar(&tunnelRevalidate, "tunnel-revalidate", tunnelRevalidate, "how often open tunnels are re-checked for revocation [BP_TUNNEL_REVALIDATE]")
 
+	fs.StringVar(&c.Tunnel.NATSAuth.Creds, "nats-creds", envOr("BP_NATS_CREDS", ""), "NATS JWT credentials file [BP_NATS_CREDS]")
+	fs.StringVar(&c.Tunnel.NATSAuth.NKey, "nats-nkey", envOr("BP_NATS_NKEY", ""), "NATS nkey seed file, instead of a creds file [BP_NATS_NKEY]")
+	fs.StringVar(&c.Tunnel.NATSAuth.CA, "nats-ca", envOr("BP_NATS_CA", ""), "CA certificate (PEM) that signed the NATS server's certificate [BP_NATS_CA]")
+	fs.StringVar(&c.Tunnel.NATSAuth.Cert, "nats-cert", envOr("BP_NATS_CERT", ""), "client certificate (PEM) for mutual TLS with NATS [BP_NATS_CERT]")
+	fs.StringVar(&c.Tunnel.NATSAuth.Key, "nats-key", envOr("BP_NATS_KEY", ""), "client certificate key (PEM) for mutual TLS with NATS [BP_NATS_KEY]")
 	fs.StringVar(&c.Tunnel.NATSNamespace, "nats-namespace", envOr("BP_NATS_NAMESPACE", ""), "separate agent state stream for hubs sharing a NATS server [BP_NATS_NAMESPACE]")
 	ingestWorkers := envOr("BP_INGEST_WORKERS", "8")
 	fs.StringVar(&ingestWorkers, "ingest-workers", ingestWorkers, "workers per replica applying agent state from NATS [BP_INGEST_WORKERS]")
@@ -193,6 +227,12 @@ func (c Config) validate() error {
 	}
 	if err := c.TLS.Validate(); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if err := c.Tunnel.NATSAuth.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if c.Tunnel.NATSAuth.set() && c.Tunnel.NATSURL == "" {
+		return fmt.Errorf("%w: NATS credentials or certificates given without a NATS URL (BP_NATS_URL)", ErrInvalid)
 	}
 	if c.TLS.Mode == servertls.ModeBlueprint && (c.CA.Mode == ca.ModeOff || c.CA.Mode == "") {
 		return fmt.Errorf("%w: --tls-mode blueprint needs the agent CA (set --ca-mode)", ErrInvalid)
