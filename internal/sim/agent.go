@@ -24,6 +24,10 @@ type Agent struct {
 	gen       uint64
 	seq       uint64
 	rng       *rand.Rand
+	// incarnation and snapshots make snapshot IDs unique per attempt, also
+	// across simulator restarts (the protocol requires it).
+	incarnation uint64
+	snapshots   uint64
 }
 
 // Identity returns the agent's identity.
@@ -44,10 +48,11 @@ func keyString(k *agentv1.ResourceKey) string {
 
 func newAgent(s *Site, mode agentv1.AgentMode, node string, seed uint64) *Agent {
 	a := &Agent{
-		identity:  &agentv1.Identity{Fleet: s.Fleet, Site: s.Name, Cluster: s.Cluster, Node: node},
-		mode:      mode,
-		resources: map[string]*agentv1.Resource{},
-		rng:       rand.New(rand.NewPCG(seed, 0x6270)), //nolint:gosec // deterministic test data
+		identity:    &agentv1.Identity{Fleet: s.Fleet, Site: s.Name, Cluster: s.Cluster, Node: node},
+		mode:        mode,
+		resources:   map[string]*agentv1.Resource{},
+		rng:         rand.New(rand.NewPCG(seed, 0x6270)), //nolint:gosec // deterministic test data
+		incarnation: uint64(time.Now().UnixNano()),
 	}
 	if mode == agentv1.AgentMode_AGENT_MODE_NODE {
 		a.seedNode(s)
@@ -165,7 +170,8 @@ func (a *Agent) Snapshot(chunkSize int) []*agentv1.Frame {
 	}
 	keys := a.sortedKeys()
 	n := (len(keys) + chunkSize - 1) / chunkSize
-	id := fmt.Sprintf("%s-%d", a.identity.GetSite(), a.gen)
+	a.snapshots++
+	id := fmt.Sprintf("%x-%d-g%d", a.incarnation, a.snapshots, a.gen)
 	frames := make([]*agentv1.Frame, 0, n)
 	for i := range n {
 		end := min(len(keys), (i+1)*chunkSize)

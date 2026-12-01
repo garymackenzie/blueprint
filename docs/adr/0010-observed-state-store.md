@@ -69,7 +69,7 @@ Every change for an agent first locks its `agent_state` row, so updates for one 
   - one snapshot staged per agent at a time (a newer one replaces it);
   - a chunk count that changes within a snapshot marks it corrupt;
   - nothing is decoded until every chunk is there.
-- **Redeliveries.** The last 8 applied snapshot IDs are remembered, so an older snapshot that is redelivered doesn't roll the state back.
+- **Redeliveries.** The last 8 applied snapshot IDs are remembered, so an older snapshot that is redelivered doesn't roll the state back. This relies on agents never reusing a snapshot ID (ADR-0007), so a genuine re-send after a resync always applies.
 - **History partitions.** If history rows ever land in the default partition, creating that month's partition moves them out.
 
 ### The state hash (update to ADR-0007)

@@ -406,6 +406,27 @@ func TestObservedReviewFindings(t *testing.T) {
 	if _, err := o.ApplyDelta(ctx, node, nodeM, &agentv1.StateDelta{BaseGeneration: 5, Generation: 6, Changes: []*agentv1.Change{upsert(badKey)}}); !errors.Is(err, ErrInvalidResource) {
 		t.Fatalf("NUL in key: %v", err)
 	}
+	// An out-of-range layer (proto enums are open) is refused, so it can't
+	// alias another resource's row.
+	alias := pod("a", "9")
+	alias.Key.Layer = agentv1.Layer(65536 + int32(agentv1.Layer_LAYER_WORKLOADS))
+	if _, err := o.ApplyDelta(ctx, node, nodeM, &agentv1.StateDelta{BaseGeneration: 5, Generation: 6, Changes: []*agentv1.Change{upsert(alias)}}); !errors.Is(err, ErrInvalidResource) {
+		t.Fatalf("out-of-range layer: %v", err)
+	}
+	// A snapshot ID is required; the same state re-sent under a new ID (after
+	// a hash-mismatch resync) applies.
+	if r := must(o.AddSnapshotChunk(ctx, node, nodeM, &agentv1.StateSnapshot{ChunkCount: 1})); r != SnapshotCorrupt {
+		t.Fatalf("empty snapshot ID: %v", r)
+	}
+	if _, err := o.Pool.Exec(ctx, `UPDATE agent_state SET state_hash = $2 WHERE agent_id = $1`, AgentKey(node), make([]byte, 32)); err != nil {
+		t.Fatal(err) // the hub's copy diverges
+	}
+	for _, ch := range snapshot("s9", 5, 10, a, b) {
+		if r := must(o.AddSnapshotChunk(ctx, node, nodeM, ch)); r != SnapshotApplied {
+			t.Fatalf("re-sent state under a new ID: %v", r)
+		}
+	}
+	checkState(t, o, node, 5, a, b)
 	// An invalid identity is refused.
 	if _, err := o.Heartbeat(ctx, &agentv1.Identity{Fleet: "Bad/Fleet", Site: "s", Node: "n"}, nodeM, &agentv1.Heartbeat{}); err == nil {
 		t.Fatal("invalid identity accepted")

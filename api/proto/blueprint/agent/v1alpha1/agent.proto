@@ -132,6 +132,9 @@ message Resource {
 
 // StateSnapshot is the agent's full observed state, split into chunks.
 message StateSnapshot {
+  // Unique per snapshot attempt (never reused, also across agent restarts):
+  // the hub ignores a snapshot ID it applied recently, as a redelivery.
+  // Required.
   string snapshot_id = 1;
   uint64 generation = 2;
   // Zero-based chunk index and total chunk count.

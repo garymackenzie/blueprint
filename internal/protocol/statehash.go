@@ -20,11 +20,15 @@ func ResourceKeyString(k *agentv1.ResourceKey) string {
 	}, "\x00")
 }
 
+// MaxLayer is the largest layer number accepted (stored as a smallint).
+// Unknown layers up to it are allowed, for newer agents.
+const MaxLayer = 32767
+
 // ValidResourceKey reports whether a key and resource version can be stored
-// and hashed unambiguously: valid UTF-8 without NUL in every field, and a
-// non-empty kind and name.
+// and hashed unambiguously: a layer in 1..MaxLayer, valid UTF-8 without NUL
+// in every field, and a non-empty kind and name.
 func ValidResourceKey(k *agentv1.ResourceKey, resourceVersion string) bool {
-	if k.GetKind() == "" || k.GetName() == "" {
+	if k.GetLayer() < 1 || k.GetLayer() > MaxLayer || k.GetKind() == "" || k.GetName() == "" {
 		return false
 	}
 	for _, f := range []string{k.GetApiVersion(), k.GetKind(), k.GetNamespace(), k.GetName(), resourceVersion} {

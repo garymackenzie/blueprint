@@ -32,11 +32,15 @@ func TestStateHash(t *testing.T) {
 		ok bool
 	}{
 		{a.GetKey(), "1", true},
-		{&agentv1.ResourceKey{Kind: "Pod", Name: "a\x00b"}, "1", false},
-		{&agentv1.ResourceKey{Kind: "Pod", Name: "a"}, "1\x00", false},
-		{&agentv1.ResourceKey{Kind: "Pod", Name: string([]byte{0xff})}, "1", false},
-		{&agentv1.ResourceKey{Kind: "", Name: "a"}, "1", false},
-		{&agentv1.ResourceKey{Kind: "Pod", Name: ""}, "1", false},
+		{&agentv1.ResourceKey{Layer: 99, Kind: "Pod", Name: "a"}, "1", true}, // unknown layer from a newer agent
+		{&agentv1.ResourceKey{Layer: 0, Kind: "Pod", Name: "a"}, "1", false},
+		{&agentv1.ResourceKey{Layer: MaxLayer + 1, Kind: "Pod", Name: "a"}, "1", false},
+		{&agentv1.ResourceKey{Layer: -1, Kind: "Pod", Name: "a"}, "1", false},
+		{&agentv1.ResourceKey{Layer: 1, Kind: "Pod", Name: "a\x00b"}, "1", false},
+		{&agentv1.ResourceKey{Layer: 1, Kind: "Pod", Name: "a"}, "1\x00", false},
+		{&agentv1.ResourceKey{Layer: 1, Kind: "Pod", Name: string([]byte{0xff})}, "1", false},
+		{&agentv1.ResourceKey{Layer: 1, Kind: "", Name: "a"}, "1", false},
+		{&agentv1.ResourceKey{Layer: 1, Kind: "Pod", Name: ""}, "1", false},
 	} {
 		if got := ValidResourceKey(tc.k, tc.rv); got != tc.ok {
 			t.Errorf("ValidResourceKey(%v, %q) = %v", tc.k, tc.rv, got)

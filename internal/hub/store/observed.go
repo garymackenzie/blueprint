@@ -354,6 +354,10 @@ func (o *Observed) AddSnapshotChunk(ctx context.Context, id *agentv1.Identity, m
 			return err
 		}
 		agent := AgentKey(id)
+		if s.GetSnapshotId() == "" {
+			res = SnapshotCorrupt // required by the protocol
+			return nil
+		}
 		if slices.Contains(applied, s.GetSnapshotId()) {
 			res = SnapshotDuplicate
 			return nil
@@ -692,6 +696,8 @@ func (o *Observed) createMonth(ctx context.Context, from time.Time) error {
 	// Move that month's rows out of the default partition into a new one.
 	err = o.inTx(ctx, func(tx pgx.Tx) error {
 		for _, q := range []string{
+			// Don't queue every history insert behind a long-running transaction.
+			`SET LOCAL lock_timeout = '5s'`,
 			`ALTER TABLE observed_history DETACH PARTITION observed_history_default`,
 			`CREATE TABLE ` + name + ` PARTITION OF observed_history FOR VALUES ` + bounds,
 			fmt.Sprintf(`INSERT INTO observed_history SELECT * FROM observed_history_default

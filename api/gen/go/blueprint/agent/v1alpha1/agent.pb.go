@@ -1005,9 +1005,12 @@ func (x *Resource) GetJson() []byte {
 
 // StateSnapshot is the agent's full observed state, split into chunks.
 type StateSnapshot struct {
-	state      protoimpl.MessageState `protogen:"open.v1"`
-	SnapshotId string                 `protobuf:"bytes,1,opt,name=snapshot_id,json=snapshotId,proto3" json:"snapshot_id,omitempty"`
-	Generation uint64                 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Unique per snapshot attempt (never reused, also across agent restarts):
+	// the hub ignores a snapshot ID it applied recently, as a redelivery.
+	// Required.
+	SnapshotId string `protobuf:"bytes,1,opt,name=snapshot_id,json=snapshotId,proto3" json:"snapshot_id,omitempty"`
+	Generation uint64 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
 	// Zero-based chunk index and total chunk count.
 	ChunkIndex uint32      `protobuf:"varint,3,opt,name=chunk_index,json=chunkIndex,proto3" json:"chunk_index,omitempty"`
 	ChunkCount uint32      `protobuf:"varint,4,opt,name=chunk_count,json=chunkCount,proto3" json:"chunk_count,omitempty"`
