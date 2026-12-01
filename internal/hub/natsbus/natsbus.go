@@ -28,8 +28,10 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/hub/agentmcp"
 	"github.com/garymackenzie/blueprint/internal/hub/gateway"
 	"github.com/garymackenzie/blueprint/internal/hub/ingest"
+	"github.com/garymackenzie/blueprint/internal/protocol/mcptunnel"
 )
 
 // Bucket is the agent routing table.
@@ -39,6 +41,12 @@ const Bucket = "agent-routes"
 const (
 	EventsPrefix = "bp.agent.events"
 	ToPrefix     = "bp.agent.to"
+	// MCPPrefix is where the replica holding an agent's tunnel publishes the
+	// agent's MCP messages: bp.mcp.reply.<stream_id> (ADR-0016).
+	MCPPrefix = "bp.mcp.reply"
+	// agentHeader carries the agent's identity (as subject tokens), verified
+	// by the gateway holding its tunnel.
+	agentHeader = "Bp-Agent"
 )
 
 // Gateway is what the bus needs from the local gateway.
@@ -74,11 +82,11 @@ type Bus struct {
 	js jetstream.JetStream
 	// Names, namespaced if a Namespace was given: the routing bucket, the
 	// event and to-agent subject prefixes, the state stream and its subjects.
-	bucket, eventsPrefix, toPrefix, stateStream, statePrefix string
-	kv                                                       jetstream.KeyValue
-	replica                                                  string
-	log                                                      *slog.Logger
-	gw                                                       Gateway
+	bucket, eventsPrefix, toPrefix, stateStream, statePrefix, mcpPrefix string
+	kv                                                                  jetstream.KeyValue
+	replica                                                             string
+	log                                                                 *slog.Logger
+	gw                                                                  Gateway
 	// ctx is for work started by NATS callbacks (forwarding frames); it ends
 	// at Close.
 	ctx    context.Context
@@ -119,11 +127,13 @@ func Connect(ctx context.Context, url, replica string, log *slog.Logger, opts ..
 	b := &Bus{
 		nc: nc, js: js, replica: replica, log: log, subs: map[string]agentSub{},
 		bucket: Bucket, eventsPrefix: EventsPrefix, toPrefix: ToPrefix, stateStream: StateStream, statePrefix: StatePrefix,
+		mcpPrefix: MCPPrefix,
 	}
 	if ns := cfg.namespace; ns != "" {
 		// Every name moves under bp.ns.<ns>, outside the default names.
 		b.bucket, b.stateStream = Bucket+"-"+ns, StateStream+"-"+ns
 		b.eventsPrefix, b.toPrefix, b.statePrefix = "bp.ns."+ns+".agent.events", "bp.ns."+ns+".agent.to", "bp.ns."+ns+".state"
+		b.mcpPrefix = "bp.ns." + ns + ".mcp.reply"
 	}
 	if b.kv, err = js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
 		Bucket: b.bucket, Description: "agent -> gateway replica holding its tunnel", History: 1,
@@ -507,4 +517,80 @@ func (b *Bus) SendTo(id *agentv1.Identity, f *agentv1.Frame) error {
 		return fmt.Errorf("sending frame to agent: %w", err)
 	}
 	return nil
+}
+
+// MCP between replicas (ADR-0016). A session is opened from whichever
+// replica a request arrived on: its messages reach the agent through
+// SendMCP (bp.agent.to.<identity>, like any frame), and the replica holding
+// the tunnel publishes the agent's replies with PublishMCP on
+// bp.mcp.reply.<stream_id>, stamped with the agent's verified identity.
+
+// Reachable implements agentmcp.Router: agentmcp.ErrAgentOffline if no
+// replica holds id's tunnel.
+func (b *Bus) Reachable(ctx context.Context, id *agentv1.Identity) error {
+	_, err := b.Lookup(ctx, id)
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
+		return agentmcp.ErrAgentOffline
+	}
+	if err != nil {
+		return fmt.Errorf("looking up the agent's route: %w", err)
+	}
+	return nil
+}
+
+// SendMCP delivers an MCP message to an agent, through whichever replica
+// holds its tunnel.
+func (b *Bus) SendMCP(_ context.Context, id *agentv1.Identity, m *agentv1.McpMessage) error {
+	return b.SendTo(id, &agentv1.Frame{Body: &agentv1.Frame_Mcp{Mcp: m}})
+}
+
+// PublishMCP publishes an MCP message from an agent whose tunnel this
+// replica holds (id is the tunnel's verified identity).
+func (b *Bus) PublishMCP(_ context.Context, id *agentv1.Identity, m *agentv1.McpMessage) error {
+	if !mcptunnel.ValidStreamID(m.GetStreamId()) {
+		return fmt.Errorf("invalid mcp stream id %q", m.GetStreamId())
+	}
+	data, err := proto.Marshal(m)
+	if err != nil {
+		return fmt.Errorf("encoding mcp message: %w", err)
+	}
+	msg := &nats.Msg{Subject: b.mcpPrefix + "." + m.GetStreamId(), Data: data, Header: nats.Header{}}
+	msg.Header.Set(agentHeader, tokens(id))
+	if err = b.nc.PublishMsg(msg); err != nil {
+		return fmt.Errorf("publishing mcp message: %w", err)
+	}
+	return nil
+}
+
+var _ agentmcp.Router = (*Bus)(nil)
+
+// ListenMCP passes the agent messages for stream to fn, with the identity
+// the holding replica verified, until stop is called.
+func (b *Bus) ListenMCP(stream string, fn func(*agentv1.Identity, *agentv1.McpMessage)) (func(), error) {
+	if !mcptunnel.ValidStreamID(stream) {
+		return nil, fmt.Errorf("invalid mcp stream id %q", stream)
+	}
+	sub, err := b.nc.Subscribe(b.mcpPrefix+"."+stream, func(msg *nats.Msg) {
+		id, ok := identityFromSubject("x", "x."+msg.Header.Get(agentHeader))
+		m := &agentv1.McpMessage{}
+		if !ok || proto.Unmarshal(msg.Data, m) != nil || m.GetStreamId() != stream {
+			b.log.Warn("dropping a malformed mcp message", "stream", stream)
+			return
+		}
+		fn(id, m)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("subscribing to mcp replies: %w", err)
+	}
+	// Make sure the server has the subscription before the first request
+	// goes out, so the reply isn't missed.
+	if err = b.nc.Flush(); err != nil {
+		_ = sub.Unsubscribe()
+		return nil, fmt.Errorf("flushing mcp subscription: %w", err)
+	}
+	return func() {
+		if err := sub.Unsubscribe(); err != nil {
+			b.log.Debug("unsubscribing from mcp replies", "stream", stream, "err", err)
+		}
+	}, nil
 }

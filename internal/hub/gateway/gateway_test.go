@@ -292,6 +292,9 @@ func TestTunnelLifecycle(t *testing.T) {
 	if err = h.gw.Send(ctx, &agentv1.Identity{Fleet: "lab", Site: "bench", Node: "nobody"}, &agentv1.Frame{}); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("send to unknown: %v", err)
 	}
+	if !h.gw.Connected(a.id) || h.gw.Connected(&agentv1.Identity{Fleet: "lab", Site: "bench", Node: "nobody"}) {
+		t.Fatal("Connected is wrong")
+	}
 
 	_ = c.ws.Close(websocket.StatusNormalClosure, "bye")
 	select {
