@@ -243,9 +243,17 @@ func (m *Mux) deliverOpen(open *relayv1.Open) error {
 	return nil
 }
 
-// refuse closes a stream the peer opened that we won't accept.
+// refuseTimeout bounds sending a refusal from Deliver, which runs on the
+// tunnel's read loop.
+const refuseTimeout = time.Second
+
+// refuse closes a stream the peer opened that we won't accept. It runs on
+// the read loop, so the send is bounded: a peer that doesn't read its
+// refusals only loses them.
 func (m *Mux) refuse(id uint32, reason string) {
-	_ = m.cfg.Send(m.ctx, closeFrame(id, relayv1.Close_CODE_REFUSED, reason))
+	ctx, cancel := context.WithTimeout(m.ctx, refuseTimeout)
+	defer cancel()
+	_ = m.cfg.Send(ctx, closeFrame(id, relayv1.Close_CODE_REFUSED, reason))
 }
 
 func closeFrame(id uint32, code relayv1.Close_Code, reason string) *relayv1.RelayFrame {
