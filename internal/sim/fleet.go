@@ -23,9 +23,10 @@ type Hardware struct {
 	Firmware []Component
 }
 
-// Component is one firmware item, shaped like a Redfish SoftwareInventory member.
+// Component is one firmware item, keyed and classed as the node agent's
+// firmware driver for the vendor reports it (ADR-0017).
 type Component struct {
-	ID, Name, Version string
+	Key, ID, Name, Version, Previous, Class string
 }
 
 // Profile describes what runs at a site.
@@ -42,16 +43,24 @@ type Profile struct {
 
 var hardware = []Hardware{
 	{Vendor: "HPE", Model: "ProLiant DL360 Gen11", BMC: "iLO 6", Firmware: []Component{
-		{ID: "BIOS", Name: "System ROM", Version: "U54 v2.42 (03/12/2026)"},
-		{ID: "iLO", Name: "iLO 6", Version: "1.68"},
-		{ID: "NIC.1", Name: "HPE Ethernet 10/25Gb 2-port SFP28", Version: "22.41.1000"},
-		{ID: "RAID.1", Name: "HPE MR416i-o Gen11", Version: "52.26.3-5379"},
+		{Key: "System ROM @ System Board", ID: "2", Name: "System ROM", Version: "U54 v2.42 (03/12/2026)", Previous: "U54 v2.40 (11/20/2025)", Class: "bios"},
+		{Key: "iLO 6 @ System Board", ID: "1", Name: "iLO 6", Version: "1.68 Jun 05 2026", Class: "bmc"},
+		{Key: "System Programmable Logic Device @ System Board", ID: "4", Name: "System Programmable Logic Device", Version: "0x0D", Class: "cpld"},
+		{Key: "HPE Ethernet 10/25Gb 2-port SFP28 BCM57414 OCP3 Adapter @ OCP 3.0 Slot 10", ID: "8", Name: "HPE Ethernet 10/25Gb 2-port SFP28 BCM57414 OCP3 Adapter", Version: "228.1.111.0", Class: "nic"},
+		{Key: "HPE MR416i-o Gen11 @ Slot 3", ID: "9", Name: "HPE MR416i-o Gen11", Version: "52.26.3-5379", Class: "storage-controller"},
+		{Key: "HPE 960GB SATA 6G Mixed Use SSD @ Slot 3 Port 1 Box 1 Bay 1", ID: "10", Name: "HPE 960GB SATA 6G Mixed Use SSD", Version: "HPG3", Class: "drive"},
+		{Key: "Power Supply Firmware @ Bay 1", ID: "6", Name: "Power Supply Firmware", Version: "1.00", Class: "psu"},
+		{Key: "Power Supply Firmware @ Bay 2", ID: "7", Name: "Power Supply Firmware", Version: "1.00", Class: "psu"},
 	}},
 	{Vendor: "Dell", Model: "PowerEdge R660", BMC: "iDRAC 9", Firmware: []Component{
-		{ID: "BIOS", Name: "BIOS", Version: "2.4.4"},
-		{ID: "iDRAC", Name: "Integrated Dell Remote Access Controller", Version: "7.10.70.00"},
-		{ID: "NIC.1", Name: "Broadcom Adv. Dual 25Gb Ethernet", Version: "23.0.4"},
-		{ID: "RAID.1", Name: "PERC H755 Front", Version: "52.26.0-5179"},
+		{Key: "159", ID: "Installed-159-2.4.4", Name: "BIOS", Version: "2.4.4", Previous: "2.3.1", Class: "bios"},
+		{Key: "25227__iDRAC.Embedded.1-1", ID: "Installed-25227-7.10.70.00__iDRAC.Embedded.1-1", Name: "Integrated Dell Remote Access Controller", Version: "7.10.70.00", Class: "bmc"},
+		{Key: "28897__CPLD.Embedded.1", ID: "Installed-28897-1.1.1__CPLD.Embedded.1", Name: "System CPLD", Version: "1.1.1", Class: "cpld"},
+		{Key: "101548__NIC.Integrated.1-1-1", ID: "Installed-101548-23.0.4__NIC.Integrated.1-1-1", Name: "Broadcom Adv. Dual 25Gb Ethernet", Version: "23.0.4", Class: "nic"},
+		{Key: "103108__RAID.SL.1-1", ID: "Installed-103108-52.26.0-5179__RAID.SL.1-1", Name: "PERC H755 Front", Version: "52.26.0-5179", Class: "storage-controller"},
+		{Key: "104291__Disk.Bay.0", ID: "Installed-104291-XCV1DL69__Disk.Bay.0", Name: "SSDSC2KG960G8R", Version: "XCV1DL69", Class: "drive"},
+		{Key: "0__PSU.Slot.1", ID: "Installed-0-00.1D.7D__PSU.Slot.1", Name: "PWR SPLY,800W,RDNT,LTON", Version: "00.1D.7D", Class: "psu"},
+		{Key: "0__PSU.Slot.2", ID: "Installed-0-00.1D.7D__PSU.Slot.2", Name: "PWR SPLY,800W,RDNT,LTON", Version: "00.1D.7D", Class: "psu"},
 	}},
 	{Vendor: "Raspberry Pi", Model: "Raspberry Pi 5 Model B", Firmware: nil},
 }

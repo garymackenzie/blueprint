@@ -2,6 +2,7 @@ package sim
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"runtime"
 	"strings"
@@ -87,27 +88,54 @@ func TestAgentsProduceValidFrames(t *testing.T) {
 	}
 }
 
-func TestFirmwareOnlyWithBMC(t *testing.T) {
+func TestFirmwareLayer(t *testing.T) {
 	t.Parallel()
-	for _, s := range NewFleet("dev", 60, 3).Sites {
+	oldBIOS, sbOff := 0, 0
+	for _, s := range NewFleet("dev", 200, 3).Sites {
 		for _, a := range s.Agents() {
 			if a.Mode() != agentv1.AgentMode_AGENT_MODE_NODE {
 				continue
 			}
-			fw := 0
+			kinds := map[string]int{}
+			var status, bios map[string]any
 			for _, r := range a.resources {
-				if r.GetKey().GetLayer() == agentv1.Layer_LAYER_FIRMWARE {
-					fw++
-					if r.GetKey().GetKind() == "FirmwareComponent" && !strings.Contains(string(r.GetJson()), `"@odata.id":"/redfish/v1/UpdateService/FirmwareInventory/`) {
-						t.Fatalf("firmware not Redfish-shaped: %s", r.GetJson())
-					}
+				k := r.GetKey()
+				if k.GetLayer() != agentv1.Layer_LAYER_FIRMWARE {
+					continue
+				}
+				if k.GetApiVersion() != nodeAPIVersion {
+					t.Fatalf("%s: %s under %q, want the node agent's apiVersion", s.Name, k.GetKind(), k.GetApiVersion())
+				}
+				kinds[k.GetKind()]++
+				switch k.GetKind() {
+				case "FirmwareStatus":
+					_ = json.Unmarshal(r.GetJson(), &status)
+				case "BIOSSettings":
+					_ = json.Unmarshal(r.GetJson(), &bios)
 				}
 			}
-			hasBMC := s.Profile.Hardware.BMC != ""
-			if hasBMC != (fw > 0) {
-				t.Fatalf("%s: BMC=%v but %d firmware resources", s.Name, hasBMC, fw)
+			if kinds["FirmwareStatus"] != 1 {
+				t.Fatalf("%s: %d FirmwareStatus", s.Name, kinds["FirmwareStatus"])
+			}
+			if s.Profile.Hardware.BMC == "" {
+				if len(kinds) != 1 || status["state"] != "not-available" || status["reason"] != "no-bmc" {
+					t.Fatalf("%s (no BMC): %v %v", s.Name, kinds, status)
+				}
+				continue
+			}
+			if status["state"] != "available" || status["vendor"] != s.Labels()["hardware"] || kinds["FirmwareComponent"] != len(s.Profile.Hardware.Firmware) || kinds["BIOSSettings"] != 1 {
+				t.Fatalf("%s: %v %v", s.Name, kinds, status)
+			}
+			if sb, _ := bios["secureBoot"].(map[string]any); sb["enabled"] == false {
+				sbOff++
+			}
+			if bios["biosVersion"] != s.Profile.Hardware.Firmware[0].Version {
+				oldBIOS++
 			}
 		}
+	}
+	if oldBIOS == 0 || sbOff == 0 {
+		t.Errorf("no drift to show: %d nodes on an old BIOS, %d with Secure Boot off", oldBIOS, sbOff)
 	}
 }
 
