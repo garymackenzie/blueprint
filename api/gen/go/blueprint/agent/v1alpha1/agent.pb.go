@@ -396,6 +396,7 @@ type Frame struct {
 	//	*Frame_Ack
 	//	*Frame_Error
 	//	*Frame_Mcp
+	//	*Frame_ToolPolicy
 	//	*Frame_Action
 	Body          isFrame_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
@@ -534,6 +535,15 @@ func (x *Frame) GetMcp() *McpMessage {
 	return nil
 }
 
+func (x *Frame) GetToolPolicy() *ToolPolicy {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_ToolPolicy); ok {
+			return x.ToolPolicy
+		}
+	}
+	return nil
+}
+
 func (x *Frame) GetAction() *ActionEnvelope {
 	if x != nil {
 		if x, ok := x.Body.(*Frame_Action); ok {
@@ -584,6 +594,11 @@ type Frame_Mcp struct {
 	Mcp *McpMessage `protobuf:"bytes,20,opt,name=mcp,proto3,oneof"`
 }
 
+type Frame_ToolPolicy struct {
+	// Which MCP tools the agent may expose, from hub to agent (ADR-0016).
+	ToolPolicy *ToolPolicy `protobuf:"bytes,21,opt,name=tool_policy,json=toolPolicy,proto3,oneof"`
+}
+
 type Frame_Action struct {
 	// Signed write instruction from hub to agent. Defined in phase 4.
 	Action *ActionEnvelope `protobuf:"bytes,30,opt,name=action,proto3,oneof"`
@@ -606,6 +621,8 @@ func (*Frame_Ack) isFrame_Body() {}
 func (*Frame_Error) isFrame_Body() {}
 
 func (*Frame_Mcp) isFrame_Body() {}
+
+func (*Frame_ToolPolicy) isFrame_Body() {}
 
 func (*Frame_Action) isFrame_Body() {}
 
@@ -1381,9 +1398,13 @@ func (x *Error) GetFatal() bool {
 // McpMessage carries one MCP JSON-RPC message, unchanged (ADR-0002).
 type McpMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Distinguishes concurrent MCP sessions to the same agent.
-	StreamId      string `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"`
-	Jsonrpc       []byte `protobuf:"bytes,2,opt,name=jsonrpc,proto3" json:"jsonrpc,omitempty"`
+	// Distinguishes concurrent MCP sessions to the same agent: 32 lowercase hex
+	// characters, chosen at random by the hub (ADR-0016).
+	StreamId string `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"`
+	// One JSON-RPC message. Empty when end is set.
+	Jsonrpc []byte `protobuf:"bytes,2,opt,name=jsonrpc,proto3" json:"jsonrpc,omitempty"`
+	// The sender closed this stream; the other side forgets it.
+	End           bool `protobuf:"varint,3,opt,name=end,proto3" json:"end,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1432,6 +1453,86 @@ func (x *McpMessage) GetJsonrpc() []byte {
 	return nil
 }
 
+func (x *McpMessage) GetEnd() bool {
+	if x != nil {
+		return x.End
+	}
+	return false
+}
+
+// ToolPolicy says which MCP tools an agent exposes (ADR-0016). The hub owns
+// it; an agent without one exposes its read-only tools. An agent whose local
+// configuration forbids read-write tools ignores allow_read_write and says so
+// with the "mcp.write-locked" capability in Hello.
+type ToolPolicy struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// A hub-wide change counter: it increases with every policy change at any
+	// level (fleet, site or agent; create, update or delete), so the policy in
+	// effect for an agent never goes back to a lower version, even when an
+	// agent-level override is removed. An agent ignores a policy older than the
+	// one it holds.
+	Version uint64 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	// Tools switched off, by name. Tools not listed are exposed if their class
+	// is allowed, so read-only tools added by a newer agent are on by default.
+	DisabledTools []string `protobuf:"bytes,2,rep,name=disabled_tools,json=disabledTools,proto3" json:"disabled_tools,omitempty"`
+	// Whether read-write tools may be exposed at all. Each write still needs a
+	// hub-signed ActionEnvelope (CLAUDE.md invariant 4).
+	AllowReadWrite bool `protobuf:"varint,3,opt,name=allow_read_write,json=allowReadWrite,proto3" json:"allow_read_write,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ToolPolicy) Reset() {
+	*x = ToolPolicy{}
+	mi := &file_blueprint_agent_v1alpha1_agent_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ToolPolicy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ToolPolicy) ProtoMessage() {}
+
+func (x *ToolPolicy) ProtoReflect() protoreflect.Message {
+	mi := &file_blueprint_agent_v1alpha1_agent_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ToolPolicy.ProtoReflect.Descriptor instead.
+func (*ToolPolicy) Descriptor() ([]byte, []int) {
+	return file_blueprint_agent_v1alpha1_agent_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *ToolPolicy) GetVersion() uint64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *ToolPolicy) GetDisabledTools() []string {
+	if x != nil {
+		return x.DisabledTools
+	}
+	return nil
+}
+
+func (x *ToolPolicy) GetAllowReadWrite() bool {
+	if x != nil {
+		return x.AllowReadWrite
+	}
+	return false
+}
+
 // ActionEnvelope is a hub-signed write instruction (CLAUDE.md invariant 4).
 // Fields are defined in phase 4; numbers 1–15 are reserved for them.
 type ActionEnvelope struct {
@@ -1442,7 +1543,7 @@ type ActionEnvelope struct {
 
 func (x *ActionEnvelope) Reset() {
 	*x = ActionEnvelope{}
-	mi := &file_blueprint_agent_v1alpha1_agent_proto_msgTypes[14]
+	mi := &file_blueprint_agent_v1alpha1_agent_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1454,7 +1555,7 @@ func (x *ActionEnvelope) String() string {
 func (*ActionEnvelope) ProtoMessage() {}
 
 func (x *ActionEnvelope) ProtoReflect() protoreflect.Message {
-	mi := &file_blueprint_agent_v1alpha1_agent_proto_msgTypes[14]
+	mi := &file_blueprint_agent_v1alpha1_agent_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1467,7 +1568,7 @@ func (x *ActionEnvelope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionEnvelope.ProtoReflect.Descriptor instead.
 func (*ActionEnvelope) Descriptor() ([]byte, []int) {
-	return file_blueprint_agent_v1alpha1_agent_proto_rawDescGZIP(), []int{14}
+	return file_blueprint_agent_v1alpha1_agent_proto_rawDescGZIP(), []int{15}
 }
 
 var File_blueprint_agent_v1alpha1_agent_proto protoreflect.FileDescriptor
@@ -1479,7 +1580,7 @@ const file_blueprint_agent_v1alpha1_agent_proto_rawDesc = "" +
 	"\x05fleet\x18\x01 \x01(\tR\x05fleet\x12\x12\n" +
 	"\x04site\x18\x02 \x01(\tR\x04site\x12\x18\n" +
 	"\acluster\x18\x03 \x01(\tR\acluster\x12\x12\n" +
-	"\x04node\x18\x04 \x01(\tR\x04node\"\xd6\x05\n" +
+	"\x04node\x18\x04 \x01(\tR\x04node\"\x9f\x06\n" +
 	"\x05Frame\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12:\n" +
 	"\x06origin\x18\x02 \x01(\v2\".blueprint.agent.v1alpha1.IdentityR\x06origin\x127\n" +
@@ -1492,7 +1593,9 @@ const file_blueprint_agent_v1alpha1_agent_proto_rawDesc = "" +
 	"\x06resync\x18\x0f \x01(\v2'.blueprint.agent.v1alpha1.ResyncRequestH\x00R\x06resync\x121\n" +
 	"\x03ack\x18\x10 \x01(\v2\x1d.blueprint.agent.v1alpha1.AckH\x00R\x03ack\x127\n" +
 	"\x05error\x18\x11 \x01(\v2\x1f.blueprint.agent.v1alpha1.ErrorH\x00R\x05error\x128\n" +
-	"\x03mcp\x18\x14 \x01(\v2$.blueprint.agent.v1alpha1.McpMessageH\x00R\x03mcp\x12B\n" +
+	"\x03mcp\x18\x14 \x01(\v2$.blueprint.agent.v1alpha1.McpMessageH\x00R\x03mcp\x12G\n" +
+	"\vtool_policy\x18\x15 \x01(\v2$.blueprint.agent.v1alpha1.ToolPolicyH\x00R\n" +
+	"toolPolicy\x12B\n" +
 	"\x06action\x18\x1e \x01(\v2(.blueprint.agent.v1alpha1.ActionEnvelopeH\x00R\x06actionB\x06\n" +
 	"\x04bodyJ\x04\b\x03\x10\n" +
 	"\"\x8b\x02\n" +
@@ -1580,11 +1683,17 @@ const file_blueprint_agent_v1alpha1_agent_proto_rawDesc = "" +
 	"\x14CODE_UNAUTHENTICATED\x10\x02\x12\x16\n" +
 	"\x12CODE_INVALID_FRAME\x10\x03\x12\x17\n" +
 	"\x13CODE_GENERATION_GAP\x10\x04\x12\x11\n" +
-	"\rCODE_INTERNAL\x10\x05\"C\n" +
+	"\rCODE_INTERNAL\x10\x05\"U\n" +
 	"\n" +
 	"McpMessage\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x18\n" +
-	"\ajsonrpc\x18\x02 \x01(\fR\ajsonrpc\"\x16\n" +
+	"\ajsonrpc\x18\x02 \x01(\fR\ajsonrpc\x12\x10\n" +
+	"\x03end\x18\x03 \x01(\bR\x03end\"w\n" +
+	"\n" +
+	"ToolPolicy\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\x04R\aversion\x12%\n" +
+	"\x0edisabled_tools\x18\x02 \x03(\tR\rdisabledTools\x12(\n" +
+	"\x10allow_read_write\x18\x03 \x01(\bR\x0eallowReadWrite\"\x16\n" +
 	"\x0eActionEnvelopeJ\x04\b\x01\x10\x10*T\n" +
 	"\tAgentMode\x12\x1a\n" +
 	"\x16AGENT_MODE_UNSPECIFIED\x10\x00\x12\x13\n" +
@@ -1612,7 +1721,7 @@ func file_blueprint_agent_v1alpha1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_blueprint_agent_v1alpha1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_blueprint_agent_v1alpha1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_blueprint_agent_v1alpha1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_blueprint_agent_v1alpha1_agent_proto_goTypes = []any{
 	(AgentMode)(0),                // 0: blueprint.agent.v1alpha1.AgentMode
 	(Layer)(0),                    // 1: blueprint.agent.v1alpha1.Layer
@@ -1633,9 +1742,10 @@ var file_blueprint_agent_v1alpha1_agent_proto_goTypes = []any{
 	(*Ack)(nil),                   // 16: blueprint.agent.v1alpha1.Ack
 	(*Error)(nil),                 // 17: blueprint.agent.v1alpha1.Error
 	(*McpMessage)(nil),            // 18: blueprint.agent.v1alpha1.McpMessage
-	(*ActionEnvelope)(nil),        // 19: blueprint.agent.v1alpha1.ActionEnvelope
-	(*durationpb.Duration)(nil),   // 20: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil), // 21: google.protobuf.Timestamp
+	(*ToolPolicy)(nil),            // 19: blueprint.agent.v1alpha1.ToolPolicy
+	(*ActionEnvelope)(nil),        // 20: blueprint.agent.v1alpha1.ActionEnvelope
+	(*durationpb.Duration)(nil),   // 21: google.protobuf.Duration
+	(*timestamppb.Timestamp)(nil), // 22: google.protobuf.Timestamp
 }
 var file_blueprint_agent_v1alpha1_agent_proto_depIdxs = []int32{
 	5,  // 0: blueprint.agent.v1alpha1.Frame.origin:type_name -> blueprint.agent.v1alpha1.Identity
@@ -1648,24 +1758,25 @@ var file_blueprint_agent_v1alpha1_agent_proto_depIdxs = []int32{
 	16, // 7: blueprint.agent.v1alpha1.Frame.ack:type_name -> blueprint.agent.v1alpha1.Ack
 	17, // 8: blueprint.agent.v1alpha1.Frame.error:type_name -> blueprint.agent.v1alpha1.Error
 	18, // 9: blueprint.agent.v1alpha1.Frame.mcp:type_name -> blueprint.agent.v1alpha1.McpMessage
-	19, // 10: blueprint.agent.v1alpha1.Frame.action:type_name -> blueprint.agent.v1alpha1.ActionEnvelope
-	0,  // 11: blueprint.agent.v1alpha1.Hello.mode:type_name -> blueprint.agent.v1alpha1.AgentMode
-	20, // 12: blueprint.agent.v1alpha1.HelloAck.heartbeat_interval:type_name -> google.protobuf.Duration
-	21, // 13: blueprint.agent.v1alpha1.HelloAck.server_time:type_name -> google.protobuf.Timestamp
-	20, // 14: blueprint.agent.v1alpha1.Heartbeat.uptime:type_name -> google.protobuf.Duration
-	1,  // 15: blueprint.agent.v1alpha1.ResourceKey.layer:type_name -> blueprint.agent.v1alpha1.Layer
-	10, // 16: blueprint.agent.v1alpha1.Resource.key:type_name -> blueprint.agent.v1alpha1.ResourceKey
-	11, // 17: blueprint.agent.v1alpha1.StateSnapshot.resources:type_name -> blueprint.agent.v1alpha1.Resource
-	2,  // 18: blueprint.agent.v1alpha1.Change.op:type_name -> blueprint.agent.v1alpha1.Change.Op
-	11, // 19: blueprint.agent.v1alpha1.Change.resource:type_name -> blueprint.agent.v1alpha1.Resource
-	13, // 20: blueprint.agent.v1alpha1.StateDelta.changes:type_name -> blueprint.agent.v1alpha1.Change
-	3,  // 21: blueprint.agent.v1alpha1.ResyncRequest.reason:type_name -> blueprint.agent.v1alpha1.ResyncRequest.Reason
-	4,  // 22: blueprint.agent.v1alpha1.Error.code:type_name -> blueprint.agent.v1alpha1.Error.Code
-	23, // [23:23] is the sub-list for method output_type
-	23, // [23:23] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	19, // 10: blueprint.agent.v1alpha1.Frame.tool_policy:type_name -> blueprint.agent.v1alpha1.ToolPolicy
+	20, // 11: blueprint.agent.v1alpha1.Frame.action:type_name -> blueprint.agent.v1alpha1.ActionEnvelope
+	0,  // 12: blueprint.agent.v1alpha1.Hello.mode:type_name -> blueprint.agent.v1alpha1.AgentMode
+	21, // 13: blueprint.agent.v1alpha1.HelloAck.heartbeat_interval:type_name -> google.protobuf.Duration
+	22, // 14: blueprint.agent.v1alpha1.HelloAck.server_time:type_name -> google.protobuf.Timestamp
+	21, // 15: blueprint.agent.v1alpha1.Heartbeat.uptime:type_name -> google.protobuf.Duration
+	1,  // 16: blueprint.agent.v1alpha1.ResourceKey.layer:type_name -> blueprint.agent.v1alpha1.Layer
+	10, // 17: blueprint.agent.v1alpha1.Resource.key:type_name -> blueprint.agent.v1alpha1.ResourceKey
+	11, // 18: blueprint.agent.v1alpha1.StateSnapshot.resources:type_name -> blueprint.agent.v1alpha1.Resource
+	2,  // 19: blueprint.agent.v1alpha1.Change.op:type_name -> blueprint.agent.v1alpha1.Change.Op
+	11, // 20: blueprint.agent.v1alpha1.Change.resource:type_name -> blueprint.agent.v1alpha1.Resource
+	13, // 21: blueprint.agent.v1alpha1.StateDelta.changes:type_name -> blueprint.agent.v1alpha1.Change
+	3,  // 22: blueprint.agent.v1alpha1.ResyncRequest.reason:type_name -> blueprint.agent.v1alpha1.ResyncRequest.Reason
+	4,  // 23: blueprint.agent.v1alpha1.Error.code:type_name -> blueprint.agent.v1alpha1.Error.Code
+	24, // [24:24] is the sub-list for method output_type
+	24, // [24:24] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_blueprint_agent_v1alpha1_agent_proto_init() }
@@ -1683,6 +1794,7 @@ func file_blueprint_agent_v1alpha1_agent_proto_init() {
 		(*Frame_Ack)(nil),
 		(*Frame_Error)(nil),
 		(*Frame_Mcp)(nil),
+		(*Frame_ToolPolicy)(nil),
 		(*Frame_Action)(nil),
 	}
 	type x struct{}
@@ -1691,7 +1803,7 @@ func file_blueprint_agent_v1alpha1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_blueprint_agent_v1alpha1_agent_proto_rawDesc), len(file_blueprint_agent_v1alpha1_agent_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   15,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

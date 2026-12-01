@@ -64,6 +64,8 @@ message Frame {
     Error error = 17;
     // MCP JSON-RPC traffic between hub (client) and agent (server).
     McpMessage mcp = 20;
+    // Which MCP tools the agent may expose, from hub to agent (ADR-0016).
+    ToolPolicy tool_policy = 21;
     // Signed write instruction from hub to agent. Defined in phase 4.
     ActionEnvelope action = 30;
   }
@@ -206,9 +208,32 @@ message Error {
 
 // McpMessage carries one MCP JSON-RPC message, unchanged (ADR-0002).
 message McpMessage {
-  // Distinguishes concurrent MCP sessions to the same agent.
+  // Distinguishes concurrent MCP sessions to the same agent: 32 lowercase hex
+  // characters, chosen at random by the hub (ADR-0016).
   string stream_id = 1;
+  // One JSON-RPC message. Empty when end is set.
   bytes jsonrpc = 2;
+  // The sender closed this stream; the other side forgets it.
+  bool end = 3;
+}
+
+// ToolPolicy says which MCP tools an agent exposes (ADR-0016). The hub owns
+// it; an agent without one exposes its read-only tools. An agent whose local
+// configuration forbids read-write tools ignores allow_read_write and says so
+// with the "mcp.write-locked" capability in Hello.
+message ToolPolicy {
+  // A hub-wide change counter: it increases with every policy change at any
+  // level (fleet, site or agent; create, update or delete), so the policy in
+  // effect for an agent never goes back to a lower version, even when an
+  // agent-level override is removed. An agent ignores a policy older than the
+  // one it holds.
+  uint64 version = 1;
+  // Tools switched off, by name. Tools not listed are exposed if their class
+  // is allowed, so read-only tools added by a newer agent are on by default.
+  repeated string disabled_tools = 2;
+  // Whether read-write tools may be exposed at all. Each write still needs a
+  // hub-signed ActionEnvelope (CLAUDE.md invariant 4).
+  bool allow_read_write = 3;
 }
 
 // ActionEnvelope is a hub-signed write instruction (CLAUDE.md invariant 4).
