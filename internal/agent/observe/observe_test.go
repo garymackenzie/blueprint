@@ -432,8 +432,8 @@ func TestRedactConfig(t *testing.T) {
 
 func TestRedactKernelArgs(t *testing.T) {
 	t.Parallel()
-	in := "BOOT_IMAGE=/boot/vmlinuz root=UUID=1234 rw quiet ignition.config.url=https://u:p@cfg/x rd.luks.key=/k.bin combustion.token=abc mitigations=auto bearerXYZ"
-	want := "BOOT_IMAGE=/boot/vmlinuz root=UUID=1234 rw quiet ignition.config.url=https://[redacted]@cfg/x rd.luks.key=[redacted] combustion.token=[redacted] mitigations=auto [redacted]"
+	in := "BOOT_IMAGE=/boot/vmlinuz root=UUID=1234 rw quiet ignition.config.url=https://u:p@cfg/x rd.luks.key=/k.bin combustion.token=abc mitigations=auto bearerXYZ -- --api-key s3cr3t --password hunter2 --addr 0.0.0.0:2024 --tcp-readiness-only"
+	want := "BOOT_IMAGE=/boot/vmlinuz root=UUID=1234 rw quiet ignition.config.url=https://[redacted]@cfg/x rd.luks.key=[redacted] combustion.token=[redacted] mitigations=auto [redacted] -- --api-key [redacted] --password [redacted] --addr 0.0.0.0:2024 --tcp-readiness-only"
 	if got := RedactKernelArgs(in); got != want {
 		t.Errorf("RedactKernelArgs =\n%s\nwant\n%s", got, want)
 	}

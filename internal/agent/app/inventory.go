@@ -33,6 +33,7 @@ func (r execRunner) Run(ctx context.Context, name string, args ...string) ([]byt
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // fixed read-only commands from osinv, never input from the hub
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
+	cmd.WaitDelay = 2 * time.Second // a child that keeps the pipes open can't outlast the timeout
 	var stdout limitedBuffer
 	stdout.limit = r.limit
 	var stderr bytes.Buffer

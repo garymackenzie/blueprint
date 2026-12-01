@@ -252,7 +252,12 @@ func RedactConfig(v any) any {
 // looks like one) and credentials in URLs.
 func RedactKernelArgs(cmdline string) string {
 	fields := strings.Fields(cmdline)
+	nextIsValue := false
 	for i, f := range fields {
+		if nextIsValue { // the value of a bare credential flag (init arguments after "--")
+			fields[i], nextIsValue = Redacted, false
+			continue
+		}
 		key, val, hasValue := strings.Cut(f, "=")
 		last := key
 		if j := strings.LastIndexAny(key, ".-_"); j >= 0 {
@@ -261,6 +266,8 @@ func RedactKernelArgs(cmdline string) string {
 		switch {
 		case hasValue && (valueFlag.MatchString(last) || secretish.MatchString(key) || secretish.MatchString(val)):
 			fields[i] = key + "=" + Redacted
+		case !hasValue && strings.HasPrefix(f, "-") && f != "--":
+			nextIsValue = valueFlag.MatchString(strings.TrimLeft(f, "-"))
 		case !hasValue && secretish.MatchString(f):
 			fields[i] = Redacted
 		default:

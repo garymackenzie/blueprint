@@ -160,7 +160,7 @@ func configuredSysctls(root fs.FS) []Sysctl {
 	}
 	out := make([]Sysctl, 0, len(set))
 	for _, s := range set {
-		b, err := fs.ReadFile(root, "proc/sys/"+strings.ReplaceAll(s.Key, ".", "/"))
+		b, err := fs.ReadFile(root, "proc/sys/"+procPath(s.Key))
 		if err == nil {
 			s.Live = strings.Join(strings.Fields(string(b)), " ") // multi-value keys are tab-separated
 		}
@@ -196,6 +196,16 @@ func sysctlFiles(root fs.FS) []string {
 	return append(order, "etc/sysctl.conf")
 }
 
+// procPath is a sysctl key's path under /proc/sys (sysctl.d(5)): if the
+// first separator is "/", the key is a path and its dots are literal
+// (net/ipv4/conf/eth0.100/rp_filter); if it is ".", dots and slashes swap.
+func procPath(key string) string {
+	if i := strings.IndexAny(key, "./"); i >= 0 && key[i] == '/' {
+		return key // first separator a slash: dots are literal
+	}
+	return strings.NewReplacer(".", "/", "/", ".").Replace(key)
+}
+
 // parseSysctlConf returns a file's key/value settings in order. Glob keys
 // (net.ipv4.conf.*.rp_filter) are skipped: they apply to many keys.
 func parseSysctlConf(b []byte) [][2]string {
@@ -211,7 +221,6 @@ func parseSysctlConf(b []byte) [][2]string {
 			continue
 		}
 		k = strings.TrimPrefix(strings.TrimSpace(k), "-") // "-key": ignore errors setting it
-		k = strings.ReplaceAll(k, "/", ".")
 		if k == "" || strings.ContainsAny(k, "*?[") {
 			continue
 		}

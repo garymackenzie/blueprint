@@ -110,6 +110,13 @@ func (d *driver) packages(ctx context.Context, inv *Inventory) {
 	for _, p := range rpmDBs {
 		if fi, err := fs.Stat(d.src.Root, p); err == nil {
 			stamp = fmt.Sprintf("%s:%d:%d", p, fi.Size(), fi.ModTime().UnixNano())
+			// SQLite in WAL mode writes to -wal first; the main file may not
+			// change until a checkpoint.
+			for _, side := range []string{p + "-wal", p + "-shm"} {
+				if si, err := fs.Stat(d.src.Root, side); err == nil {
+					stamp += fmt.Sprintf(";%d:%d", si.Size(), si.ModTime().UnixNano())
+				}
+			}
 			break
 		}
 	}
@@ -306,13 +313,35 @@ func readConfig(root fs.FS, file string) (map[string]any, string) {
 			problems = append(problems, path.Base(f)+": not valid YAML")
 			continue
 		}
-		for k, v := range m {
-			merged[k] = v
-		}
+		mergeConfig(merged, m)
 	}
 	var cfg map[string]any
 	if len(merged) > 0 {
 		cfg, _ = observe.RedactConfig(merged).(map[string]any)
 	}
 	return cfg, strings.Join(problems, "; ")
+}
+
+// mergeConfig merges one config file into the merged config: a key replaces
+// the earlier value, except that "key+" appends to key's list (k3s/RKE2).
+func mergeConfig(merged, m map[string]any) {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys) // "key" before "key+" within one file
+	for _, k := range keys {
+		v := m[k]
+		base, appendTo := strings.CutSuffix(k, "+")
+		if !appendTo {
+			merged[k] = v
+			continue
+		}
+		prev, _ := merged[base].([]any)
+		if add, ok := v.([]any); ok {
+			merged[base] = append(append([]any{}, prev...), add...)
+		} else {
+			merged[base] = append(append([]any{}, prev...), v)
+		}
+	}
 }

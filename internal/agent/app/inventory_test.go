@@ -36,6 +36,10 @@ func TestExecRunner(t *testing.T) {
 	if _, err := quick.Run(ctx, "sleep", "5"); err == nil {
 		t.Error("timeout not enforced")
 	}
+	start := time.Now()
+	if _, err := quick.Run(ctx, "sh", "-c", "sleep 30 & sleep 30"); err == nil || time.Since(start) > 10*time.Second {
+		t.Errorf("a child holding the pipe outlasted the timeout: %v after %v", err, time.Since(start))
+	}
 }
 
 func TestPrintInventory(t *testing.T) {

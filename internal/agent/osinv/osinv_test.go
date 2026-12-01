@@ -86,16 +86,18 @@ func slMicroFS(t *testing.T) fstest.MapFS {
 			"/dev/vda3 /var btrfs rw,subvol=/@/var 0 0\n"),
 		"usr/lib/sysimage/rpm/rpmdb.sqlite":               file("db"),
 		"usr/lib/sysctl.d/50-default.conf":                file("# defaults\nkernel.sysrq = 0\nnet.ipv4.ip_forward = 0\n"),
-		"etc/sysctl.d/90-k3s.conf":                        file("net.ipv4.ip_forward=1\n-net.ipv6.conf.all.forwarding = 1\nnet/core/somaxconn = 4096\nnet.ipv4.conf.*.rp_filter = 2\n; comment\nnot a setting\n"),
+		"etc/sysctl.d/90-k3s.conf":                        file("net.ipv4.ip_forward=1\n-net.ipv6.conf.all.forwarding = 1\nnet/core/somaxconn = 4096\nnet/ipv4/conf/eth0.100/rp_filter = 2\nnet.ipv4.conf.*.rp_filter = 2\n; comment\nnot a setting\n"),
 		"usr/lib/sysctl.d/90-k3s.conf":                    file("vm.swappiness = 99\n"), // hidden by etc/sysctl.d/90-k3s.conf
 		"etc/sysctl.conf":                                 file("vm.max_map_count = 262144\n"),
 		"proc/sys/net/ipv4/ip_forward":                    file("1\n"),
 		"proc/sys/net/core/somaxconn":                     file("4096\n"),
+		"proc/sys/net/ipv4/conf/eth0.100/rp_filter":       file("2\n"),
 		"proc/sys/kernel/sysrq":                           file("16\n"),
 		"proc/sys/net/ipv4/ip_local_port_range":           file("32768\t60999\n"),
 		"usr/local/bin/k3s":                               file("ELF"),
 		"var/lib/rancher/k3s/data/current/bin/containerd": file("ELF"),
 		"etc/rancher/k3s/config.yaml":                     file("token: K10secret::server:abc\nwrite-kubeconfig-mode: \"0644\"\nnode-label:\n  - zone=a\n"),
+		"etc/rancher/k3s/config.yaml.d/15-labels.yaml":    file("node-label+:\n  - role=edge\nnode-taint+: edge=true:NoSchedule\n"),
 		"etc/rancher/k3s/config.yaml.d/10-ds.yaml":        file("datastore-endpoint: postgres://k3s:pw@db/k3s\nwrite-kubeconfig-mode: \"0600\"\n"),
 		"etc/rancher/k3s/config.yaml.d/20-bad.yaml":       file("token: [unclosed\n"),
 		"etc/chrony.conf":                                 file("pool 2.suse.pool.ntp.org iburst\n"),
@@ -135,9 +137,10 @@ func TestSLMicroInventory(t *testing.T) {
 	}
 	wantSysctl := []Sysctl{
 		{Key: "kernel.sysrq", Configured: "0", Live: "16", Source: "/usr/lib/sysctl.d/50-default.conf"},
-		{Key: "net.core.somaxconn", Configured: "4096", Live: "4096", Source: "/etc/sysctl.d/90-k3s.conf"},
 		{Key: "net.ipv4.ip_forward", Configured: "1", Live: "1", Source: "/etc/sysctl.d/90-k3s.conf"},
 		{Key: "net.ipv6.conf.all.forwarding", Configured: "1", Source: "/etc/sysctl.d/90-k3s.conf"},
+		{Key: "net/core/somaxconn", Configured: "4096", Live: "4096", Source: "/etc/sysctl.d/90-k3s.conf"},
+		{Key: "net/ipv4/conf/eth0.100/rp_filter", Configured: "2", Live: "2", Source: "/etc/sysctl.d/90-k3s.conf"},
 		{Key: "vm.max_map_count", Configured: "262144", Source: "/etc/sysctl.conf"},
 	}
 	if diff := cmp.Diff(wantSysctl, inv.Sysctls); diff != "" {
@@ -170,7 +173,7 @@ func TestSLMicroInventory(t *testing.T) {
 	k := inv.Kubernetes[0]
 	cfg, _ := json.Marshal(k.Config)
 	if k.Name != "k3s" || k.Version != "v1.31.4+k3s1" || k.Binary != "/usr/local/bin/k3s" ||
-		string(cfg) != `{"datastore-endpoint":"postgres://[redacted]@db/k3s","node-label":["zone=a"],"token":"[redacted]","write-kubeconfig-mode":"0600"}` ||
+		string(cfg) != `{"datastore-endpoint":"postgres://[redacted]@db/k3s","node-label":["zone=a","role=edge"],"node-taint":["edge=true:NoSchedule"],"token":"[redacted]","write-kubeconfig-mode":"0600"}` ||
 		k.ConfigError != "20-bad.yaml: not valid YAML" {
 		t.Errorf("k3s = %+v, config %s", k, cfg)
 	}
@@ -185,6 +188,16 @@ func TestSLMicroInventory(t *testing.T) {
 	d.Inventory(t.Context())
 	if n := run.count("rpm "); n != 1 {
 		t.Errorf("rpm ran %d times for an unchanged database", n)
+	}
+	// A write that only reached the WAL file still counts as a change.
+	d2 := New(Sources{Root: fsysWithWAL(t), Run: run})
+	d2.Inventory(t.Context())
+	fs2 := fsysWithWAL(t)
+	fs2["usr/lib/sysimage/rpm/rpmdb.sqlite-wal"] = file("wal grew")
+	d2.(*driver).src.Root = fs2
+	d2.Inventory(t.Context())
+	if n := run.count("rpm "); n != 3 {
+		t.Errorf("rpm ran %d times in total, want 3 (a WAL-only change must re-read)", n)
 	}
 }
 
@@ -389,7 +402,7 @@ func TestResources(t *testing.T) {
 			t.Errorf("credential leaked in %s %s: %s", r.GetKey().GetKind(), r.GetKey().GetName(), r.GetJson())
 		}
 	}
-	want := map[string]int{"OSRelease": 1, "Kernel": 1, "Package": 4, "Snapshot": 3, "Sysctl": 5, "SystemdUnit": 6, "ManagedFile": 5, "KubernetesDistribution": 1, "ContainerRuntime": 1}
+	want := map[string]int{"OSRelease": 1, "Kernel": 1, "Package": 4, "Snapshot": 3, "Sysctl": 6, "SystemdUnit": 6, "ManagedFile": 5, "KubernetesDistribution": 1, "ContainerRuntime": 1}
 	if diff := cmp.Diff(want, count); diff != "" {
 		t.Errorf("resource kinds (-want +got):\n%s", diff)
 	}
@@ -413,5 +426,25 @@ func TestResources(t *testing.T) {
 	bad := &Inventory{Units: []Unit{{Name: "bad\x00unit"}}}
 	if rs, err := bad.Resources(); err != nil || len(rs) != 2 {
 		t.Errorf("invalid name: %d resources, %v", len(rs), err)
+	}
+}
+
+func fsysWithWAL(t *testing.T) fstest.MapFS {
+	t.Helper()
+	m := slMicroFS(t)
+	m["usr/lib/sysimage/rpm/rpmdb.sqlite-wal"] = file("wal")
+	return m
+}
+
+func TestProcPath(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"net.ipv4.ip_forward":              "net/ipv4/ip_forward",
+		"net/ipv4/conf/eth0.100/rp_filter": "net/ipv4/conf/eth0.100/rp_filter",
+		"net.ipv4.conf.eth0/100.rp_filter": "net/ipv4/conf/eth0.100/rp_filter",
+	} {
+		if got := procPath(in); got != want {
+			t.Errorf("procPath(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
