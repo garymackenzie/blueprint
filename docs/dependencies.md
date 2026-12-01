@@ -16,6 +16,7 @@ Adding a dependency means adding a row here, with a justification, in the same P
 | `golang.org/x/term` | `bp` CLI | `bp login` reads the API token without echoing it (#27); the Go team's module, already in the graph via client-go |
 | `sigs.k8s.io/yaml` | node agent | Reading k3s/RKE2 `config.yaml` for the OS inventory (#24); already in the module graph through apimachinery, tiny, pure Go |
 | `golang.org/x/crypto` (`acme/autocert`) v0.59.0 | hub only | Let's Encrypt for the hub certificate (ADR-0008 `letsencrypt` mode): the Go team's ACME client, TLS-ALPN-01, no CGO |
+| `github.com/modelcontextprotocol/go-sdk` v1.9.0 (and its `github.com/google/jsonschema-go`, `github.com/yosida95/uritemplate/v3`, `github.com/segmentio/encoding` and `asm`, `golang.org/x/oauth2`) | agent, hub | MCP tools over the tunnel (ADR-0016, #21): the official SDK; pure Go plus Go assembly, no CGO (builds for arm64); +1.8 MB on `bp-agent` |
 
 ### Web UI (`web/`, ADR-0015)
 
@@ -38,7 +39,6 @@ Exact versions in `web/package.json` and the lockfile; installed with `npm ci --
 
 | Module | Phase | Why |
 |---|---|---|
-| `github.com/modelcontextprotocol/go-sdk` | P1 | Official MCP SDK (custom tunnel transport) |
 | `github.com/klauspost/compress` (zstd) | P1 | Delta compression, pure Go |
 | `google.golang.org/grpc` | P0/P1 | Public hub API |
 | `github.com/open-policy-agent/opa` (rego) | P2/P3 | Invariants and policy |
