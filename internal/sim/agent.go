@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/agent/tools"
 	"github.com/garymackenzie/blueprint/internal/protocol"
 	"github.com/garymackenzie/blueprint/internal/version"
 )
@@ -127,7 +128,10 @@ func (a *Agent) seedCluster(s *Site) {
 			"image": "registry.example.com/retail/" + app + "@sha256:" + fmt.Sprintf("%064x", a.rng.Uint64()), "replicas": 2,
 		})
 		for i := range 2 {
-			a.put(agentv1.Layer_LAYER_WORKLOADS, "v1", "Pod", "retail", fmt.Sprintf("%s-%d", app, i), map[string]any{"phase": "Running", "restartCount": 0})
+			a.put(agentv1.Layer_LAYER_WORKLOADS, "v1", "Pod", "retail", fmt.Sprintf("%s-%d", app, i), map[string]any{
+				"spec":   map[string]any{"containers": []map[string]string{{"name": app, "image": "registry.example.com/retail/" + app}}},
+				"status": map[string]any{"phase": "Running", "restartCount": 0},
+			})
 		}
 	}
 }
@@ -146,7 +150,7 @@ func (a *Agent) Hello() *agentv1.Frame {
 	return a.frame(func(f *agentv1.Frame) {
 		f.Body = &agentv1.Frame_Hello{Hello: &agentv1.Hello{
 			Mode: a.mode, AgentVersion: "sim-" + version.Get().Version,
-			ProtocolVersions: protocol.Supported(), Capabilities: []string{"sim"},
+			ProtocolVersions: protocol.Supported(), Capabilities: []string{"sim", tools.CapabilityMCP},
 		}}
 	})
 }

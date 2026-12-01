@@ -24,6 +24,7 @@ import (
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/identity"
+	"github.com/garymackenzie/blueprint/internal/agent/tools"
 	"github.com/garymackenzie/blueprint/internal/agent/tunnel"
 )
 
@@ -102,6 +103,20 @@ func (s *TunnelSink) Run(ctx context.Context, agents []*Agent, ready chan<- stru
 			State: agentState{a, s.chunkSize()},
 		}
 		clients[simKey(a.Identity())] = c
+		// The real agent's tool server answers the hub's MCP calls.
+		ts, toolsErr := tools.New(tools.Config{
+			Tools: toolsFor(a, time.Now), Version: "bp-sim", Log: s.Log,
+			Send: func(ctx context.Context, m *agentv1.McpMessage) error {
+				return c.SendNow(ctx, &agentv1.Frame{Body: &agentv1.Frame_Mcp{Mcp: m}})
+			},
+		})
+		if toolsErr != nil {
+			return fmt.Errorf("tool server for %s: %w", simKey(a.Identity()), toolsErr)
+		}
+		c.OnFrame = func(ctx context.Context, f *agentv1.Frame) { ts.HandleFrame(ctx, f) }
+		c.OnSessionEnd = ts.Reset
+		c.Capabilities = ts.Capabilities()
+		g.Go(func() error { return ts.Run(gctx) })
 		m := &identity.Manager{
 			Store: s.store(a), Hub: hub, Mode: a.Mode(), Token: tokens[a.Identity().GetSite()],
 			Facts: simFacts(a), Log: s.Log, Backoff: identity.Backoff{Min: time.Second, Max: 10 * time.Second},
