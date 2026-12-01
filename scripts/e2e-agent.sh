@@ -38,6 +38,11 @@ fi
 [[ "$(kubectl auth can-i list secrets -n "${ns}" --as "${sa}")" == "no" ]]
 [[ "$(kubectl auth can-i delete secret/bp-agent-identity -n "${ns}" --as "${sa}")" == "no" ]]
 [[ "$(kubectl auth can-i delete pods --all-namespaces --as "${sa}")" == "no" ]]
+# Pod logs for get_logs (ADR-0016), but never exec, attach or port-forward.
+[[ "$(kubectl auth can-i get pods --subresource=log --all-namespaces --as "${sa}")" == "yes" ]]
+for sub in exec attach portforward; do
+  [[ "$(kubectl auth can-i create pods --subresource=${sub} --all-namespaces --as "${sa}")" == "no" ]]
+done
 # Every kind the cluster agent watches (#23), read-only. A SubjectAccessReview
 # names the API group explicitly, so it works for APIs kind doesn't have
 # installed (Longhorn, helm-controller, OLM), unlike kubectl auth can-i.

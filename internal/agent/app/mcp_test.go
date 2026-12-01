@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/rest"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/config"
@@ -20,7 +21,11 @@ import (
 
 func TestToolServerPerMode(t *testing.T) {
 	t.Parallel()
-	watcher := &k8s.Watcher{Dynamic: dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+	disc, err := newHTTPDiscovery(&rest.Config{Host: "https://127.0.0.1:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	watcher := &k8s.Watcher{Discovery: disc, Dynamic: dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{eventsGVR: "EventList"})}
 	tests := []struct {
 		name       string
@@ -30,7 +35,7 @@ func TestToolServerPerMode(t *testing.T) {
 		want       []string
 		wantCaps   []string
 	}{
-		{"cluster", agentv1.AgentMode_AGENT_MODE_CLUSTER, watcher, false, []string{"get_cluster_info", "get_events", "get_resources"}, []string{tools.CapabilityMCP}},
+		{"cluster", agentv1.AgentMode_AGENT_MODE_CLUSTER, watcher, false, []string{"get_cluster_info", "get_events", "get_logs", "get_resources"}, []string{tools.CapabilityMCP}},
 		{"cluster without a watch", agentv1.AgentMode_AGENT_MODE_CLUSTER, nil, false, []string{"get_cluster_info", "get_resources"}, []string{tools.CapabilityMCP}},
 		{"node", agentv1.AgentMode_AGENT_MODE_NODE, nil, true, []string{"get_node_inventory"}, []string{tools.CapabilityMCP, tools.CapabilityWriteLocked}},
 	}

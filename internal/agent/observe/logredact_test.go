@@ -39,6 +39,9 @@ func TestLogRedactorLines(t *testing.T) {
 		// URL passwords with "/" or "@".
 		{"dial postgres://u:p/ss@h/db", "dial postgres://" + Redacted + "@h/db"},
 		{"dial postgres://u:p@ss@h", "dial postgres://" + Redacted + "@h"},
+		// Long keys, and Unicode case folding (ſ is s).
+		{"SPRING_DATASOURCE_HIKARI_DATA_SOURCE_PROPERTIES_CONNECTION_POOL_PRIMARY_PASSWORD=s3cr3t", "SPRING_DATASOURCE_HIKARI_DATA_SOURCE_PROPERTIES_CONNECTION_POOL_PRIMARY_PASSWORD=" + Redacted},
+		{"paſſword=hunter2", "paſſword=" + Redacted},
 		// Ordinary lines are untouched.
 		{"basic authentication enabled", "basic authentication enabled"},
 		{"token verification failed for user", "token verification failed for user"},

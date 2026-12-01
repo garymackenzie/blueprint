@@ -13,15 +13,24 @@ import (
 	"github.com/garymackenzie/blueprint/internal/version"
 )
 
+// clusterReaders read live from Kubernetes for the cluster tools; nil
+// fields leave their tools out.
+type clusterReaders struct {
+	events tools.EventLister
+	logs   tools.LogReader
+}
+
 // modeTools are the MCP tools for the agent's mode (ADR-0016), answering
-// from its observed state and, for events, the cluster (nil: no events
-// tool).
-func modeTools(mode agentv1.AgentMode, state tools.Source, events tools.EventLister) []tools.Tool {
+// from its observed state and, for events and logs, the cluster.
+func modeTools(mode agentv1.AgentMode, state tools.Source, cluster clusterReaders) []tools.Tool {
 	switch mode {
 	case agentv1.AgentMode_AGENT_MODE_CLUSTER:
 		ts := []tools.Tool{tools.ClusterInfoTool(state, version.Get().Version), tools.ResourcesTool(state)}
-		if events != nil {
-			ts = append(ts, tools.EventsTool(events))
+		if cluster.events != nil {
+			ts = append(ts, tools.EventsTool(cluster.events))
+		}
+		if cluster.logs != nil {
+			ts = append(ts, tools.LogsTool(cluster.logs))
 		}
 		return ts
 	case agentv1.AgentMode_AGENT_MODE_NODE:
@@ -31,17 +40,28 @@ func modeTools(mode agentv1.AgentMode, state tools.Source, events tools.EventLis
 	return nil
 }
 
+// readersFor returns the cluster readers built on the watch's clients.
+func readersFor(watcher *k8s.Watcher) clusterReaders {
+	var r clusterReaders
+	if watcher == nil {
+		return r
+	}
+	if watcher.Dynamic != nil {
+		r.events = clusterEvents{dyn: watcher.Dynamic}
+	}
+	if d, ok := watcher.Discovery.(*httpDiscovery); ok {
+		r.logs = clusterLogs{base: d.base, client: d.client}
+	}
+	return r
+}
+
 // toolServer returns the agent's MCP server and connects it to the tunnel:
 // MCP and tool-policy frames go to it, its replies go out without queueing
 // behind a snapshot, and its sessions end with each tunnel session.
-// watcher, if any, is the cluster watch, whose client lists events.
+// watcher, if any, is the cluster watch, whose clients read events and logs.
 func toolServer(cfg config.Config, state *observe.State, watcher *k8s.Watcher, tun *tunnel.Client, log *slog.Logger) (*tools.Server, error) {
-	var events tools.EventLister
-	if watcher != nil {
-		events = clusterEvents{dyn: watcher.Dynamic}
-	}
 	srv, err := tools.New(tools.Config{
-		Tools:           modeTools(cfg.Mode, state, events),
+		Tools:           modeTools(cfg.Mode, state, readersFor(watcher)),
 		NeverAllowWrite: cfg.MCPNeverAllowWrite,
 		Version:         version.Get().Version,
 		Log:             log,
