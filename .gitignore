@@ -8,3 +8,7 @@ coverage.*
 .vscode/
 # Personal Claude Code overrides (project settings in .claude/settings.json are committed)
 .claude/settings.local.json
+# Web UI: dependencies, and the build embedded into the hub (make ui)
+/web/node_modules/
+/internal/hub/webui/dist/*
+!/internal/hub/webui/dist/.gitkeep

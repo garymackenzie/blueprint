@@ -188,8 +188,8 @@ func (h inventoryHandlers) resources(w http.ResponseWriter, r *http.Request) {
 func (h inventoryHandlers) resource(w http.ResponseWriter, r *http.Request) {
 	qs := r.URL.Query()
 	layer, err := strconv.Atoi(qs.Get("layer"))
-	if err != nil || qs.Get("kind") == "" || qs.Get("name") == "" || qs.Get("api_version") == "" {
-		badRequest(w, "layer, api_version, kind and name are required")
+	if err != nil || qs.Get("kind") == "" || qs.Get("name") == "" {
+		badRequest(w, "layer, kind and name are required (api_version and namespace may be empty)")
 		return
 	}
 	fleet, site, cluster, node := agentPath(r)

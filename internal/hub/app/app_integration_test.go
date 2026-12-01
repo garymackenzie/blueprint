@@ -12,8 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/garymackenzie/blueprint/internal/hub/config"
 	"github.com/garymackenzie/blueprint/internal/hub/rbac"
+	"github.com/garymackenzie/blueprint/internal/hub/store"
 	"github.com/garymackenzie/blueprint/internal/logging"
 )
 
@@ -143,5 +146,26 @@ func TestServeFailsFastOnBadDatabase(t *testing.T) {
 	}, log, ln)
 	if err == nil {
 		t.Fatal("expected an error for an unreachable database")
+	}
+}
+
+func TestSweepSessions(t *testing.T) {
+	dbURL := os.Getenv("BP_TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("BP_TEST_DATABASE_URL not set")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	log, _ := logging.New(io.Discard, "debug", "json")
+	done := make(chan error, 1)
+	go func() { done <- sweepSessions(ctx, &store.Sessions{Pool: pool}, 10*time.Millisecond, log) }()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

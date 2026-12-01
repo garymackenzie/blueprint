@@ -162,10 +162,11 @@ type Agent struct {
 	Resources    int         `json:"resources"`
 }
 
-// SiteDetail is a site with its agents.
+// SiteDetail is a site with its agents ("agent_list": "agents" is the
+// site's counts).
 type SiteDetail struct {
 	Site
-	Agents []Agent `json:"agents"`
+	Agents []Agent `json:"agent_list"`
 }
 
 // ResourceQuery selects a page of an agent's resources.

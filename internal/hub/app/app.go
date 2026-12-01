@@ -25,6 +25,7 @@ import (
 	"github.com/garymackenzie/blueprint/internal/hub/server"
 	"github.com/garymackenzie/blueprint/internal/hub/servertls"
 	"github.com/garymackenzie/blueprint/internal/hub/store"
+	"github.com/garymackenzie/blueprint/internal/hub/webui"
 	"github.com/garymackenzie/blueprint/internal/pki"
 	"github.com/garymackenzie/blueprint/internal/version"
 )
@@ -68,8 +69,8 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	}
 	log.InfoContext(ctx, "database ready", "migrations_applied", applied, "schema_version", len(migs))
 
-	tokens := &store.APITokens{Pool: pool}
-	auth := server.Chain{server.TokenAuth{Store: tokens}}
+	tokens, sessions := &store.APITokens{Pool: pool}, &store.Sessions{Pool: pool}
+	auth := server.Chain{server.TokenAuth{Store: tokens}, server.SessionAuth{Store: sessions}}
 	if cfg.DevAPIToken != "" {
 		log.WarnContext(ctx, "development API token enabled; do not use in production")
 		auth = append(server.Chain{server.StaticToken{Token: cfg.DevAPIToken}}, auth...)
@@ -114,6 +115,8 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 			Registrar: registrar,
 			Tokens:    tokens,
 			Inventory: inventoryReader{&store.Inventory{Pool: pool}},
+			Sessions:  sessions,
+			UI:        webui.Handler(),
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -125,6 +128,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	}
 
 	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error { return sweepSessions(gctx, sessions, sessionSweepEvery, log) })
 	if tunnel != nil {
 		g.Go(func() error { return tunnel.run(gctx) })
 	}
