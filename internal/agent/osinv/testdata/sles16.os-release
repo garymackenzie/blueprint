@@ -1,0 +1,7 @@
+NAME="SLES"
+VERSION="16.1"
+VERSION_ID="16.1"
+PRETTY_NAME="SUSE Linux Enterprise Server 16.1"
+ID="sles"
+ID_LIKE="suse"
+CPE_NAME="cpe:/o:suse:sles:16.1"

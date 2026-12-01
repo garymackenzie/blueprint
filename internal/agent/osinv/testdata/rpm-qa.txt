@@ -1,0 +1,7 @@
+kernel-default	(none)	6.4.0-24.1.x86_64
+kernel-default	(none)	6.4.0-28.1.x86_64
+openssh-server	(none)	9.6p1-3.2.x86_64
+systemd	(none)	254.20-1.1.x86_64
+gpg-pubkey	(none)	39db7c82-5f68629b.(none)
+perl	1	5.38.2-1.1.x86_64
+broken line
