@@ -21,6 +21,7 @@ import (
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/hub/gateway"
+	"github.com/garymackenzie/blueprint/internal/hub/ingest"
 )
 
 func natsURL(t *testing.T) string {
@@ -216,5 +217,180 @@ func TestRoutingEventsAndTakeover(t *testing.T) {
 
 	if SubjectTo(&agentv1.Identity{Fleet: "f", Site: "s", Cluster: "c"}) != "bp.agent.to.f.s.c._" {
 		t.Fatal("subject for a cluster agent")
+	}
+}
+
+func TestStateStreamIngest(t *testing.T) {
+	url := natsURL(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	log := slog.New(slog.DiscardHandler)
+	fleetSuffix := make([]byte, 3)
+	if _, err := rand.Read(fleetSuffix); err != nil {
+		t.Fatal(err)
+	}
+	ns := "t" + hex.EncodeToString(fleetSuffix) // a stream of its own: tests share the NATS server
+	if _, err := Connect(ctx, url, "x", log, Namespace("Bad.NS")); err == nil {
+		t.Fatal("invalid namespace accepted")
+	}
+	b, err := Connect(ctx, url, "replica-s", log, Namespace(ns))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	suffix := make([]byte, 4)
+	if _, err = rand.Read(suffix); err != nil {
+		t.Fatal(err)
+	}
+	fleet := "st" + hex.EncodeToString(suffix)
+	node := &agentv1.Identity{Fleet: fleet, Site: "s1", Node: "pi-1"}
+	clusterID := &agentv1.Identity{Fleet: fleet, Site: "s1", Cluster: "edge"}
+
+	type seen struct {
+		id      *agentv1.Identity
+		mode    agentv1.AgentMode
+		attempt int
+		gen     uint64
+	}
+	var mu sync.Mutex
+	var got []seen
+	handler := func(_ context.Context, id *agentv1.Identity, mode agentv1.AgentMode, f *agentv1.Frame, attempt int) ingest.Outcome {
+		if id.GetFleet() != fleet {
+			return ingest.Done // another run's leftovers
+		}
+		mu.Lock()
+		got = append(got, seen{id, mode, attempt, f.GetHeartbeat().GetGeneration()})
+		mu.Unlock()
+		switch f.GetHeartbeat().GetGeneration() {
+		case 2: // retried until the third delivery
+			if attempt < 3 {
+				return ingest.Retry
+			}
+		case 3: // dropped: never redelivered
+			return ingest.Drop
+		}
+		return ingest.Done
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- b.ConsumeState(ctx, 2, handler)
+	}()
+
+	hb := func(gen uint64) *agentv1.Frame {
+		return &agentv1.Frame{Body: &agentv1.Frame_Heartbeat{Heartbeat: &agentv1.Heartbeat{Generation: gen}}}
+	}
+	eventually(t, "stream ready", func() bool {
+		return b.PublishState(ctx, gateway.Conn{Identity: node, Mode: agentv1.AgentMode_AGENT_MODE_NODE}, hb(1)) == nil
+	})
+	for _, p := range []struct {
+		id   *agentv1.Identity
+		mode agentv1.AgentMode
+		gen  uint64
+	}{{node, agentv1.AgentMode_AGENT_MODE_NODE, 2}, {node, agentv1.AgentMode_AGENT_MODE_NODE, 3}, {clusterID, agentv1.AgentMode_AGENT_MODE_CLUSTER, 4}} {
+		if err = b.PublishState(ctx, gateway.Conn{Identity: p.id, Mode: p.mode}, hb(p.gen)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A malformed message on the stream is discarded, not retried.
+	nc, err := nats.Connect(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	if err = nc.Publish("bp.ns."+ns+".state."+fleet+".s1._.pi-1", []byte("not a frame")); err != nil {
+		t.Fatal(err)
+	}
+
+	count := func(gen uint64) (n, maxAttempt int, last seen) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, s := range got {
+			if s.gen == gen {
+				n++
+				maxAttempt = max(maxAttempt, s.attempt)
+				last = s
+			}
+		}
+		return
+	}
+	eventually(t, "retried frame applied on its third delivery", func() bool { _, a, _ := count(2); return a == 3 })
+	eventually(t, "cluster agent frame", func() bool { n, _, _ := count(4); return n == 1 })
+	if _, _, s := count(4); s.id.GetCluster() != "edge" || s.id.GetNode() != "" || s.mode != agentv1.AgentMode_AGENT_MODE_CLUSTER {
+		t.Fatalf("identity and mode from the subject and header: %+v", s)
+	}
+	time.Sleep(1500 * time.Millisecond) // a dropped frame would be back by now
+	if n, _, _ := count(3); n != 1 {
+		t.Fatalf("dropped frame handled %d times", n)
+	}
+	if n, _, _ := count(1); n < 1 {
+		t.Fatal("first frame not handled")
+	}
+	if _, err = b.StateLag(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// SendTo reaches whoever serves the agent's subject.
+	sub, err := nc.SubscribeSync(b.SubjectTo(node))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if b.SubjectTo(node) == SubjectTo(node) || b.EventSubject(node, "connected") == EventsPrefix+"."+tokens(node)+".connected" {
+		t.Fatal("namespaced bus uses default subjects")
+	}
+	if err = b.SendTo(node, &agentv1.Frame{Body: &agentv1.Frame_Resync{Resync: &agentv1.ResyncRequest{Reason: agentv1.ResyncRequest_REASON_HASH_MISMATCH}}}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := sub.NextMsg(5 * time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &agentv1.Frame{}
+	if err = proto.Unmarshal(m.Data, f); err != nil || f.GetResync().GetReason() != agentv1.ResyncRequest_REASON_HASH_MISMATCH {
+		t.Fatalf("frame via SendTo: %v %v", f, err)
+	}
+
+	cancel()
+	if err = <-done; err != nil {
+		t.Fatalf("workers: %v", err)
+	}
+}
+
+func TestSubjectFullDetected(t *testing.T) {
+	url := natsURL(t)
+	ctx := context.Background()
+	nc, err := nats.Connect(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix := make([]byte, 4)
+	if _, err = rand.Read(suffix); err != nil {
+		t.Fatal(err)
+	}
+	name := "FULL-" + hex.EncodeToString(suffix)
+	if _, err = js.CreateStream(ctx, jetstream.StreamConfig{
+		Name: name, Subjects: []string{"bp.fulltest." + name + ".>"}, Storage: jetstream.MemoryStorage,
+		MaxMsgsPerSubject: 1, Discard: jetstream.DiscardNew, DiscardNewPerSubject: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = js.DeleteStream(ctx, name) }()
+	subject := "bp.fulltest." + name + ".a"
+	if _, err = js.Publish(ctx, subject, []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = js.Publish(ctx, subject, []byte("2"))
+	if err == nil || !subjectFull(err) {
+		t.Fatalf("full subject not recognised: %v", err)
+	}
+	if subjectFull(errors.New("maximum messages per subject")) {
+		t.Fatal("a plain error matched")
 	}
 }

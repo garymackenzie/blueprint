@@ -77,3 +77,17 @@ Then:
     | 2,025 (re-run) | 6 s | 16 → 211 MiB | 3 → 113 MiB | 14 → 6,090 | 99 KiB RSS, 55 KiB heap |
   - The figure includes TLS and permessage-deflate state (compression without context takeover still keeps a flate writer per connection while it writes).
   - It is an upper bound for idle agents, because it also counts memory left from issuing 2,000 certificates in a few seconds.
+
+## Update 2026-12-01: per-tunnel limits (#26)
+
+- **Frame handling never blocks the read loop for long.** Frames go to a bounded per-tunnel queue (64 by default) with its own goroutine, so a slow store or NATS can't get a healthy tunnel killed as dead.
+  - When the queue is full, a snapshot chunk waits for room. That is back-pressure: TCP slows the agent rather than the hub wasting the snapshot.
+  - Other frames are dropped at once and counted in `bp_hub_dropped_frames_total`. The next heartbeat's hash check recovers the state.
+- **Per-tunnel rate limits.** Above either limit the gateway pauses reading that tunnel, so the agent is slowed down rather than disconnected, and a large snapshot just takes longer:
+  - 100 frames/s, burst 1,000;
+  - 4 MiB/s, burst 64 MiB.
+
+  A frame whose cost would need a pause longer than half a heartbeat closes the tunnel with a policy violation. That only happens with limits set far below the agent's frame sizes. Future MCP traffic shares the same per-tunnel budget.
+- **The largest frame is capped by NATS.** It is 4 MiB by default, but with NATS it is NATS's `max_payload` (1 MB by default) minus headroom, because frames are forwarded there.
+- **Liveness counts data, not only pongs.** A pong travels behind whatever the agent already sent, so a busy tunnel's pongs can be late. A missed pong doesn't count as long as a frame arrived within the last heartbeat interval, or reading is paused by the hub's own back-pressure. A tunnel is dead only when it is silent and also isn't answering pings.
+

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -237,12 +238,26 @@ func TestObservedHeartbeatsAndResync(t *testing.T) {
 	}
 
 	// RequestResync shares the same rate limit.
-	if ok := must(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_GENERATION_GAP)); ok {
+	if r := must(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_GENERATION_GAP)); r.Recorded {
 		t.Fatal("resync recorded twice within the interval")
 	}
 	clk.add(10 * time.Minute)
-	if ok := must(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_OPERATOR_REQUEST)); !ok {
-		t.Fatal("resync after the interval refused")
+	if r := must(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_OPERATOR_REQUEST)); !r.Recorded || r.HubGeneration != 1 {
+		t.Fatalf("resync after the interval: %+v", r)
+	}
+
+	// While a snapshot is being staged, the hub doesn't ask for another.
+	clk.add(10 * time.Minute)
+	must(o.AddSnapshotChunk(ctx, cluster, cm, &agentv1.StateSnapshot{SnapshotId: "staging", ChunkIndex: 0, ChunkCount: 2}))
+	if v = must(o.Heartbeat(ctx, cluster, cm, hb(9, a))); v.Resync {
+		t.Fatal("resync asked for while a snapshot is being staged")
+	}
+	if r := must(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_GENERATION_GAP)); r.Recorded || !r.Staging {
+		t.Fatalf("resync while a snapshot is being staged: %+v", r)
+	}
+	clk.add(3 * time.Minute) // the staged snapshot is stale now
+	if r := must(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_GENERATION_GAP)); !r.Recorded || r.Staging {
+		t.Fatalf("resync although the staged snapshot is stale: %+v", r)
 	}
 
 	// Staleness.
@@ -415,8 +430,10 @@ func TestObservedReviewFindings(t *testing.T) {
 	}
 	// A snapshot ID is required; the same state re-sent under a new ID (after
 	// a hash-mismatch resync) applies.
-	if r := must(o.AddSnapshotChunk(ctx, node, nodeM, &agentv1.StateSnapshot{ChunkCount: 1})); r != SnapshotCorrupt {
-		t.Fatalf("empty snapshot ID: %v", r)
+	for _, badID := range []string{"", "bad\x00id", strings.Repeat("x", maxSnapshotID+1)} {
+		if r := must(o.AddSnapshotChunk(ctx, node, nodeM, &agentv1.StateSnapshot{SnapshotId: badID, ChunkCount: 1})); r != SnapshotCorrupt {
+			t.Fatalf("snapshot ID %q: %v", badID, r)
+		}
 	}
 	if _, err := o.Pool.Exec(ctx, `UPDATE agent_state SET state_hash = $2 WHERE agent_id = $1`, AgentKey(node), make([]byte, 32)); err != nil {
 		t.Fatal(err) // the hub's copy diverges

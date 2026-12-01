@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,7 @@ import (
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/hub/gateway"
+	"github.com/garymackenzie/blueprint/internal/hub/ingest"
 )
 
 // Bucket is the agent routing table.
@@ -68,11 +70,15 @@ type Event struct {
 
 // Bus implements gateway.Events over NATS.
 type Bus struct {
-	nc      *nats.Conn
-	kv      jetstream.KeyValue
-	replica string
-	log     *slog.Logger
-	gw      Gateway
+	nc *nats.Conn
+	js jetstream.JetStream
+	// Names, namespaced if a Namespace was given: the routing bucket, the
+	// event and to-agent subject prefixes, the state stream and its subjects.
+	bucket, eventsPrefix, toPrefix, stateStream, statePrefix string
+	kv                                                       jetstream.KeyValue
+	replica                                                  string
+	log                                                      *slog.Logger
+	gw                                                       Gateway
 	// ctx is for work started by NATS callbacks (forwarding frames); it ends
 	// at Close.
 	ctx    context.Context
@@ -93,7 +99,14 @@ var _ gateway.Events = (*Bus)(nil)
 
 // Connect dials NATS and prepares the routing bucket. Call Attach before the
 // gateway accepts tunnels, and Close on shutdown.
-func Connect(ctx context.Context, url, replica string, log *slog.Logger) (*Bus, error) {
+func Connect(ctx context.Context, url, replica string, log *slog.Logger, opts ...Option) (*Bus, error) {
+	cfg := options{}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	if cfg.namespace != "" && !namespaceRE.MatchString(cfg.namespace) {
+		return nil, fmt.Errorf("NATS namespace %q: use lower-case letters, digits and '-'", cfg.namespace)
+	}
 	nc, err := nats.Connect(url, nats.Name("bp-hub "+replica), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second))
 	if err != nil {
 		return nil, fmt.Errorf("connecting to NATS: %w", err)
@@ -103,22 +116,30 @@ func Connect(ctx context.Context, url, replica string, log *slog.Logger) (*Bus, 
 		nc.Close()
 		return nil, fmt.Errorf("JetStream: %w", err)
 	}
-	kv, err := js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
-		Bucket: Bucket, Description: "agent -> gateway replica holding its tunnel", History: 1,
-	})
-	if err != nil {
-		nc.Close()
-		return nil, fmt.Errorf("creating %s bucket: %w", Bucket, err)
+	b := &Bus{
+		nc: nc, js: js, replica: replica, log: log, subs: map[string]agentSub{},
+		bucket: Bucket, eventsPrefix: EventsPrefix, toPrefix: ToPrefix, stateStream: StateStream, statePrefix: StatePrefix,
 	}
-	bctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	return &Bus{nc: nc, kv: kv, replica: replica, log: log, ctx: bctx, cancel: cancel, subs: map[string]agentSub{}}, nil
+	if ns := cfg.namespace; ns != "" {
+		// Every name moves under bp.ns.<ns>, outside the default names.
+		b.bucket, b.stateStream = Bucket+"-"+ns, StateStream+"-"+ns
+		b.eventsPrefix, b.toPrefix, b.statePrefix = "bp.ns."+ns+".agent.events", "bp.ns."+ns+".agent.to", "bp.ns."+ns+".state"
+	}
+	if b.kv, err = js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
+		Bucket: b.bucket, Description: "agent -> gateway replica holding its tunnel", History: 1,
+	}); err != nil {
+		nc.Close()
+		return nil, fmt.Errorf("creating %s bucket: %w", b.bucket, err)
+	}
+	b.ctx, b.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	return b, nil
 }
 
 // Attach connects the bus to the local gateway and starts watching connect
 // events from other replicas (to evict stale tunnels).
 func (b *Bus) Attach(gw Gateway) error {
 	b.gw = gw
-	sub, err := b.nc.Subscribe(EventsPrefix+".>", func(m *nats.Msg) {
+	sub, err := b.nc.Subscribe(b.eventsPrefix+".>", func(m *nats.Msg) {
 		var ev Event
 		if json.Unmarshal(m.Data, &ev) != nil || ev.Type != "connected" || ev.Replica == b.replica {
 			return
@@ -169,15 +190,24 @@ func tokens(id *agentv1.Identity) string {
 	return strings.Join([]string{id.GetFleet(), id.GetSite(), part(id.GetCluster()), part(id.GetNode())}, ".")
 }
 
-// SubjectTo is where hub components send frames for an agent.
+// SubjectTo is where hub components send frames for an agent (default
+// namespace).
 func SubjectTo(id *agentv1.Identity) string { return ToPrefix + "." + tokens(id) }
+
+// SubjectTo is where frames for an agent go on this bus (its namespace).
+func (b *Bus) SubjectTo(id *agentv1.Identity) string { return b.toPrefix + "." + tokens(id) }
+
+// EventSubject is where this bus publishes an agent's events of a type.
+func (b *Bus) EventSubject(id *agentv1.Identity, typ string) string {
+	return b.eventsPrefix + "." + tokens(id) + "." + typ
+}
 
 // Connected implements gateway.Events.
 func (b *Bus) Connected(ctx context.Context, c gateway.Conn) {
 	key := tokens(c.Identity)
 	// Subscribe before advertising the route, so a frame sent as soon as the
 	// route appears isn't lost.
-	sub, err := b.nc.Subscribe(SubjectTo(c.Identity), func(m *nats.Msg) { b.forward(c.Identity, key, m) }) //nolint:contextcheck // runs long after Connected returns, so it uses the bus context, not the caller's
+	sub, err := b.nc.Subscribe(b.SubjectTo(c.Identity), func(m *nats.Msg) { b.forward(c.Identity, key, m) }) //nolint:contextcheck // runs long after Connected returns, so it uses the bus context, not the caller's
 	if err != nil {
 		b.log.WarnContext(ctx, "subscribing for agent frames failed", "agent", key, "err", err)
 	} else {
@@ -246,7 +276,7 @@ func (b *Bus) publish(ctx context.Context, c gateway.Conn, typ, reason string) {
 	}
 	data, err := json.Marshal(ev)
 	if err == nil {
-		err = b.nc.Publish(EventsPrefix+"."+tokens(c.Identity)+"."+typ, data)
+		err = b.nc.Publish(b.EventSubject(c.Identity, typ), data)
 	}
 	if err != nil {
 		b.log.WarnContext(ctx, "publishing agent event failed", "type", typ, "err", err)
@@ -261,4 +291,220 @@ func (b *Bus) Lookup(ctx context.Context, id *agentv1.Identity) (Route, error) {
 	}
 	var r Route
 	return r, json.Unmarshal(entry.Value(), &r)
+}
+
+// Option configures Connect.
+type Option func(*options)
+
+type options struct{ namespace string }
+
+var namespaceRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$`)
+
+// Namespace keeps this hub apart from other hubs (or test runs) sharing the
+// NATS server: every subject moves under bp.ns.<ns> (events, to-agent,
+// state), and the bucket and stream get a -<ns> suffix. Empty uses the
+// default names.
+func Namespace(ns string) Option { return func(o *options) { o.namespace = ns } }
+
+// Agent state stream (#26, ADR-0010).
+const (
+	// StateStream holds agents' state frames until an ingest worker applies them.
+	StateStream = "AGENT_STATE"
+	// StatePrefix is the subject prefix: bp.state.<fleet>.<site>.<cluster|_>.<node|_>.
+	StatePrefix    = "bp.state"
+	ingestConsumer = "ingest"
+	modeHeader     = "Bp-Mode"
+	publishTimeout = 10 * time.Second
+	maxPerAgent    = 512
+	handleTimeout  = 30 * time.Second
+)
+
+// ErrNotConnected means the hub has no NATS connection right now.
+var ErrNotConnected = errors.New("not connected to NATS")
+
+// MaxPayload is the largest message NATS accepts (the server's max_payload).
+func (b *Bus) MaxPayload() int64 { return b.nc.MaxPayload() }
+
+// StateHandler applies one state frame; attempt counts deliveries from 1.
+type StateHandler func(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, f *agentv1.Frame, attempt int) ingest.Outcome
+
+// PublishState puts a state frame (heartbeat, snapshot chunk, delta) on the
+// AGENT_STATE stream. It waits for JetStream's acknowledgement, so a full or
+// unavailable stream pushes back on the agent's read loop instead of
+// silently dropping state.
+func (b *Bus) PublishState(ctx context.Context, c gateway.Conn, f *agentv1.Frame) error {
+	if !b.nc.IsConnected() {
+		return ErrNotConnected // fail fast during a NATS outage
+	}
+	data, err := proto.Marshal(f)
+	if err != nil {
+		return fmt.Errorf("encoding state frame: %w", err)
+	}
+	pctx, cancel := context.WithTimeout(ctx, publishTimeout)
+	defer cancel()
+	msg := &nats.Msg{Subject: b.statePrefix + "." + tokens(c.Identity), Data: data, Header: nats.Header{}}
+	msg.Header.Set(modeHeader, c.Mode.String())
+	// While this agent's subject is full (ingest hasn't caught up with it),
+	// wait and retry: the tunnel's frame queue then fills and the gateway
+	// slows the agent down, instead of losing frames.
+	wait := 50 * time.Millisecond
+	for {
+		if _, err = b.js.PublishMsg(pctx, msg); err == nil {
+			return nil
+		}
+		if !subjectFull(err) {
+			return fmt.Errorf("publishing agent state: %w", err)
+		}
+		select {
+		case <-pctx.Done():
+			return fmt.Errorf("publishing agent state: the agent's stream subject stayed full: %w", err)
+		case <-time.After(wait):
+			wait = min(2*wait, time.Second)
+		}
+	}
+}
+
+// errCodeStreamStoreFailed is nats-server's JSStreamStoreFailedF (not
+// exported by nats.go).
+const errCodeStreamStoreFailed jetstream.ErrorCode = 10077
+
+// subjectFull reports whether a publish was refused because the subject
+// reached MaxMsgsPerSubject. The server reports it as the generic store
+// failure (err_code 10077), so the description tells it apart.
+func subjectFull(err error) bool {
+	var api *jetstream.APIError
+	return errors.As(err, &api) && api.ErrorCode == errCodeStreamStoreFailed &&
+		strings.Contains(api.Description, "maximum messages per subject")
+}
+
+// ensureState creates or updates the stream and the shared ingest consumer.
+func (b *Bus) ensureState(ctx context.Context) (jetstream.Consumer, error) {
+	if _, err := b.js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
+		Name: b.stateStream, Description: "agent state frames waiting for ingest (ADR-0010)",
+		Subjects: []string{b.statePrefix + ".>"}, Retention: jetstream.WorkQueuePolicy,
+		Storage: jetstream.FileStorage, MaxAge: 24 * time.Hour, MaxBytes: 1 << 30, Discard: jetstream.DiscardNew,
+		// Per agent: a full subject refuses only that agent's frames, so one
+		// agent can't fill the stream for everyone.
+		MaxMsgsPerSubject: maxPerAgent, DiscardNewPerSubject: true,
+	}); err != nil {
+		return nil, fmt.Errorf("creating %s stream: %w", b.stateStream, err)
+	}
+	cons, err := b.js.CreateOrUpdateConsumer(ctx, b.stateStream, jetstream.ConsumerConfig{
+		Durable: ingestConsumer, Description: "hub ingest workers (every replica)",
+		AckPolicy: jetstream.AckExplicitPolicy, AckWait: handleTimeout + 5*time.Second, MaxAckPending: 4096,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("creating ingest consumer: %w", err)
+	}
+	return cons, nil
+}
+
+// ConsumeState runs workers that apply state frames from the stream until
+// ctx ends. Every replica runs them on the same durable consumer, so each
+// frame is handled once; per-agent ordering is the store's job (ADR-0010).
+func (b *Bus) ConsumeState(ctx context.Context, workers int, h StateHandler) error {
+	cons, err := b.ensureState(ctx)
+	if err != nil {
+		return err
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	var started []jetstream.ConsumeContext
+	defer func() {
+		for _, cc := range started {
+			cc.Stop()
+		}
+	}()
+	for range workers {
+		// One message per worker at a time: AckWait then measures handling,
+		// not time queued in a client buffer, and replicas share the work.
+		cc, cErr := cons.Consume(func(m jetstream.Msg) { b.handleState(ctx, m, h) }, jetstream.PullMaxMessages(1))
+		if cErr != nil {
+			return fmt.Errorf("starting ingest worker: %w", cErr)
+		}
+		started = append(started, cc)
+	}
+	<-ctx.Done()
+	return nil
+}
+
+// handleState decodes one message, applies it and acknowledges accordingly.
+// An in-flight frame interrupted by shutdown is redelivered to another worker.
+func (b *Bus) handleState(ctx context.Context, m jetstream.Msg, h StateHandler) {
+	ctx, cancel := context.WithTimeout(ctx, handleTimeout)
+	defer cancel()
+	id, ok := identityFromSubject(b.statePrefix, m.Subject())
+	f := &agentv1.Frame{}
+	if !ok || proto.Unmarshal(m.Data(), f) != nil {
+		b.log.WarnContext(ctx, "discarding malformed agent state message", "subject", m.Subject())
+		_ = m.Term()
+		return
+	}
+	_ = m.InProgress() // restart AckWait now that handling starts
+	mode := agentv1.AgentMode(agentv1.AgentMode_value[m.Headers().Get(modeHeader)])
+	attempt := 1
+	if meta, mErr := m.Metadata(); mErr == nil {
+		attempt = int(meta.NumDelivered) //nolint:gosec // delivery counts are small
+	}
+	switch h(ctx, id, mode, f, attempt) {
+	case ingest.Retry:
+		_ = m.NakWithDelay(retryDelay(attempt))
+	case ingest.Drop:
+		_ = m.Term()
+	default:
+		_ = m.Ack()
+	}
+}
+
+// retryDelay backs off redeliveries: 1s, 2s, 4s ... up to 30s.
+func retryDelay(attempt int) time.Duration {
+	d := time.Second
+	for i := 1; i < attempt && d < 30*time.Second; i++ {
+		d *= 2
+	}
+	return min(d, 30*time.Second)
+}
+
+// identityFromSubject parses <prefix>.<fleet>.<site>.<cluster|_>.<node|_>.
+func identityFromSubject(prefix, subject string) (*agentv1.Identity, bool) {
+	rest, found := strings.CutPrefix(subject, prefix+".")
+	parts := strings.Split(rest, ".")
+	if !found || len(parts) != 4 {
+		return nil, false
+	}
+	un := func(s string) string {
+		if s == "_" {
+			return ""
+		}
+		return s
+	}
+	return &agentv1.Identity{Fleet: parts[0], Site: parts[1], Cluster: un(parts[2]), Node: un(parts[3])}, true
+}
+
+// StateLag is how many state frames wait for ingest (pending plus being
+// handled), for the lag metric.
+func (b *Bus) StateLag(ctx context.Context) (uint64, error) {
+	cons, err := b.js.Consumer(ctx, b.stateStream, ingestConsumer)
+	if err != nil {
+		return 0, fmt.Errorf("ingest consumer: %w", err)
+	}
+	info, err := cons.Info(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("ingest consumer info: %w", err)
+	}
+	return info.NumPending + uint64(info.NumAckPending), nil //nolint:gosec // non-negative count
+}
+
+// SendTo delivers a frame to an agent through whichever replica holds its
+// tunnel (bp.agent.to.<identity>). Delivery is best effort.
+func (b *Bus) SendTo(id *agentv1.Identity, f *agentv1.Frame) error {
+	data, err := proto.Marshal(f)
+	if err != nil {
+		return fmt.Errorf("encoding frame: %w", err)
+	}
+	if err = b.nc.Publish(b.SubjectTo(id), data); err != nil {
+		return fmt.Errorf("sending frame to agent: %w", err)
+	}
+	return nil
 }

@@ -87,7 +87,7 @@ type harness struct {
 	roots  *x509.CertPool
 }
 
-func newHarness(t *testing.T, heartbeat time.Duration) *harness {
+func newHarness(t *testing.T, heartbeat time.Duration, tweak ...func(*Config)) *harness {
 	t.Helper()
 	root, err := pki.NewRootCA("root", pki.RootValidity, time.Now())
 	if err != nil {
@@ -101,10 +101,14 @@ func newHarness(t *testing.T, heartbeat time.Duration) *harness {
 		t: t, ca: ca, dir: &fakeDir{keys: map[string]string{}, revoked: map[string]bool{}},
 		events: &recEvents{done: make(chan string, 8)}, frames: make(chan *agentv1.Frame, 8),
 	}
-	h.gw = New(Config{
+	cfg := Config{
 		Anchor: ca.Cert, Directory: h.dir, Events: h.events, Heartbeat: heartbeat, Revalidate: time.Hour,
 		OnFrame: func(_ context.Context, _ Conn, f *agentv1.Frame) { h.frames <- f },
-	})
+	}
+	for _, fn := range tweak {
+		fn(&cfg)
+	}
+	h.gw = New(cfg)
 	key, err := pki.NewKey()
 	if err != nil {
 		t.Fatal(err)
@@ -262,16 +266,19 @@ func TestTunnelLifecycle(t *testing.T) {
 	c := h.connect(ctx, a)
 	waitFor(t, func() bool { return h.gw.Connections() == 1 })
 
-	// Heartbeats are consumed; other frames reach the handler.
+	// Every frame after Hello reaches the handler, heartbeats included (they
+	// carry the state hash).
 	c.send(ctx, t, &agentv1.Frame{Body: &agentv1.Frame_Heartbeat{Heartbeat: &agentv1.Heartbeat{Generation: 1}}})
 	c.send(ctx, t, &agentv1.Frame{Body: &agentv1.Frame_Ack{Ack: &agentv1.Ack{Seq: 1}}})
-	select {
-	case f := <-h.frames:
-		if f.GetAck() == nil {
-			t.Fatalf("unexpected frame %v", f)
+	for _, want := range []string{"heartbeat", "ack"} {
+		select {
+		case f := <-h.frames:
+			if (want == "heartbeat" && f.GetHeartbeat() == nil) || (want == "ack" && f.GetAck() == nil) {
+				t.Fatalf("got %v, want a %s", f, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s not delivered", want)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("frame not delivered")
 	}
 
 	// The hub can send to the agent; frames carry the agent's identity.
@@ -532,5 +539,129 @@ func TestCloseAllShutsDown(t *testing.T) {
 	// New tunnels are refused once shutdown has started.
 	if _, code, err := h.dial(ctx, &a); err == nil || code != http.StatusServiceUnavailable {
 		t.Fatalf("connect during shutdown: %v %d", err, code)
+	}
+}
+
+func TestRateLimitClosesTunnel(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	// Rate 1/s with no burst and a 1s heartbeat (pauses of up to 500ms):
+	// the second frame would need a 1s pause, so the tunnel is closed.
+	// (Within maxPause, the gateway only slows the agent: see below.)
+	h := newHarness(t, time.Second, func(c *Config) { c.FrameRate, c.FrameBurst = 1, 1 })
+	a := h.newAgent(h.ca, "pi-1", true)
+	c := h.connect(ctx, a)
+	for range 3 {
+		c.send(ctx, t, &agentv1.Frame{Body: &agentv1.Frame_Ack{Ack: &agentv1.Ack{Seq: 1}}})
+	}
+	for { // read (completing the close handshake) until the hub closes
+		if _, err := c.recv(ctx); err != nil {
+			if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+				t.Fatalf("close status: %v", err)
+			}
+			break
+		}
+	}
+	select {
+	case reason := <-h.events.done:
+		if !strings.Contains(reason, "rate limit") {
+			t.Fatalf("closed for %q", reason)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("flooding agent not closed")
+	}
+}
+
+func TestFullFrameQueueDropsFrames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	release := make(chan struct{})
+	h := newHarness(t, time.Minute, func(c *Config) {
+		c.FrameQueue = 1
+		c.OnFrame = func(context.Context, Conn, *agentv1.Frame) { <-release } // a stuck handler
+	})
+	a := h.newAgent(h.ca, "pi-1", true)
+	c := h.connect(ctx, a)
+	for range 10 {
+		c.send(ctx, t, &agentv1.Frame{Body: &agentv1.Frame_Ack{Ack: &agentv1.Ack{Seq: 1}}})
+	}
+	// The read loop keeps reading (no back-pressure on pongs); extra frames are dropped.
+	waitFor(t, func() bool { return h.gw.DroppedFrames() >= 8 })
+	if h.gw.Connections() != 1 {
+		t.Fatal("tunnel closed although only the handler was slow")
+	}
+	close(release)
+}
+
+func TestRateLimitPausesInsteadOfClosing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t, time.Minute, func(c *Config) { c.FrameRate, c.FrameBurst = 20, 2 })
+	a := h.newAgent(h.ca, "pi-1", true)
+	c := h.connect(ctx, a)
+	start := time.Now()
+	for range 8 {
+		c.send(ctx, t, &agentv1.Frame{Body: &agentv1.Frame_Ack{Ack: &agentv1.Ack{Seq: 1}}})
+	}
+	for range 8 { // all delivered, paced at 20/s after the burst of 2
+		select {
+		case <-h.frames:
+		case <-time.After(5 * time.Second):
+			t.Fatal("frame not delivered")
+		}
+	}
+	if d := time.Since(start); d < 250*time.Millisecond {
+		t.Fatalf("8 frames at 20/s (burst 2) took only %v", d)
+	}
+	if h.gw.Connections() != 1 {
+		t.Fatal("a briefly busy agent was disconnected")
+	}
+}
+
+func TestBucket(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(0, 0)
+	b := newBucket(2, 4, now)
+	for i := range 4 {
+		if d := b.wait(1, now); d != 0 {
+			t.Fatalf("frame %d within the burst paused %v", i, d)
+		}
+	}
+	if d := b.wait(1, now); d != 500*time.Millisecond {
+		t.Fatalf("beyond the burst: pause %v, want 500ms", d)
+	}
+	if d := b.wait(1, now.Add(time.Second)); d != 0 { // refilled at 2/s, debt repaid
+		t.Fatalf("after a second: pause %v", d)
+	}
+	if d := newBucket(0, 0, now).wait(1e9, now); d != 0 {
+		t.Fatal("rate 0 should be unlimited")
+	}
+}
+
+func TestBusyTunnelNotDeclaredDead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t, 50*time.Millisecond)
+	a := h.newAgent(h.ca, "pi-1", true)
+	c := h.connect(ctx, a) // never reads again, so pongs are never sent
+	// While frames keep arriving, missed pongs don't count: the agent is
+	// alive, its pongs are just queued behind data.
+	end := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(end) {
+		c.send(ctx, t, &agentv1.Frame{Body: &agentv1.Frame_Ack{Ack: &agentv1.Ack{Seq: 1}}})
+		<-h.frames
+		time.Sleep(20 * time.Millisecond)
+	}
+	if h.gw.Connections() != 1 {
+		t.Fatal("a tunnel still sending frames was declared dead")
+	}
+	// Once it goes quiet as well, it is dead.
+	select {
+	case reason := <-h.events.done:
+		if !strings.Contains(reason, "missed pongs") {
+			t.Fatalf("closed for %q", reason)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("silent tunnel not detected")
 	}
 }

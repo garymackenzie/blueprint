@@ -64,6 +64,14 @@ type Tunnel struct {
 	NATSURL string
 	// ReplicaID names this replica in the routing table (default: hostname).
 	ReplicaID string
+	// NATSNamespace keeps this hub's agent state stream apart from others
+	// sharing the NATS server (empty: the default stream).
+	NATSNamespace string
+	// IngestWorkers is how many workers per replica apply agent state from
+	// NATS (ADR-0010).
+	IngestWorkers int
+	// HistoryMonths is how many months of observed-state history are kept.
+	HistoryMonths int
 }
 
 // Load parses args (without the program name) using getenv for BP_* defaults.
@@ -110,6 +118,12 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	tunnelRevalidate := envOr("BP_TUNNEL_REVALIDATE", "5m")
 	fs.StringVar(&tunnelRevalidate, "tunnel-revalidate", tunnelRevalidate, "how often open tunnels are re-checked for revocation [BP_TUNNEL_REVALIDATE]")
 
+	fs.StringVar(&c.Tunnel.NATSNamespace, "nats-namespace", envOr("BP_NATS_NAMESPACE", ""), "separate agent state stream for hubs sharing a NATS server [BP_NATS_NAMESPACE]")
+	ingestWorkers := envOr("BP_INGEST_WORKERS", "8")
+	fs.StringVar(&ingestWorkers, "ingest-workers", ingestWorkers, "workers per replica applying agent state from NATS [BP_INGEST_WORKERS]")
+	historyMonths := envOr("BP_HISTORY_MONTHS", "3")
+	fs.StringVar(&historyMonths, "history-months", historyMonths, "months of observed-state history to keep [BP_HISTORY_MONTHS]")
+
 	maxOffline := envOr("BP_MAX_OFFLINE", "2160h")
 	fs.StringVar(&maxOffline, "max-offline", maxOffline, "how long after expiry an agent may still renew, e.g. 8760h for ships [BP_MAX_OFFLINE]")
 
@@ -137,6 +151,14 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	}{"tunnel heartbeat": {tunnelHeartbeat, &c.Tunnel.Heartbeat}, "tunnel revalidate": {tunnelRevalidate, &c.Tunnel.Revalidate}} {
 		if *v.dst, err = time.ParseDuration(v.raw); err != nil || *v.dst <= 0 {
 			return Config{}, fmt.Errorf("%w: %s %q must be a positive duration", ErrInvalid, name, v.raw)
+		}
+	}
+	for name, v := range map[string]struct {
+		raw string
+		dst *int
+	}{"ingest workers": {ingestWorkers, &c.Tunnel.IngestWorkers}, "history months": {historyMonths, &c.Tunnel.HistoryMonths}} {
+		if *v.dst, err = strconv.Atoi(v.raw); err != nil || *v.dst < 1 {
+			return Config{}, fmt.Errorf("%w: %s %q must be a positive number", ErrInvalid, name, v.raw)
 		}
 	}
 	if c.MaxOffline, err = time.ParseDuration(maxOffline); err != nil || c.MaxOffline <= 0 {

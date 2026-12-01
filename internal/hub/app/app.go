@@ -100,10 +100,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	if tunnel != nil {
-		gw := tunnel.gw
-		reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
-			Name: "bp_hub_tunnels", Help: "Agent tunnels open on this replica.",
-		}, func() float64 { return float64(gw.Connections()) }))
+		reg.MustRegister(tunnel.collectors()...)
 	}
 
 	srv := &http.Server{
