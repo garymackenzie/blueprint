@@ -127,7 +127,10 @@ func (a *Agent) seedCluster(s *Site) {
 			"image": "registry.example.com/retail/" + app + "@sha256:" + fmt.Sprintf("%064x", a.rng.Uint64()), "replicas": 2,
 		})
 		for i := range 2 {
-			a.put(agentv1.Layer_LAYER_WORKLOADS, "v1", "Pod", "retail", fmt.Sprintf("%s-%d", app, i), map[string]any{"phase": "Running", "restartCount": 0})
+			a.put(agentv1.Layer_LAYER_WORKLOADS, "v1", "Pod", "retail", fmt.Sprintf("%s-%d", app, i), map[string]any{
+				"spec":   map[string]any{"containers": []map[string]string{{"name": app, "image": "registry.example.com/retail/" + app}}},
+				"status": map[string]any{"phase": "Running", "restartCount": 0},
+			})
 		}
 	}
 }
@@ -259,8 +262,13 @@ func (a *Agent) Tick() *agentv1.Frame {
 	if err := json.Unmarshal(r.GetJson(), &body); err != nil || body == nil {
 		return nil // not a JSON object (can't happen for generated pods); skip rather than corrupt it
 	}
-	restarts, _ := body["restartCount"].(float64)
-	body["restartCount"] = restarts + 1
+	status, _ := body["status"].(map[string]any)
+	if status == nil {
+		status = map[string]any{}
+		body["status"] = status
+	}
+	restarts, _ := status["restartCount"].(float64)
+	status["restartCount"] = restarts + 1
 	k := r.GetKey()
 	a.put(k.GetLayer(), k.GetApiVersion(), k.GetKind(), k.GetNamespace(), k.GetName(), body)
 	return a.delta(agentv1.Change_OP_UPSERT, a.resources[keyString(k)])
