@@ -11,6 +11,7 @@ import (
 	"time"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/hub/rbac"
 	"github.com/garymackenzie/blueprint/internal/hub/registration"
 	"github.com/garymackenzie/blueprint/internal/pki"
 	"github.com/garymackenzie/blueprint/internal/protocol"
@@ -444,7 +445,10 @@ func registerRegistrationRoutes(o Options, route func(string, http.Handler)) {
 	route("POST /v1/register/certificate", http.HandlerFunc(h.certificate))
 	route("POST /v1/renew", http.HandlerFunc(h.renew))
 
-	admin := func(pattern string, f http.HandlerFunc) { route(pattern, requireAuth(o, f)) }
+	// Registration isn't fleet-scoped yet: all-fleets admins only (ADR-0014).
+	admin := func(pattern string, f http.HandlerFunc) {
+		route(pattern, requireRole(o, rbac.Admin, requireAllFleets(f)))
+	}
 	admin("POST /api/v1/registration-tokens", h.createToken)
 	admin("DELETE /api/v1/registration-tokens/{id}", h.revokeToken)
 	admin("GET /api/v1/registrations", h.list)

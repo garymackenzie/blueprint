@@ -249,3 +249,45 @@ func TestAgentsRevoke(t *testing.T) {
 		t.Fatalf("bad flag: %d", code)
 	}
 }
+
+func TestAPITokenCommands(t *testing.T) {
+	t.Parallel()
+	hub := &fakeHub{code: http.StatusCreated, reply: `{"id":"0123456789abcdef","name":"ci","role":"viewer","fleets":["edge"],"token":"bpt_0123456789abcdef.secret","expires_at":"2027-01-01T00:00:00Z"}`}
+	code, out, _ := runBP(t, hub, "api-token", "create", "--name", "ci", "--fleet", "edge, lab", "--expires-in", "720h")
+	if code != 0 || hub.path != "/api/v1/api-tokens" || !strings.Contains(hub.body, `"fleets":["edge","lab"]`) || !strings.Contains(hub.body, `"role":"viewer"`) ||
+		!strings.Contains(out, "bpt_0123456789abcdef.secret") || !strings.Contains(out, "fleets: edge") {
+		t.Fatalf("create: %d %q %q", code, hub.body, out)
+	}
+	if c, _, _ := runBP(t, hub, "api-token", "create"); c != 2 {
+		t.Errorf("create without --name: %d", c)
+	}
+	hub = &fakeHub{reply: `{"tokens":[{"id":"a","name":"ci","role":"viewer","fleets":[],"created_by":"x","created_at":"2026-01-01T00:00:00Z"},
+		{"id":"b","name":"old","role":"admin","fleets":["edge"],"revoked_at":"2026-01-02T00:00:00Z","created_at":"2026-01-01T00:00:00Z"},
+		{"id":"c","name":"exp","role":"viewer","fleets":[],"expires_at":"2020-01-02T00:00:00Z","created_at":"2020-01-01T00:00:00Z"}]}`}
+	code, out, _ = runBP(t, hub, "api-token", "list")
+	if code != 0 || !strings.Contains(out, "revoked") || !strings.Contains(out, "expired") || !strings.Contains(out, "active") || !strings.Contains(out, "all") {
+		t.Fatalf("list: %d %q", code, out)
+	}
+	hub = &fakeHub{code: http.StatusNoContent}
+	if code, out, _ := runBP(t, hub, "api-token", "revoke", "abc"); code != 0 || hub.method != http.MethodDelete || hub.path != "/api/v1/api-tokens/abc" || !strings.Contains(out, "revoked") {
+		t.Fatalf("revoke: %d %s %s %q", code, hub.method, hub.path, out)
+	}
+	if code, _, _ := runBP(t, hub, "api-token", "revoke"); code != 2 {
+		t.Errorf("revoke without ID: %d", code)
+	}
+	hub = &fakeHub{reply: `{"name":"gary","role":"admin","fleets":[]}`}
+	if code, out, _ := runBP(t, hub, "whoami"); code != 0 || !strings.Contains(out, "gary (admin, fleets: all)") {
+		t.Fatalf("whoami: %d %q", code, out)
+	}
+	for _, args := range [][]string{{"api-token", "list", "x"}, {"whoami", "x"}} {
+		if code, _, _ := runBP(t, hub, args...); code != 2 {
+			t.Errorf("%v: %d", args, code)
+		}
+	}
+	hub = &fakeHub{code: http.StatusForbidden, reply: `{"error":"forbidden"}`}
+	for _, args := range [][]string{{"api-token", "create", "--name", "x"}, {"api-token", "list"}, {"api-token", "revoke", "x"}, {"whoami"}} {
+		if code, _, _ := runBP(t, hub, args...); code != 1 {
+			t.Errorf("%v with hub refusing: %d", args, code)
+		}
+	}
+}

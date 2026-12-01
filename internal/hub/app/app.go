@@ -20,6 +20,7 @@ import (
 
 	"github.com/garymackenzie/blueprint/internal/hub/ca"
 	"github.com/garymackenzie/blueprint/internal/hub/config"
+	"github.com/garymackenzie/blueprint/internal/hub/rbac"
 	"github.com/garymackenzie/blueprint/internal/hub/registration"
 	"github.com/garymackenzie/blueprint/internal/hub/server"
 	"github.com/garymackenzie/blueprint/internal/hub/servertls"
@@ -67,10 +68,11 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	}
 	log.InfoContext(ctx, "database ready", "migrations_applied", applied, "schema_version", len(migs))
 
-	var auth server.Authenticator = server.DenyAll{}
+	tokens := &store.APITokens{Pool: pool}
+	auth := server.Chain{server.TokenAuth{Store: tokens}}
 	if cfg.DevAPIToken != "" {
 		log.WarnContext(ctx, "development API token enabled; do not use in production")
-		auth = server.StaticToken{Token: cfg.DevAPIToken}
+		auth = append(server.Chain{server.StaticToken{Token: cfg.DevAPIToken}}, auth...)
 	}
 
 	registrar, authority, err := newRegistrar(ctx, cfg, log, pool)
@@ -110,6 +112,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 			Auth:      auth,
 			Readiness: map[string]server.ReadinessCheck{"postgres": pool.Ping},
 			Registrar: registrar,
+			Tokens:    tokens,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -171,4 +174,30 @@ func newRegistrar(ctx context.Context, cfg config.Config, log *slog.Logger, pool
 	return &registration.Service{
 		Store: &store.Registrations{Pool: pool}, CA: authority, Lab: cfg.AutoApprove, MaxOffline: cfg.MaxOffline,
 	}, authority, nil
+}
+
+// CreateAdminToken creates an operator API token straight in the database
+// (bp-hub admin-token create): how the first admin gets in. It migrates the
+// schema first, so it works before the hub has ever started.
+func CreateAdminToken(ctx context.Context, databaseURL, name string, grant rbac.Grant, expiresIn time.Duration) (string, rbac.Token, error) {
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		return "", rbac.Token{}, fmt.Errorf("connecting to the database: %w", err)
+	}
+	defer pool.Close()
+	migs, err := store.Migrations()
+	if err != nil {
+		return "", rbac.Token{}, err
+	}
+	if _, err = store.Migrate(ctx, pool, migs); err != nil {
+		return "", rbac.Token{}, fmt.Errorf("migrating database: %w", err)
+	}
+	raw, t, err := server.IssueToken(name, grant, expiresIn, "bp-hub admin-token", time.Now())
+	if err != nil {
+		return "", rbac.Token{}, err
+	}
+	if err := (&store.APITokens{Pool: pool}).Create(ctx, t); err != nil {
+		return "", rbac.Token{}, err
+	}
+	return raw, t, nil
 }

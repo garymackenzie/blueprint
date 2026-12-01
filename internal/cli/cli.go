@@ -40,6 +40,13 @@ Machine registration (ADR-0008):
   bp agents revoke --fleet F --site S       stop an agent renewing; frees its identity
          [--cluster C] [--node N]             for a replacement machine
 
+Access (ADR-0014; the first admin token: bp-hub admin-token create):
+  bp api-token create --name N              create an API token for a person or tool
+         [--role viewer|operator|approver|admin] [--fleet F,G] [--expires-in 720h]
+  bp api-token list
+  bp api-token revoke ID
+  bp whoami                                 who the current token belongs to
+
 Other:
   bp version
 
@@ -122,6 +129,14 @@ func run(ctx context.Context, args []string, stdout io.Writer, getenv func(strin
 		return agentsRevoke(e, rest[2:])
 	case cmd == "inventory" && sub == "import":
 		return inventoryImport(e, rest[2:])
+	case cmd == "api-token" && sub == "create":
+		return apiTokenCreate(e, rest[2:])
+	case cmd == "api-token" && sub == "list":
+		return apiTokenList(e, rest[2:])
+	case cmd == "api-token" && sub == "revoke":
+		return apiTokenRevoke(e, rest[2:])
+	case cmd == "whoami":
+		return whoami(e, rest[1:])
 	default:
 		return fmt.Errorf("%w: unknown command %q", ErrUsage, strings.TrimSpace(cmd+" "+sub))
 	}
