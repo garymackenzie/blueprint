@@ -30,6 +30,7 @@ internal/hub/ingest                    85
 internal/agent/envelope                90
 internal/agent/policy                  90
 internal/agent/tunnel                  75
+internal/agent/observe                 90
 internal/hub/gateway                   75
 # Default for any other package that has tests:
 *                                      60

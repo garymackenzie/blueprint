@@ -1,0 +1,288 @@
+package observe
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/protocol"
+)
+
+func kind(t *testing.T, name string) Kind {
+	t.Helper()
+	for _, k := range DefaultKinds() {
+		if k.Kind == name {
+			return k
+		}
+	}
+	t.Fatalf("no kind %s", name)
+	return Kind{}
+}
+
+func decode(t *testing.T, s string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(s), &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func body(t *testing.T, r *agentv1.Resource) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(r.GetJson(), &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+const pod = `{
+  "apiVersion": "v1", "kind": "Pod",
+  "metadata": {
+    "name": "till", "namespace": "shop", "uid": "u1", "resourceVersion": "100",
+    "labels": {"app": "till"},
+    "annotations": {"kubectl.kubernetes.io/last-applied-configuration": "{\"spec\":{\"env\":\"hunter2\"}}", "team": "pos"},
+    "managedFields": [{"manager": "kubectl"}],
+    "ownerReferences": [{"kind": "ReplicaSet", "name": "till-abc", "uid": "x", "controller": true}]
+  },
+  "spec": {
+    "nodeName": "n1", "serviceAccountName": "till", "hostNetwork": false,
+    "containers": [{
+      "name": "app", "image": "registry/till:1.2", "resources": {"limits": {"memory": "64Mi"}},
+      "securityContext": {"privileged": false},
+      "env": [{"name": "DB_PASSWORD", "value": "hunter2"}, {"name": "DB_HOST", "valueFrom": {"configMapKeyRef": {"name": "db", "key": "host"}}}],
+      "args": ["--port=8080", "--api-token=abc123", "--password", "s3cret"],
+      "volumeMounts": [{"name": "data", "mountPath": "/data"}]
+    }]
+  },
+  "status": {
+    "phase": "Running", "qosClass": "Burstable", "podIP": "10.0.0.5",
+    "conditions": [{"type": "Ready", "status": "True", "lastProbeTime": null, "lastTransitionTime": "2026-12-01T00:00:00Z"}],
+    "containerStatuses": [{"name": "app", "image": "registry/till:1.2", "imageID": "registry/till@sha256:abc", "ready": true, "restartCount": 2,
+      "state": {"running": {"startedAt": "2026-12-01T00:00:00Z"}}}]
+  }
+}`
+
+func TestPodReportIsTrimmedAndRedacted(t *testing.T) {
+	t.Parallel()
+	k := kind(t, "Pod")
+	r, err := k.Report(decode(t, pod))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKey := &agentv1.ResourceKey{Layer: agentv1.Layer_LAYER_WORKLOADS, ApiVersion: "v1", Kind: "Pod", Namespace: "shop", Name: "till"}
+	if protocol.ResourceKeyString(r.GetKey()) != protocol.ResourceKeyString(wantKey) {
+		t.Fatalf("key %v", r.GetKey())
+	}
+	raw := string(r.GetJson())
+	for _, leak := range []string{"hunter2", "abc123", "s3cret", "managedFields", "last-applied", "volumeMounts", "lastTransitionTime"} {
+		if strings.Contains(raw, leak) {
+			t.Errorf("report contains %q: %s", leak, raw)
+		}
+	}
+	got := body(t, r)
+	c := got["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	want := []any{
+		map[string]any{"name": "DB_PASSWORD", "value": Redacted},
+		map[string]any{"name": "DB_HOST", "valueFrom": map[string]any{"configMapKeyRef": map[string]any{"name": "db", "key": "host"}}},
+	}
+	if d := cmp.Diff(want, c["env"]); d != "" {
+		t.Errorf("env (-want +got):\n%s", d)
+	}
+	if d := cmp.Diff([]any{"--port=8080", "--api-token=" + Redacted, "--password", Redacted}, c["args"]); d != "" {
+		t.Errorf("args (-want +got):\n%s", d)
+	}
+	cs := got["status"].(map[string]any)["containerStatuses"].([]any)[0].(map[string]any)
+	if cs["imageID"] != "registry/till@sha256:abc" || cs["restartCount"] != float64(2) || cs["state"] != "running" || cs["ready"] != true {
+		t.Errorf("container status: %v", cs)
+	}
+	meta := got["metadata"].(map[string]any)
+	if d := cmp.Diff(map[string]any{"team": "pos"}, meta["annotations"]); d != "" {
+		t.Errorf("annotations: %s", d)
+	}
+	if d := cmp.Diff([]any{map[string]any{"kind": "ReplicaSet", "name": "till-abc"}}, meta["ownerReferences"]); d != "" {
+		t.Errorf("owners: %s", d)
+	}
+
+	// The version is a content hash: a change Blueprint doesn't report (a
+	// new resourceVersion, a probe timestamp) leaves it alone; a reported
+	// change moves it.
+	again := decode(t, pod)
+	again["metadata"].(map[string]any)["resourceVersion"] = "101"
+	if r2, _ := k.Report(again); r2.GetResourceVersion() != r.GetResourceVersion() {
+		t.Error("unreported change altered the version")
+	}
+	again["status"].(map[string]any)["containerStatuses"].([]any)[0].(map[string]any)["restartCount"] = float64(3)
+	if r3, _ := k.Report(again); r3.GetResourceVersion() == r.GetResourceVersion() {
+		t.Error("restart count change not reflected in the version")
+	}
+}
+
+func TestOtherKinds(t *testing.T) {
+	t.Parallel()
+	// ConfigMaps: data only for the CNI allowlist.
+	cm := kind(t, "ConfigMap")
+	secretish, _ := cm.Report(decode(t, `{"metadata":{"name":"app-config","namespace":"shop"},"data":{"password":"x"}}`))
+	if strings.Contains(string(secretish.GetJson()), "password") {
+		t.Errorf("non-allowlisted ConfigMap data reported: %s", secretish.GetJson())
+	}
+	cilium, _ := cm.Report(decode(t, `{"metadata":{"name":"cilium-config","namespace":"kube-system"},"data":{"tunnel":"vxlan"}}`))
+	if !strings.Contains(string(cilium.GetJson()), "vxlan") {
+		t.Errorf("CNI config not reported: %s", cilium.GetJson())
+	}
+	// Namespaces are metadata only.
+	ns := kind(t, "Namespace")
+	if !ns.MetadataOnly() || kind(t, "Pod").MetadataOnly() {
+		t.Fatal("metadata-only flags")
+	}
+	r, _ := ns.Report(decode(t, `{"metadata":{"name":"shop","labels":{"tier":"edge"}},"spec":{"finalizers":["kubernetes"]}}`))
+	if d := cmp.Diff(map[string]any{"metadata": map[string]any{"name": "shop", "labels": map[string]any{"tier": "edge"}}}, body(t, r)); d != "" {
+		t.Errorf("namespace: %s", d)
+	}
+	// Workloads keep the template's containers, redacted.
+	dep := kind(t, "Deployment")
+	r, err := dep.Report(decode(t, `{"metadata":{"name":"till","namespace":"shop"},"spec":{"replicas":2,"template":{"metadata":{"labels":{"app":"till"}},"spec":{"containers":[{"name":"app","image":"till:1","env":[{"name":"K","value":"secret"}]}]}}},"status":{"readyReplicas":2,"conditions":[{"type":"Available","status":"True","message":"ok"}]}}`))
+	if err != nil || strings.Contains(string(r.GetJson()), `"secret"`) || !strings.Contains(string(r.GetJson()), `"readyReplicas":2`) {
+		t.Errorf("deployment: %s %v", r.GetJson(), err)
+	}
+	// Nodes, CRDs, HelmCharts (values never reported), StorageClasses.
+	node, _ := kind(t, "Node").Report(decode(t, `{"metadata":{"name":"n1"},"status":{"nodeInfo":{"kubeletVersion":"v1.31.4+k3s1"},"conditions":[{"type":"Ready","status":"True","lastHeartbeatTime":"x"}]}}`))
+	if !strings.Contains(string(node.GetJson()), "v1.31.4+k3s1") || strings.Contains(string(node.GetJson()), "lastHeartbeatTime") {
+		t.Errorf("node: %s", node.GetJson())
+	}
+	crd, _ := kind(t, "CustomResourceDefinition").Report(decode(t, `{"metadata":{"name":"volumes.longhorn.io"},"spec":{"group":"longhorn.io","scope":"Namespaced","names":{"kind":"Volume"},"versions":[{"name":"v1beta2","served":true,"storage":true,"schema":{"big":"x"}}]}}`))
+	if !strings.Contains(string(crd.GetJson()), `"kind":"Volume"`) || strings.Contains(string(crd.GetJson()), "schema") {
+		t.Errorf("crd: %s", crd.GetJson())
+	}
+	hc, _ := kind(t, "HelmChart").Report(decode(t, `{"metadata":{"name":"traefik","namespace":"kube-system"},"spec":{"chart":"traefik","version":"27.0.0","valuesContent":"password: x"}}`))
+	if strings.Contains(string(hc.GetJson()), "password") || !strings.Contains(string(hc.GetJson()), "27.0.0") {
+		t.Errorf("helmchart: %s", hc.GetJson())
+	}
+	sc, _ := kind(t, "StorageClass").Report(decode(t, `{"metadata":{"name":"longhorn"},"provisioner":"driver.longhorn.io","reclaimPolicy":"Delete"}`))
+	if !strings.Contains(string(sc.GetJson()), "driver.longhorn.io") {
+		t.Errorf("storageclass: %s", sc.GetJson())
+	}
+	// An object without a name can't be reported.
+	if _, err = dep.Report(decode(t, `{"metadata":{}}`)); err == nil {
+		t.Error("nameless object reported")
+	}
+	if kind(t, "Pod").APIVersion() != "v1" || dep.APIVersion() != "apps/v1" {
+		t.Error("api versions")
+	}
+}
+
+func res(name, rv string) *agentv1.Resource {
+	return &agentv1.Resource{Key: &agentv1.ResourceKey{Layer: agentv1.Layer_LAYER_WORKLOADS, ApiVersion: "v1", Kind: "Pod", Namespace: "ns", Name: name}, ResourceVersion: rv, Json: []byte(`{}`)}
+}
+
+func TestStateDeltasAndHash(t *testing.T) {
+	t.Parallel()
+	s := NewState()
+	if gen, hash := s.Version(); gen != 0 || len(hash) != 32 {
+		t.Fatalf("empty: %d %x", gen, hash)
+	}
+	if s.Flush() != nil {
+		t.Fatal("delta with nothing pending")
+	}
+	a, b := res("a", "1"), res("b", "1")
+	s.Upsert(a)
+	s.Upsert(b)
+	if s.Upsert(res("a", "1")) {
+		t.Error("same version counted as a change")
+	}
+	// Pending changes aren't in the reported hash until flushed.
+	if gen, hash := s.Version(); gen != 0 || string(hash) != string(protocol.HashOf(nil).Bytes()) {
+		t.Fatal("pending changes leaked into the reported version")
+	}
+	d := s.Flush()
+	if d.GetBaseGeneration() != 0 || d.GetGeneration() != 1 || len(d.GetChanges()) != 2 {
+		t.Fatalf("first delta: %v", d)
+	}
+	if gen, hash := s.Version(); gen != 1 || string(hash) != string(protocol.HashOf([]*agentv1.Resource{a, b}).Bytes()) {
+		t.Fatal("version after flush")
+	}
+	// Changes to one key coalesce: upsert then delete is one delete; a
+	// delete then re-add is one upsert.
+	s.Upsert(res("a", "2"))
+	s.Delete(a.GetKey())
+	s.Delete(b.GetKey())
+	s.Upsert(res("b", "3"))
+	if s.Delete(res("zz", "1").GetKey()) {
+		t.Error("deleting an unknown resource counted as a change")
+	}
+	d = s.Flush()
+	if len(d.GetChanges()) != 2 || d.GetChanges()[0].GetOp() != agentv1.Change_OP_DELETE || d.GetChanges()[1].GetOp() != agentv1.Change_OP_UPSERT {
+		t.Fatalf("coalesced delta: %v", d)
+	}
+	if d.GetChanges()[0].GetResource().GetResourceVersion() != "2" {
+		t.Errorf("delete carries the last version: %v", d.GetChanges()[0])
+	}
+	if gen, hash := s.Version(); gen != 2 || string(hash) != string(protocol.HashOf([]*agentv1.Resource{res("b", "3")}).Bytes()) || s.Len() != 1 {
+		t.Fatal("version after the second delta")
+	}
+}
+
+func TestStateSnapshot(t *testing.T) {
+	t.Parallel()
+	s := NewState()
+	big := strings.Repeat("x", 100<<10) // ~100 KiB each: several chunks
+	var all []*agentv1.Resource
+	for i := range 12 {
+		r := res(string(rune('a'+i)), "1")
+		r.Json = []byte(`{"pad":"` + big + `"}`)
+		all = append(all, r)
+		s.Upsert(r)
+	}
+	// A snapshot folds pending changes in at a new generation.
+	gen, hash, chunks := s.Snapshot()
+	if gen != 1 || string(hash) != string(protocol.HashOf(all).Bytes()) {
+		t.Fatalf("snapshot generation %d / hash", gen)
+	}
+	n := 0
+	for _, c := range chunks {
+		size := 0
+		for _, r := range c {
+			size += len(r.GetJson())
+		}
+		if size > MaxChunkBytes {
+			t.Errorf("chunk of %d bytes", size)
+		}
+		n += len(c)
+	}
+	if n != 12 || len(chunks) < 3 {
+		t.Fatalf("%d resources in %d chunks", n, len(chunks))
+	}
+	if s.Flush() != nil {
+		t.Fatal("changes folded into the snapshot sent again as a delta")
+	}
+	if gen2, _, _ := s.Snapshot(); gen2 != 1 {
+		t.Error("a snapshot with nothing new moved the generation")
+	}
+	if _, _, empty := NewState().Snapshot(); len(empty) != 0 {
+		t.Error("empty state has chunks")
+	}
+}
+
+func TestRedactHelpers(t *testing.T) {
+	t.Parallel()
+	if redactEnv("nope") != nil || redactArgs(42) != nil {
+		t.Error("non-lists")
+	}
+	if got := redactEnv([]any{"bad", map[string]any{"name": "A"}}); len(got.([]any)) != 1 {
+		t.Errorf("env: %v", got)
+	}
+	for _, tc := range []struct{ in, want []any }{
+		{[]any{"--secret-file=/x", 7, "run"}, []any{"--secret-file=" + Redacted, 7, "run"}},
+		{[]any{"--token", "--verbose"}, []any{"--token", "--verbose"}}, // a flag follows: nothing to blank
+		{[]any{"mysecretvalue"}, []any{Redacted}},
+		{[]any{"--token", "abc", "serve"}, []any{"--token", Redacted, "serve"}},
+	} {
+		if d := cmp.Diff(tc.want, redactArgs(tc.in)); d != "" {
+			t.Errorf("%v (-want +got):\n%s", tc.in, d)
+		}
+	}
+}
