@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/garymackenzie/blueprint/internal/hub/config"
+	"github.com/garymackenzie/blueprint/internal/hub/rbac"
 	"github.com/garymackenzie/blueprint/internal/logging"
 )
 
@@ -52,9 +53,9 @@ func TestServeStartsMigratesAndShutsDown(t *testing.T) {
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return 0, err.Error()
+		resp, derr := http.DefaultClient.Do(req)
+		if derr != nil {
+			return 0, derr.Error()
 		}
 		defer func() { _ = resp.Body.Close() }()
 		b, _ := io.ReadAll(resp.Body)
@@ -76,6 +77,23 @@ func TestServeStartsMigratesAndShutsDown(t *testing.T) {
 
 	if code, body := get("/api/v1/version", "it-token"); code != http.StatusOK || !strings.Contains(body, "version") {
 		t.Fatalf("version endpoint: %d %s", code, body)
+	}
+	// An API token made with bp-hub admin-token works against the running hub (ADR-0014).
+	viewer, _, err := CreateAdminToken(context.Background(), dbURL, "it viewer", rbac.Grant{Role: rbac.Viewer}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := get("/api/v1/whoami", viewer); code != http.StatusOK || !strings.Contains(body, `"role":"viewer"`) {
+		t.Fatalf("whoami with an API token: %d %s", code, body)
+	}
+	if code, _ := get("/api/v1/api-tokens", viewer); code != http.StatusForbidden {
+		t.Fatalf("viewer on an admin route: %d", code)
+	}
+	if _, _, err := CreateAdminToken(context.Background(), "postgres://127.0.0.1:1/none?connect_timeout=1", "x", rbac.Grant{Role: rbac.Admin}, 0); err == nil {
+		t.Fatal("CreateAdminToken against no database succeeded")
+	}
+	if _, _, err := CreateAdminToken(context.Background(), dbURL, "", rbac.Grant{Role: rbac.Admin}, 0); err == nil {
+		t.Fatal("CreateAdminToken accepted an empty name")
 	}
 	if code, body := get("/metrics", ""); code != http.StatusOK || !strings.Contains(body, "go_goroutines") {
 		t.Fatalf("metrics endpoint missing runtime collectors: %d", code)

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/garymackenzie/blueprint/internal/hub/rbac"
+
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -118,11 +120,11 @@ func TestAPIAuth(t *testing.T) {
 func TestPrincipalFrom(t *testing.T) {
 	t.Parallel()
 	var seen Principal
-	h := requireAuth(Options{Auth: StaticToken{Token: "t"}}, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	h := requireRole(Options{Auth: StaticToken{Token: "t"}}, rbac.Viewer, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		seen, _ = PrincipalFrom(r.Context())
 	}))
 	do(t, h, http.MethodGet, "/", map[string]string{"Authorization": "Bearer t"})
-	if seen.Name != "dev-token" {
+	if seen.Name != "dev-token" || seen.Grant.Role != rbac.Admin {
 		t.Fatalf("principal = %+v", seen)
 	}
 	if _, ok := PrincipalFrom(context.Background()); ok {

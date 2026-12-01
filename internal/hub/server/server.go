@@ -17,15 +17,20 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/garymackenzie/blueprint/internal/hub/rbac"
 	"github.com/garymackenzie/blueprint/internal/version"
 )
 
 // ReadinessCheck reports whether a dependency (e.g. Postgres) is usable.
 type ReadinessCheck func(ctx context.Context) error
 
-// Principal is an authenticated caller of the /api tree.
+// Principal is an authenticated caller of the /api tree: who, and what they
+// may do (ADR-0014).
 type Principal struct {
-	Name string
+	Name  string
+	Grant rbac.Grant
+	// TokenID is the API token used, if any (empty for the dev token).
+	TokenID string
 }
 
 // Authenticator decides who is calling. It returns ErrUnauthenticated for a
@@ -37,7 +42,7 @@ type Authenticator interface {
 // ErrUnauthenticated means the request carried no valid credential.
 var ErrUnauthenticated = errors.New("unauthenticated")
 
-// DenyAll rejects every request. It is the default until hub RBAC lands (#27).
+// DenyAll rejects every request. It is the default when nothing else is set.
 type DenyAll struct{}
 
 // Authenticate always fails.
@@ -45,7 +50,8 @@ func (DenyAll) Authenticate(*http.Request) (Principal, error) {
 	return Principal{}, ErrUnauthenticated
 }
 
-// StaticToken accepts one bearer token. Development only.
+// StaticToken accepts one bearer token, as an all-fleets admin. Development
+// only.
 type StaticToken struct {
 	Token string
 }
@@ -56,7 +62,7 @@ func (s StaticToken) Authenticate(r *http.Request) (Principal, error) {
 	if !ok || s.Token == "" || subtle.ConstantTimeCompare([]byte(got), []byte(s.Token)) != 1 {
 		return Principal{}, ErrUnauthenticated
 	}
-	return Principal{Name: "dev-token"}, nil
+	return Principal{Name: "dev-token", Grant: rbac.Grant{Role: rbac.Admin}}, nil
 }
 
 // Options configures the handler.
@@ -69,6 +75,8 @@ type Options struct {
 	ReadyTimeout time.Duration
 	// Registrar serves machine registration (ADR-0008). Nil disables the routes.
 	Registrar Registrar
+	// Tokens manages operator API tokens (ADR-0014). Nil disables the routes.
+	Tokens TokenManager
 }
 
 type principalKey struct{}
@@ -115,10 +123,12 @@ func New(o Options) http.Handler {
 	}))
 	route("GET /readyz", readyHandler(o))
 	route("GET /metrics", promhttp.HandlerFor(o.Registry, promhttp.HandlerOpts{}))
-	route("GET /api/v1/version", requireAuth(o, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	route("GET /api/v1/version", requireRole(o, rbac.Viewer, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, version.Get())
 	})))
+	route("GET /api/v1/whoami", requireRole(o, rbac.Viewer, http.HandlerFunc(whoami)))
 	registerRegistrationRoutes(o, route)
+	registerTokenRoutes(o, route)
 
 	return logRequests(o.Logger, mux)
 }
@@ -144,16 +154,51 @@ func readyHandler(o Options) http.Handler {
 	})
 }
 
-func requireAuth(o Options, next http.Handler) http.Handler {
+// requireRole authenticates the caller and requires at least role min.
+func requireRole(o Options, min rbac.Role, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, err := o.Auth.Authenticate(r)
 		if err != nil {
+			if !errors.Is(err, ErrUnauthenticated) {
+				o.Logger.WarnContext(r.Context(), "authenticating request", "err", err)
+			}
 			w.Header().Set("WWW-Authenticate", `Bearer realm="blueprint"`)
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
 			return
 		}
+		if !p.Grant.Allows(min) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden: needs the " + min.String() + " role"})
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
 	})
+}
+
+// requireAllFleets wraps an admin route whose effects aren't scoped to a
+// fleet yet (registration): fleet-scoped callers are refused.
+func requireAllFleets(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if p, _ := PrincipalFrom(r.Context()); !p.Grant.AllFleets() {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden: needs access to all fleets"})
+			return
+		}
+		next(w, r)
+	}
+}
+
+type whoamiJSON struct {
+	Name   string   `json:"name"`
+	Role   string   `json:"role"`
+	Fleets []string `json:"fleets"`
+}
+
+func whoami(w http.ResponseWriter, r *http.Request) {
+	p, _ := PrincipalFrom(r.Context())
+	fleets := p.Grant.Fleets
+	if fleets == nil {
+		fleets = []string{}
+	}
+	writeJSON(w, http.StatusOK, whoamiJSON{Name: p.Name, Role: p.Grant.Role.String(), Fleets: fleets})
 }
 
 type statusRecorder struct {
