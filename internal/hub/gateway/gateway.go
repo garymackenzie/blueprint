@@ -477,6 +477,17 @@ func (g *Gateway) Send(ctx context.Context, id *agentv1.Identity, f *agentv1.Fra
 	return g.send(ctx, t, f)
 }
 
+// Agents lists the tunnels this gateway holds.
+func (g *Gateway) Agents() []Conn {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := make([]Conn, 0, len(g.conns))
+	for _, t := range g.conns {
+		out = append(out, t.info)
+	}
+	return out
+}
+
 // Connected reports whether this gateway holds id's tunnel.
 func (g *Gateway) Connected(id *agentv1.Identity) bool {
 	g.mu.Lock()

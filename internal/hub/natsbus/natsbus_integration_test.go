@@ -488,3 +488,43 @@ func TestMCPRouting(t *testing.T) {
 		t.Fatal("published on a wildcard")
 	}
 }
+
+func TestPolicyChanged(t *testing.T) {
+	url := natsURL(t)
+	ctx := context.Background()
+	log := slog.New(slog.DiscardHandler)
+	suffix := make([]byte, 4)
+	_, _ = rand.Read(suffix)
+	ns := "pol-" + hex.EncodeToString(suffix)
+	a, err := Connect(ctx, url, "a", log, Namespace(ns))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := Connect(ctx, url, "b", log, Namespace(ns))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	got := make(chan string, 2)
+	for _, bus := range []*Bus{a, b} {
+		if err = bus.OnPolicyChanged(func(_ context.Context, fleet string) { got <- fleet }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = a.nc.Flush()
+	_ = b.nc.Flush()
+	if err = a.PublishPolicyChanged("retail"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // every replica hears it, the publisher too
+		select {
+		case f := <-got:
+			if f != "retail" {
+				t.Fatalf("fleet = %q", f)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("policy change not heard on every replica")
+		}
+	}
+}

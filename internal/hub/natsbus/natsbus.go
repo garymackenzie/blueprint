@@ -44,6 +44,9 @@ const (
 	// MCPPrefix is where the replica holding an agent's tunnel publishes the
 	// agent's MCP messages: bp.mcp.reply.<stream_id> (ADR-0016).
 	MCPPrefix = "bp.mcp.reply"
+	// PolicySubject announces a tool-policy change; the message is the fleet
+	// whose agents should get their policy again (ADR-0016).
+	PolicySubject = "bp.policy.changed"
 	// agentHeader carries the agent's identity (as subject tokens), verified
 	// by the gateway holding its tunnel.
 	agentHeader = "Bp-Agent"
@@ -82,11 +85,11 @@ type Bus struct {
 	js jetstream.JetStream
 	// Names, namespaced if a Namespace was given: the routing bucket, the
 	// event and to-agent subject prefixes, the state stream and its subjects.
-	bucket, eventsPrefix, toPrefix, stateStream, statePrefix, mcpPrefix string
-	kv                                                                  jetstream.KeyValue
-	replica                                                             string
-	log                                                                 *slog.Logger
-	gw                                                                  Gateway
+	bucket, eventsPrefix, toPrefix, stateStream, statePrefix, mcpPrefix, policySubject string
+	kv                                                                                 jetstream.KeyValue
+	replica                                                                            string
+	log                                                                                *slog.Logger
+	gw                                                                                 Gateway
 	// ctx is for work started by NATS callbacks (forwarding frames); it ends
 	// at Close.
 	ctx    context.Context
@@ -127,13 +130,14 @@ func Connect(ctx context.Context, url, replica string, log *slog.Logger, opts ..
 	b := &Bus{
 		nc: nc, js: js, replica: replica, log: log, subs: map[string]agentSub{},
 		bucket: Bucket, eventsPrefix: EventsPrefix, toPrefix: ToPrefix, stateStream: StateStream, statePrefix: StatePrefix,
-		mcpPrefix: MCPPrefix,
+		mcpPrefix: MCPPrefix, policySubject: PolicySubject,
 	}
 	if ns := cfg.namespace; ns != "" {
 		// Every name moves under bp.ns.<ns>, outside the default names.
 		b.bucket, b.stateStream = Bucket+"-"+ns, StateStream+"-"+ns
 		b.eventsPrefix, b.toPrefix, b.statePrefix = "bp.ns."+ns+".agent.events", "bp.ns."+ns+".agent.to", "bp.ns."+ns+".state"
 		b.mcpPrefix = "bp.ns." + ns + ".mcp.reply"
+		b.policySubject = "bp.ns." + ns + ".policy.changed"
 	}
 	if b.kv, err = js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
 		Bucket: b.bucket, Description: "agent -> gateway replica holding its tunnel", History: 1,
@@ -593,4 +597,23 @@ func (b *Bus) ListenMCP(stream string, fn func(*agentv1.Identity, *agentv1.McpMe
 			b.log.Debug("unsubscribing from mcp replies", "stream", stream, "err", err)
 		}
 	}, nil
+}
+
+// PublishPolicyChanged tells every replica that fleet's tool policies
+// changed, so each pushes them to the agents it holds.
+func (b *Bus) PublishPolicyChanged(fleet string) error {
+	if err := b.nc.Publish(b.policySubject, []byte(fleet)); err != nil {
+		return fmt.Errorf("announcing tool policy change: %w", err)
+	}
+	return nil
+}
+
+// OnPolicyChanged calls fn with the fleet of each tool-policy change, on any
+// replica, until the bus closes. fn runs on NATS's dispatcher: it should
+// return quickly.
+func (b *Bus) OnPolicyChanged(fn func(ctx context.Context, fleet string)) error {
+	if _, err := b.nc.Subscribe(b.policySubject, func(m *nats.Msg) { fn(b.ctx, string(m.Data)) }); err != nil {
+		return fmt.Errorf("subscribing to tool policy changes: %w", err)
+	}
+	return nil
 }

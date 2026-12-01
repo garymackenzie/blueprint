@@ -45,10 +45,11 @@ type tunnelServer struct {
 	gw  *gateway.Gateway
 	bus *natsbus.Bus // nil without NATS
 	// tools calls agents' MCP tools (ADR-0016), through NATS or this
-	// gateway.
-	tools *agentmcp.Client
-	srv   *http.Server
-	ln    net.Listener
+	// gateway; policies announces tool-policy changes.
+	tools    *agentmcp.Client
+	policies policyChanges
+	srv      *http.Server
+	ln       net.Listener
 
 	observed *store.Observed
 	ingest   *ingest.Ingestor
@@ -166,7 +167,9 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 	} else {
 		log.InfoContext(ctx, "no NATS configured: single gateway replica, events logged")
 	}
+	pusher := withPolicies(&gcfg, pool, log)
 	gw := gateway.New(gcfg)
+	pusher.gw = gw
 	local.Tunnels = gw
 	var router agentmcp.Router = local
 	if bus != nil {
@@ -180,8 +183,15 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 		}
 		return gw.Send(ctx, id, f)
 	}
+	policies := policyChanges{pusher: pusher, log: log}
 	if bus != nil {
 		if err = bus.Attach(gw); err != nil { //nolint:contextcheck // Attach only registers NATS callbacks, which use the bus context
+			bus.Close()
+			_ = raw.Close()
+			return nil, err
+		}
+		policies.publish = bus.PublishPolicyChanged
+		if err = bus.OnPolicyChanged(pusher.pushFleet); err != nil {
 			bus.Close()
 			_ = raw.Close()
 			return nil, err
@@ -191,7 +201,7 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 	mux.Handle("GET "+gateway.Path, gw)
 	log.InfoContext(ctx, "agent tunnel gateway listening", "addr", raw.Addr().String())
 	return &tunnelServer{
-		gw: gw, bus: bus, tools: tools, ln: tls.NewListener(raw, tlsCfg),
+		gw: gw, bus: bus, tools: tools, policies: policies, ln: tls.NewListener(raw, tlsCfg),
 		observed: observed, ingest: ing, workers: cfg.Tunnel.IngestWorkers, history: cfg.Tunnel.HistoryMonths,
 		stale: 3 * cfg.Tunnel.Heartbeat, log: log,
 		staleAgents: prometheus.NewGauge(prometheus.GaugeOpts{
