@@ -1,0 +1,73 @@
+# Securing NATS
+
+With more than one hub replica, the replicas talk to each other through NATS: which replica holds each agent's tunnel, messages to agents, agents' answers to tool calls, tool-policy changes and the agents' reported state. Anyone who can publish there could pretend an agent connected somewhere else, or send messages towards agents. So in production:
+
+1. the hub **signs in** to NATS (a creds file, an nkey, or a client certificate);
+2. the connection is **encrypted**, with your own CA if you like;
+3. the hub's NATS user may use **only what the hub needs**, and nothing else is given those rights.
+
+The reasons are in [ADR-0018](../adr/0018-nats-security-and-route-expiry.md).
+
+## Hub settings
+
+| Variable | Flag | What |
+|---|---|---|
+| `BP_NATS_URL` | `--nats-url` | The NATS server, e.g. `tls://nats.nats.svc:4222` |
+| `BP_NATS_CREDS` | `--nats-creds` | A JWT creds file (NATS accounts managed with `nsc`) |
+| `BP_NATS_NKEY` | `--nats-nkey` | An nkey seed file, instead of a creds file |
+| `BP_NATS_CA` | `--nats-ca` | The CA that signed the NATS server's certificate |
+| `BP_NATS_CERT` / `BP_NATS_KEY` | `--nats-cert` / `--nats-key` | The hub's client certificate and key, for mutual TLS. With `verify_and_map` on the server, the certificate alone signs the hub in |
+
+All of them are file paths. The CA and the client certificate are read again each time the hub reconnects, so a renewed certificate (for example from cert-manager) is picked up without a restart. If NATS refuses the hub's credentials for a moment while they're being rotated, the hub keeps trying.
+
+## The hub's permissions
+
+[`deploy/nats/hub-permissions.conf`](../../deploy/nats/hub-permissions.conf) lists every subject and JetStream API the hub uses, and nothing more. CI runs the hub's NATS tests against exactly that file, so it stays complete. Include it in your server configuration:
+
+```
+include hub-permissions.conf
+
+tls {
+  cert_file: "/etc/nats/tls/tls.crt"
+  key_file:  "/etc/nats/tls/tls.key"
+  ca_file:   "/etc/nats/tls/ca.crt"
+  verify_and_map: true          # the client certificate's subject is the user
+}
+
+accounts {
+  BLUEPRINT {
+    jetstream: enabled
+    users = [
+      { user: "CN=bp-hub", permissions: $BP_HUB_PERMISSIONS }
+      # or with an nkey instead of a client certificate:
+      # { nkey: "UA...", permissions: $BP_HUB_PERMISSIONS }
+    ]
+  }
+}
+```
+
+In short, the hub may publish and subscribe on `bp.agent.events.>`, `bp.agent.to.>`, `bp.mcp.reply.*` and `bp.policy.changed`, publish agent state on `bp.state.>`, use the `agent-routes` key-value bucket and the `AGENT_STATE` stream with its `ingest` consumer, and receive replies on `_INBOX_bphub.>`.
+
+**With `BP_NATS_NAMESPACE`** (several hubs on one NATS server), the names change: `bp.` becomes `bp.ns.<namespace>.`, and `KV_agent-routes`, `$KV.agent-routes` and `AGENT_STATE` get `-<namespace>` on the end. Copy the file and adjust it, or give each hub its own NATS account, which keeps them apart without namespaces.
+
+**With NATS accounts managed by `nsc`** (JWT mode), give the hub's user the same lists:
+
+```bash
+nsc add user bp-hub \
+  --allow-pub 'bp.agent.events.>,bp.agent.to.>,bp.mcp.reply.*,bp.policy.changed,bp.state.>' \
+  --allow-pub '$KV.agent-routes.>,$JS.API.INFO,$JS.API.DIRECT.GET.KV_agent-routes.>' \
+  --allow-pub '$JS.API.STREAM.INFO.KV_agent-routes,$JS.API.STREAM.CREATE.KV_agent-routes,$JS.API.STREAM.UPDATE.KV_agent-routes' \
+  --allow-pub '$JS.API.STREAM.INFO.AGENT_STATE,$JS.API.STREAM.CREATE.AGENT_STATE,$JS.API.STREAM.UPDATE.AGENT_STATE' \
+  --allow-pub '$JS.API.CONSUMER.CREATE.AGENT_STATE.ingest,$JS.API.CONSUMER.INFO.AGENT_STATE.ingest' \
+  --allow-pub '$JS.API.CONSUMER.MSG.NEXT.AGENT_STATE.ingest,$JS.ACK.AGENT_STATE.ingest.>' \
+  --allow-sub 'bp.agent.events.>,bp.agent.to.>,bp.mcp.reply.*,bp.policy.changed,_INBOX_bphub.>'
+nsc generate creds -n bp-hub > bp-hub.creds      # then BP_NATS_CREDS=bp-hub.creds
+```
+
+Nothing else needs these rights: agents never connect to NATS.
+
+## Checking it
+
+- The hub logs `agent events and routing via NATS` at start-up. If NATS refuses it, it says why and doesn't start.
+- On the NATS server, a `Permissions Violation` in the log means the hub tried something outside its list. Please report it: the list should be complete.
+- To test the permissions yourself, `scripts/nats-secure-test.sh DIR` writes a throwaway CA, certificates and a server configuration using the file above, and prints the variables for the hub's integration test (`TestHubPermissions`).

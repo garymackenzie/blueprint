@@ -159,7 +159,8 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 	gcfg.OnFrame = agentFrames(func() *natsbus.Bus { return bus }, local, ing, log)
 	if cfg.Tunnel.NATSURL != "" {
 		if bus, err = natsbus.Connect(ctx, cfg.Tunnel.NATSURL, cfg.Tunnel.ReplicaID, log,
-			natsbus.Namespace(cfg.Tunnel.NATSNamespace), natsbus.RouteTTL(routeTTL(cfg.Tunnel.Revalidate))); err != nil {
+			natsbus.Namespace(cfg.Tunnel.NATSNamespace), natsbus.RouteTTL(routeTTL(cfg.Tunnel.Revalidate)),
+			natsbus.Auth(natsbus.AuthConfig(cfg.Tunnel.NATSAuth))); err != nil {
 			_ = raw.Close()
 			return nil, err
 		}

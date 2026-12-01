@@ -133,7 +133,11 @@ func Connect(ctx context.Context, url, replica string, log *slog.Logger, opts ..
 	if cfg.routeTTL <= 0 {
 		cfg.routeTTL = DefaultRouteTTL
 	}
-	nc, err := nats.Connect(url, nats.Name("bp-hub "+replica), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second))
+	auth, err := cfg.auth.natsOptions()
+	if err != nil {
+		return nil, err
+	}
+	nc, err := nats.Connect(url, append([]nats.Option{nats.Name("bp-hub " + replica), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second)}, auth...)...)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to NATS: %w", err)
 	}
@@ -352,6 +356,7 @@ type Option func(*options)
 type options struct {
 	namespace string
 	routeTTL  time.Duration
+	auth      AuthConfig
 }
 
 // DefaultRouteTTL is how long a route outlives its last refresh when no
