@@ -20,5 +20,6 @@
 | [0016](0016-mcp-tools-over-the-tunnel.md) | Serve MCP tools over the tunnel, with a hub-owned tool policy | accepted |
 | [0017](0017-firmware-inventory-via-redfish-host-interface.md) | Read firmware inventory through the Redfish Host Interface, from two socket-activated helpers | accepted |
 | [0018](0018-nats-security-and-route-expiry.md) | Secure the hub's NATS connection and expire agent routes | accepted |
+| [0019](0019-site-relay.md) | Site relay: a blind forwarder by default, a trusted cluster-agent relay per fleet on request | accepted |
 
 New ADR: copy [`0000-template.md`](0000-template.md), take the next number, add a row here.

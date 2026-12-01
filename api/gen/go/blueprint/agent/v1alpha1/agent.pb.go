@@ -140,6 +140,60 @@ func (Layer) EnumDescriptor() ([]byte, []int) {
 	return file_blueprint_agent_v1alpha1_agent_proto_rawDescGZIP(), []int{1}
 }
 
+// RelayTrust is how a site relay carries other agents' traffic (ADR-0019).
+type RelayTrust int32
+
+const (
+	RelayTrust_RELAY_TRUST_UNSPECIFIED RelayTrust = 0
+	// Each agent's own mutual-TLS tunnel runs end to end through the relay,
+	// which only forwards bytes. The default.
+	RelayTrust_RELAY_TRUST_BLIND RelayTrust = 1
+	// The relay (a cluster agent only) checks each agent's certificate and
+	// vouches for it. Opt in per fleet.
+	RelayTrust_RELAY_TRUST_TRUSTED RelayTrust = 2
+)
+
+// Enum value maps for RelayTrust.
+var (
+	RelayTrust_name = map[int32]string{
+		0: "RELAY_TRUST_UNSPECIFIED",
+		1: "RELAY_TRUST_BLIND",
+		2: "RELAY_TRUST_TRUSTED",
+	}
+	RelayTrust_value = map[string]int32{
+		"RELAY_TRUST_UNSPECIFIED": 0,
+		"RELAY_TRUST_BLIND":       1,
+		"RELAY_TRUST_TRUSTED":     2,
+	}
+)
+
+func (x RelayTrust) Enum() *RelayTrust {
+	p := new(RelayTrust)
+	*p = x
+	return p
+}
+
+func (x RelayTrust) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (RelayTrust) Descriptor() protoreflect.EnumDescriptor {
+	return file_blueprint_agent_v1alpha1_agent_proto_enumTypes[2].Descriptor()
+}
+
+func (RelayTrust) Type() protoreflect.EnumType {
+	return &file_blueprint_agent_v1alpha1_agent_proto_enumTypes[2]
+}
+
+func (x RelayTrust) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use RelayTrust.Descriptor instead.
+func (RelayTrust) EnumDescriptor() ([]byte, []int) {
+	return file_blueprint_agent_v1alpha1_agent_proto_rawDescGZIP(), []int{2}
+}
+
 // Op is what happened to the resource.
 type Change_Op int32
 
@@ -174,11 +228,11 @@ func (x Change_Op) String() string {
 }
 
 func (Change_Op) Descriptor() protoreflect.EnumDescriptor {
-	return file_blueprint_agent_v1alpha1_agent_proto_enumTypes[2].Descriptor()
+	return file_blueprint_agent_v1alpha1_agent_proto_enumTypes[3].Descriptor()
 }
 
 func (Change_Op) Type() protoreflect.EnumType {
-	return &file_blueprint_agent_v1alpha1_agent_proto_enumTypes[2]
+	return &file_blueprint_agent_v1alpha1_agent_proto_enumTypes[3]
 }
 
 func (x Change_Op) Number() protoreflect.EnumNumber {
@@ -230,11 +284,11 @@ func (x ResyncRequest_Reason) String() string {
 }
 
 func (ResyncRequest_Reason) Descriptor() protoreflect.EnumDescriptor {
-	return file_blueprint_agent_v1alpha1_agent_proto_enumTypes[3].Descriptor()
+	return file_blueprint_agent_v1alpha1_agent_proto_enumTypes[4].Descriptor()
 }
 
 func (ResyncRequest_Reason) Type() protoreflect.EnumType {
-	return &file_blueprint_agent_v1alpha1_agent_proto_enumTypes[3]
+	return &file_blueprint_agent_v1alpha1_agent_proto_enumTypes[4]
 }
 
 func (x ResyncRequest_Reason) Number() protoreflect.EnumNumber {
@@ -289,11 +343,11 @@ func (x Error_Code) String() string {
 }
 
 func (Error_Code) Descriptor() protoreflect.EnumDescriptor {
-	return file_blueprint_agent_v1alpha1_agent_proto_enumTypes[4].Descriptor()
+	return file_blueprint_agent_v1alpha1_agent_proto_enumTypes[5].Descriptor()
 }
 
 func (Error_Code) Type() protoreflect.EnumType {
-	return &file_blueprint_agent_v1alpha1_agent_proto_enumTypes[4]
+	return &file_blueprint_agent_v1alpha1_agent_proto_enumTypes[5]
 }
 
 func (x Error_Code) Number() protoreflect.EnumNumber {
@@ -397,6 +451,7 @@ type Frame struct {
 	//	*Frame_Error
 	//	*Frame_Mcp
 	//	*Frame_ToolPolicy
+	//	*Frame_SiteRelay
 	//	*Frame_Action
 	Body          isFrame_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
@@ -544,6 +599,15 @@ func (x *Frame) GetToolPolicy() *ToolPolicy {
 	return nil
 }
 
+func (x *Frame) GetSiteRelay() *SiteRelay {
+	if x != nil {
+		if x, ok := x.Body.(*Frame_SiteRelay); ok {
+			return x.SiteRelay
+		}
+	}
+	return nil
+}
+
 func (x *Frame) GetAction() *ActionEnvelope {
 	if x != nil {
 		if x, ok := x.Body.(*Frame_Action); ok {
@@ -599,6 +663,11 @@ type Frame_ToolPolicy struct {
 	ToolPolicy *ToolPolicy `protobuf:"bytes,21,opt,name=tool_policy,json=toolPolicy,proto3,oneof"`
 }
 
+type Frame_SiteRelay struct {
+	// Which agent is the site's relay, from hub to agent (ADR-0019).
+	SiteRelay *SiteRelay `protobuf:"bytes,22,opt,name=site_relay,json=siteRelay,proto3,oneof"`
+}
+
 type Frame_Action struct {
 	// Signed write instruction from hub to agent. Defined in phase 4.
 	Action *ActionEnvelope `protobuf:"bytes,30,opt,name=action,proto3,oneof"`
@@ -624,6 +693,8 @@ func (*Frame_Mcp) isFrame_Body() {}
 
 func (*Frame_ToolPolicy) isFrame_Body() {}
 
+func (*Frame_SiteRelay) isFrame_Body() {}
+
 func (*Frame_Action) isFrame_Body() {}
 
 // Hello is the first frame an agent sends on a new tunnel (or for a new
@@ -641,6 +712,9 @@ type Hello struct {
 	ResumeSessionId string `protobuf:"bytes,5,opt,name=resume_session_id,json=resumeSessionId,proto3" json:"resume_session_id,omitempty"`
 	// Last state generation the agent believes the hub has acknowledged.
 	LastGeneration uint64 `protobuf:"varint,6,opt,name=last_generation,json=lastGeneration,proto3" json:"last_generation,omitempty"`
+	// Where node agents at the site can reach this agent's relay listener
+	// ("host:port"), when it offers the capability "relay" (ADR-0019).
+	RelayAddresses []string `protobuf:"bytes,7,rep,name=relay_addresses,json=relayAddresses,proto3" json:"relay_addresses,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -715,6 +789,13 @@ func (x *Hello) GetLastGeneration() uint64 {
 		return x.LastGeneration
 	}
 	return 0
+}
+
+func (x *Hello) GetRelayAddresses() []string {
+	if x != nil {
+		return x.RelayAddresses
+	}
+	return nil
 }
 
 // HelloAck is the hub's reply to Hello.
@@ -1571,6 +1652,100 @@ func (*ActionEnvelope) Descriptor() ([]byte, []int) {
 	return file_blueprint_agent_v1alpha1_agent_proto_rawDescGZIP(), []int{15}
 }
 
+// SiteRelay tells an agent which agent is its site's relay (ADR-0019). The
+// hub sends it on connect and whenever the assignment changes. Addresses are
+// hints only: the end-to-end hub handshake (blind) or the relay's
+// endorsement (trusted) decides whether a relay is genuine.
+type SiteRelay struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Increases with every assignment change for the site; an agent ignores a
+	// SiteRelay older than the one it holds.
+	Epoch uint64 `protobuf:"varint,1,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	// The relay's identity; unset when the site has no relay (connect directly).
+	Relay *Identity `protobuf:"bytes,2,opt,name=relay,proto3" json:"relay,omitempty"`
+	// Where to reach it ("host:port").
+	Addresses []string  `protobuf:"bytes,3,rep,name=addresses,proto3" json:"addresses,omitempty"`
+	RelayMode AgentMode `protobuf:"varint,4,opt,name=relay_mode,json=relayMode,proto3,enum=blueprint.agent.v1alpha1.AgentMode" json:"relay_mode,omitempty"`
+	// The receiving agent is the relay: it opens its listener and relay tunnel.
+	YouAreRelay bool `protobuf:"varint,5,opt,name=you_are_relay,json=youAreRelay,proto3" json:"you_are_relay,omitempty"`
+	// The trust mode the relay uses for the site now.
+	Trust         RelayTrust `protobuf:"varint,6,opt,name=trust,proto3,enum=blueprint.agent.v1alpha1.RelayTrust" json:"trust,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SiteRelay) Reset() {
+	*x = SiteRelay{}
+	mi := &file_blueprint_agent_v1alpha1_agent_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SiteRelay) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SiteRelay) ProtoMessage() {}
+
+func (x *SiteRelay) ProtoReflect() protoreflect.Message {
+	mi := &file_blueprint_agent_v1alpha1_agent_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SiteRelay.ProtoReflect.Descriptor instead.
+func (*SiteRelay) Descriptor() ([]byte, []int) {
+	return file_blueprint_agent_v1alpha1_agent_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *SiteRelay) GetEpoch() uint64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+func (x *SiteRelay) GetRelay() *Identity {
+	if x != nil {
+		return x.Relay
+	}
+	return nil
+}
+
+func (x *SiteRelay) GetAddresses() []string {
+	if x != nil {
+		return x.Addresses
+	}
+	return nil
+}
+
+func (x *SiteRelay) GetRelayMode() AgentMode {
+	if x != nil {
+		return x.RelayMode
+	}
+	return AgentMode_AGENT_MODE_UNSPECIFIED
+}
+
+func (x *SiteRelay) GetYouAreRelay() bool {
+	if x != nil {
+		return x.YouAreRelay
+	}
+	return false
+}
+
+func (x *SiteRelay) GetTrust() RelayTrust {
+	if x != nil {
+		return x.Trust
+	}
+	return RelayTrust_RELAY_TRUST_UNSPECIFIED
+}
+
 var File_blueprint_agent_v1alpha1_agent_proto protoreflect.FileDescriptor
 
 const file_blueprint_agent_v1alpha1_agent_proto_rawDesc = "" +
@@ -1580,7 +1755,7 @@ const file_blueprint_agent_v1alpha1_agent_proto_rawDesc = "" +
 	"\x05fleet\x18\x01 \x01(\tR\x05fleet\x12\x12\n" +
 	"\x04site\x18\x02 \x01(\tR\x04site\x12\x18\n" +
 	"\acluster\x18\x03 \x01(\tR\acluster\x12\x12\n" +
-	"\x04node\x18\x04 \x01(\tR\x04node\"\x9f\x06\n" +
+	"\x04node\x18\x04 \x01(\tR\x04node\"\xe5\x06\n" +
 	"\x05Frame\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12:\n" +
 	"\x06origin\x18\x02 \x01(\v2\".blueprint.agent.v1alpha1.IdentityR\x06origin\x127\n" +
@@ -1595,17 +1770,20 @@ const file_blueprint_agent_v1alpha1_agent_proto_rawDesc = "" +
 	"\x05error\x18\x11 \x01(\v2\x1f.blueprint.agent.v1alpha1.ErrorH\x00R\x05error\x128\n" +
 	"\x03mcp\x18\x14 \x01(\v2$.blueprint.agent.v1alpha1.McpMessageH\x00R\x03mcp\x12G\n" +
 	"\vtool_policy\x18\x15 \x01(\v2$.blueprint.agent.v1alpha1.ToolPolicyH\x00R\n" +
-	"toolPolicy\x12B\n" +
+	"toolPolicy\x12D\n" +
+	"\n" +
+	"site_relay\x18\x16 \x01(\v2#.blueprint.agent.v1alpha1.SiteRelayH\x00R\tsiteRelay\x12B\n" +
 	"\x06action\x18\x1e \x01(\v2(.blueprint.agent.v1alpha1.ActionEnvelopeH\x00R\x06actionB\x06\n" +
 	"\x04bodyJ\x04\b\x03\x10\n" +
-	"\"\x8b\x02\n" +
+	"\"\xb4\x02\n" +
 	"\x05Hello\x127\n" +
 	"\x04mode\x18\x01 \x01(\x0e2#.blueprint.agent.v1alpha1.AgentModeR\x04mode\x12#\n" +
 	"\ragent_version\x18\x02 \x01(\tR\fagentVersion\x12+\n" +
 	"\x11protocol_versions\x18\x03 \x03(\tR\x10protocolVersions\x12\"\n" +
 	"\fcapabilities\x18\x04 \x03(\tR\fcapabilities\x12*\n" +
 	"\x11resume_session_id\x18\x05 \x01(\tR\x0fresumeSessionId\x12'\n" +
-	"\x0flast_generation\x18\x06 \x01(\x04R\x0elastGeneration\"\x88\x02\n" +
+	"\x0flast_generation\x18\x06 \x01(\x04R\x0elastGeneration\x12'\n" +
+	"\x0frelay_addresses\x18\a \x03(\tR\x0erelayAddresses\"\x88\x02\n" +
 	"\bHelloAck\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\tR\x0fprotocolVersion\x12\x1d\n" +
 	"\n" +
@@ -1694,7 +1872,15 @@ const file_blueprint_agent_v1alpha1_agent_proto_rawDesc = "" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12%\n" +
 	"\x0edisabled_tools\x18\x02 \x03(\tR\rdisabledTools\x12(\n" +
 	"\x10allow_read_write\x18\x03 \x01(\bR\x0eallowReadWrite\"\x16\n" +
-	"\x0eActionEnvelopeJ\x04\b\x01\x10\x10*T\n" +
+	"\x0eActionEnvelopeJ\x04\b\x01\x10\x10\"\x9d\x02\n" +
+	"\tSiteRelay\x12\x14\n" +
+	"\x05epoch\x18\x01 \x01(\x04R\x05epoch\x128\n" +
+	"\x05relay\x18\x02 \x01(\v2\".blueprint.agent.v1alpha1.IdentityR\x05relay\x12\x1c\n" +
+	"\taddresses\x18\x03 \x03(\tR\taddresses\x12B\n" +
+	"\n" +
+	"relay_mode\x18\x04 \x01(\x0e2#.blueprint.agent.v1alpha1.AgentModeR\trelayMode\x12\"\n" +
+	"\ryou_are_relay\x18\x05 \x01(\bR\vyouAreRelay\x12:\n" +
+	"\x05trust\x18\x06 \x01(\x0e2$.blueprint.agent.v1alpha1.RelayTrustR\x05trust*T\n" +
 	"\tAgentMode\x12\x1a\n" +
 	"\x16AGENT_MODE_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fAGENT_MODE_NODE\x10\x01\x12\x16\n" +
@@ -1706,7 +1892,12 @@ const file_blueprint_agent_v1alpha1_agent_proto_rawDesc = "" +
 	"\x10LAYER_KUBERNETES\x10\x03\x12\x11\n" +
 	"\rLAYER_CNI_CSI\x10\x04\x12\x13\n" +
 	"\x0fLAYER_OPERATORS\x10\x05\x12\x13\n" +
-	"\x0fLAYER_WORKLOADS\x10\x06BVZTgithub.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1;agentv1alpha1b\x06proto3"
+	"\x0fLAYER_WORKLOADS\x10\x06*Y\n" +
+	"\n" +
+	"RelayTrust\x12\x1b\n" +
+	"\x17RELAY_TRUST_UNSPECIFIED\x10\x00\x12\x15\n" +
+	"\x11RELAY_TRUST_BLIND\x10\x01\x12\x17\n" +
+	"\x13RELAY_TRUST_TRUSTED\x10\x02BVZTgithub.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1;agentv1alpha1b\x06proto3"
 
 var (
 	file_blueprint_agent_v1alpha1_agent_proto_rawDescOnce sync.Once
@@ -1720,63 +1911,69 @@ func file_blueprint_agent_v1alpha1_agent_proto_rawDescGZIP() []byte {
 	return file_blueprint_agent_v1alpha1_agent_proto_rawDescData
 }
 
-var file_blueprint_agent_v1alpha1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_blueprint_agent_v1alpha1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_blueprint_agent_v1alpha1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_blueprint_agent_v1alpha1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_blueprint_agent_v1alpha1_agent_proto_goTypes = []any{
 	(AgentMode)(0),                // 0: blueprint.agent.v1alpha1.AgentMode
 	(Layer)(0),                    // 1: blueprint.agent.v1alpha1.Layer
-	(Change_Op)(0),                // 2: blueprint.agent.v1alpha1.Change.Op
-	(ResyncRequest_Reason)(0),     // 3: blueprint.agent.v1alpha1.ResyncRequest.Reason
-	(Error_Code)(0),               // 4: blueprint.agent.v1alpha1.Error.Code
-	(*Identity)(nil),              // 5: blueprint.agent.v1alpha1.Identity
-	(*Frame)(nil),                 // 6: blueprint.agent.v1alpha1.Frame
-	(*Hello)(nil),                 // 7: blueprint.agent.v1alpha1.Hello
-	(*HelloAck)(nil),              // 8: blueprint.agent.v1alpha1.HelloAck
-	(*Heartbeat)(nil),             // 9: blueprint.agent.v1alpha1.Heartbeat
-	(*ResourceKey)(nil),           // 10: blueprint.agent.v1alpha1.ResourceKey
-	(*Resource)(nil),              // 11: blueprint.agent.v1alpha1.Resource
-	(*StateSnapshot)(nil),         // 12: blueprint.agent.v1alpha1.StateSnapshot
-	(*Change)(nil),                // 13: blueprint.agent.v1alpha1.Change
-	(*StateDelta)(nil),            // 14: blueprint.agent.v1alpha1.StateDelta
-	(*ResyncRequest)(nil),         // 15: blueprint.agent.v1alpha1.ResyncRequest
-	(*Ack)(nil),                   // 16: blueprint.agent.v1alpha1.Ack
-	(*Error)(nil),                 // 17: blueprint.agent.v1alpha1.Error
-	(*McpMessage)(nil),            // 18: blueprint.agent.v1alpha1.McpMessage
-	(*ToolPolicy)(nil),            // 19: blueprint.agent.v1alpha1.ToolPolicy
-	(*ActionEnvelope)(nil),        // 20: blueprint.agent.v1alpha1.ActionEnvelope
-	(*durationpb.Duration)(nil),   // 21: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil), // 22: google.protobuf.Timestamp
+	(RelayTrust)(0),               // 2: blueprint.agent.v1alpha1.RelayTrust
+	(Change_Op)(0),                // 3: blueprint.agent.v1alpha1.Change.Op
+	(ResyncRequest_Reason)(0),     // 4: blueprint.agent.v1alpha1.ResyncRequest.Reason
+	(Error_Code)(0),               // 5: blueprint.agent.v1alpha1.Error.Code
+	(*Identity)(nil),              // 6: blueprint.agent.v1alpha1.Identity
+	(*Frame)(nil),                 // 7: blueprint.agent.v1alpha1.Frame
+	(*Hello)(nil),                 // 8: blueprint.agent.v1alpha1.Hello
+	(*HelloAck)(nil),              // 9: blueprint.agent.v1alpha1.HelloAck
+	(*Heartbeat)(nil),             // 10: blueprint.agent.v1alpha1.Heartbeat
+	(*ResourceKey)(nil),           // 11: blueprint.agent.v1alpha1.ResourceKey
+	(*Resource)(nil),              // 12: blueprint.agent.v1alpha1.Resource
+	(*StateSnapshot)(nil),         // 13: blueprint.agent.v1alpha1.StateSnapshot
+	(*Change)(nil),                // 14: blueprint.agent.v1alpha1.Change
+	(*StateDelta)(nil),            // 15: blueprint.agent.v1alpha1.StateDelta
+	(*ResyncRequest)(nil),         // 16: blueprint.agent.v1alpha1.ResyncRequest
+	(*Ack)(nil),                   // 17: blueprint.agent.v1alpha1.Ack
+	(*Error)(nil),                 // 18: blueprint.agent.v1alpha1.Error
+	(*McpMessage)(nil),            // 19: blueprint.agent.v1alpha1.McpMessage
+	(*ToolPolicy)(nil),            // 20: blueprint.agent.v1alpha1.ToolPolicy
+	(*ActionEnvelope)(nil),        // 21: blueprint.agent.v1alpha1.ActionEnvelope
+	(*SiteRelay)(nil),             // 22: blueprint.agent.v1alpha1.SiteRelay
+	(*durationpb.Duration)(nil),   // 23: google.protobuf.Duration
+	(*timestamppb.Timestamp)(nil), // 24: google.protobuf.Timestamp
 }
 var file_blueprint_agent_v1alpha1_agent_proto_depIdxs = []int32{
-	5,  // 0: blueprint.agent.v1alpha1.Frame.origin:type_name -> blueprint.agent.v1alpha1.Identity
-	7,  // 1: blueprint.agent.v1alpha1.Frame.hello:type_name -> blueprint.agent.v1alpha1.Hello
-	8,  // 2: blueprint.agent.v1alpha1.Frame.hello_ack:type_name -> blueprint.agent.v1alpha1.HelloAck
-	9,  // 3: blueprint.agent.v1alpha1.Frame.heartbeat:type_name -> blueprint.agent.v1alpha1.Heartbeat
-	12, // 4: blueprint.agent.v1alpha1.Frame.snapshot:type_name -> blueprint.agent.v1alpha1.StateSnapshot
-	14, // 5: blueprint.agent.v1alpha1.Frame.delta:type_name -> blueprint.agent.v1alpha1.StateDelta
-	15, // 6: blueprint.agent.v1alpha1.Frame.resync:type_name -> blueprint.agent.v1alpha1.ResyncRequest
-	16, // 7: blueprint.agent.v1alpha1.Frame.ack:type_name -> blueprint.agent.v1alpha1.Ack
-	17, // 8: blueprint.agent.v1alpha1.Frame.error:type_name -> blueprint.agent.v1alpha1.Error
-	18, // 9: blueprint.agent.v1alpha1.Frame.mcp:type_name -> blueprint.agent.v1alpha1.McpMessage
-	19, // 10: blueprint.agent.v1alpha1.Frame.tool_policy:type_name -> blueprint.agent.v1alpha1.ToolPolicy
-	20, // 11: blueprint.agent.v1alpha1.Frame.action:type_name -> blueprint.agent.v1alpha1.ActionEnvelope
-	0,  // 12: blueprint.agent.v1alpha1.Hello.mode:type_name -> blueprint.agent.v1alpha1.AgentMode
-	21, // 13: blueprint.agent.v1alpha1.HelloAck.heartbeat_interval:type_name -> google.protobuf.Duration
-	22, // 14: blueprint.agent.v1alpha1.HelloAck.server_time:type_name -> google.protobuf.Timestamp
-	21, // 15: blueprint.agent.v1alpha1.Heartbeat.uptime:type_name -> google.protobuf.Duration
-	1,  // 16: blueprint.agent.v1alpha1.ResourceKey.layer:type_name -> blueprint.agent.v1alpha1.Layer
-	10, // 17: blueprint.agent.v1alpha1.Resource.key:type_name -> blueprint.agent.v1alpha1.ResourceKey
-	11, // 18: blueprint.agent.v1alpha1.StateSnapshot.resources:type_name -> blueprint.agent.v1alpha1.Resource
-	2,  // 19: blueprint.agent.v1alpha1.Change.op:type_name -> blueprint.agent.v1alpha1.Change.Op
-	11, // 20: blueprint.agent.v1alpha1.Change.resource:type_name -> blueprint.agent.v1alpha1.Resource
-	13, // 21: blueprint.agent.v1alpha1.StateDelta.changes:type_name -> blueprint.agent.v1alpha1.Change
-	3,  // 22: blueprint.agent.v1alpha1.ResyncRequest.reason:type_name -> blueprint.agent.v1alpha1.ResyncRequest.Reason
-	4,  // 23: blueprint.agent.v1alpha1.Error.code:type_name -> blueprint.agent.v1alpha1.Error.Code
-	24, // [24:24] is the sub-list for method output_type
-	24, // [24:24] is the sub-list for method input_type
-	24, // [24:24] is the sub-list for extension type_name
-	24, // [24:24] is the sub-list for extension extendee
-	0,  // [0:24] is the sub-list for field type_name
+	6,  // 0: blueprint.agent.v1alpha1.Frame.origin:type_name -> blueprint.agent.v1alpha1.Identity
+	8,  // 1: blueprint.agent.v1alpha1.Frame.hello:type_name -> blueprint.agent.v1alpha1.Hello
+	9,  // 2: blueprint.agent.v1alpha1.Frame.hello_ack:type_name -> blueprint.agent.v1alpha1.HelloAck
+	10, // 3: blueprint.agent.v1alpha1.Frame.heartbeat:type_name -> blueprint.agent.v1alpha1.Heartbeat
+	13, // 4: blueprint.agent.v1alpha1.Frame.snapshot:type_name -> blueprint.agent.v1alpha1.StateSnapshot
+	15, // 5: blueprint.agent.v1alpha1.Frame.delta:type_name -> blueprint.agent.v1alpha1.StateDelta
+	16, // 6: blueprint.agent.v1alpha1.Frame.resync:type_name -> blueprint.agent.v1alpha1.ResyncRequest
+	17, // 7: blueprint.agent.v1alpha1.Frame.ack:type_name -> blueprint.agent.v1alpha1.Ack
+	18, // 8: blueprint.agent.v1alpha1.Frame.error:type_name -> blueprint.agent.v1alpha1.Error
+	19, // 9: blueprint.agent.v1alpha1.Frame.mcp:type_name -> blueprint.agent.v1alpha1.McpMessage
+	20, // 10: blueprint.agent.v1alpha1.Frame.tool_policy:type_name -> blueprint.agent.v1alpha1.ToolPolicy
+	22, // 11: blueprint.agent.v1alpha1.Frame.site_relay:type_name -> blueprint.agent.v1alpha1.SiteRelay
+	21, // 12: blueprint.agent.v1alpha1.Frame.action:type_name -> blueprint.agent.v1alpha1.ActionEnvelope
+	0,  // 13: blueprint.agent.v1alpha1.Hello.mode:type_name -> blueprint.agent.v1alpha1.AgentMode
+	23, // 14: blueprint.agent.v1alpha1.HelloAck.heartbeat_interval:type_name -> google.protobuf.Duration
+	24, // 15: blueprint.agent.v1alpha1.HelloAck.server_time:type_name -> google.protobuf.Timestamp
+	23, // 16: blueprint.agent.v1alpha1.Heartbeat.uptime:type_name -> google.protobuf.Duration
+	1,  // 17: blueprint.agent.v1alpha1.ResourceKey.layer:type_name -> blueprint.agent.v1alpha1.Layer
+	11, // 18: blueprint.agent.v1alpha1.Resource.key:type_name -> blueprint.agent.v1alpha1.ResourceKey
+	12, // 19: blueprint.agent.v1alpha1.StateSnapshot.resources:type_name -> blueprint.agent.v1alpha1.Resource
+	3,  // 20: blueprint.agent.v1alpha1.Change.op:type_name -> blueprint.agent.v1alpha1.Change.Op
+	12, // 21: blueprint.agent.v1alpha1.Change.resource:type_name -> blueprint.agent.v1alpha1.Resource
+	14, // 22: blueprint.agent.v1alpha1.StateDelta.changes:type_name -> blueprint.agent.v1alpha1.Change
+	4,  // 23: blueprint.agent.v1alpha1.ResyncRequest.reason:type_name -> blueprint.agent.v1alpha1.ResyncRequest.Reason
+	5,  // 24: blueprint.agent.v1alpha1.Error.code:type_name -> blueprint.agent.v1alpha1.Error.Code
+	6,  // 25: blueprint.agent.v1alpha1.SiteRelay.relay:type_name -> blueprint.agent.v1alpha1.Identity
+	0,  // 26: blueprint.agent.v1alpha1.SiteRelay.relay_mode:type_name -> blueprint.agent.v1alpha1.AgentMode
+	2,  // 27: blueprint.agent.v1alpha1.SiteRelay.trust:type_name -> blueprint.agent.v1alpha1.RelayTrust
+	28, // [28:28] is the sub-list for method output_type
+	28, // [28:28] is the sub-list for method input_type
+	28, // [28:28] is the sub-list for extension type_name
+	28, // [28:28] is the sub-list for extension extendee
+	0,  // [0:28] is the sub-list for field type_name
 }
 
 func init() { file_blueprint_agent_v1alpha1_agent_proto_init() }
@@ -1795,6 +1992,7 @@ func file_blueprint_agent_v1alpha1_agent_proto_init() {
 		(*Frame_Error)(nil),
 		(*Frame_Mcp)(nil),
 		(*Frame_ToolPolicy)(nil),
+		(*Frame_SiteRelay)(nil),
 		(*Frame_Action)(nil),
 	}
 	type x struct{}
@@ -1802,8 +2000,8 @@ func file_blueprint_agent_v1alpha1_agent_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_blueprint_agent_v1alpha1_agent_proto_rawDesc), len(file_blueprint_agent_v1alpha1_agent_proto_rawDesc)),
-			NumEnums:      5,
-			NumMessages:   16,
+			NumEnums:      6,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
