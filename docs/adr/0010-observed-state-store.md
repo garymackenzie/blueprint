@@ -59,11 +59,24 @@ Every change for an agent first locks its `agent_state` row, so updates for one 
   - No stored state: resync with `HUB_RESTART`.
 
   Resyncs are rate-limited to one per agent every 5 minutes. The limit is recorded in the same transaction.
-- **Bodies that aren't JSON** refuse the whole delta or snapshot. Nothing is partly applied.
+- **Unstorable data** refuses the whole delta, or marks the snapshot corrupt. Nothing is partly applied. Unstorable means:
+  - a body that isn't valid UTF-8 JSON, or that Postgres refuses (e.g. `"\u0000"`);
+  - a key with NUL or invalid UTF-8 in it;
+  - for a snapshot, a key that appears twice.
+- **Limits.** One agent can't exhaust the hub:
+  - at most 4,096 chunks per snapshot;
+  - at most 256 MiB staged per agent;
+  - one snapshot staged per agent at a time (a newer one replaces it);
+  - a chunk count that changes within a snapshot marks it corrupt;
+  - nothing is decoded until every chunk is there.
+- **Redeliveries.** The last 8 applied snapshot IDs are remembered, so an older snapshot that is redelivered doesn't roll the state back.
+- **History partitions.** If history rows ever land in the default partition, creating that month's partition moves them out.
 
 ### The state hash (update to ADR-0007)
 
-`protocol.StateHash` is the XOR of `SHA-256("<key>\x00<resourceVersion>")` over every resource. `<key>` is `protocol.ResourceKeyString`: `layer/apiVersion/kind/namespace/name`.
+`protocol.StateHash` is the XOR of `SHA-256("<key>\x00<resourceVersion>")` over every resource. `<key>` is `protocol.ResourceKeyString`: `layer`, `apiVersion`, `kind`, `namespace` and `name`, joined with NUL.
+
+- NUL is refused in every key field and in the resource version (`protocol.ValidResourceKey`). So two keys can never encode alike, even with `/` in names (Redfish paths, files).
 
 - It doesn't depend on order, so agents can compute it without sorting.
 - It updates in O(1) per change, so the hub never re-reads an agent's resources to keep it current.

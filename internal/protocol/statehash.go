@@ -4,18 +4,35 @@ import (
 	"crypto/sha256"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 )
 
-// ResourceKeyString is the canonical text form of a resource key,
-// "<layer number>/<apiVersion>/<kind>/<namespace>/<name>". Agents and the hub
-// use it for the state hash, so it must never change within a protocol
-// version (ADR-0007).
+// ResourceKeyString is the canonical encoding of a resource key for the
+// state hash: "<layer number>\x00<apiVersion>\x00<kind>\x00<namespace>\x00<name>".
+// NUL can't appear in a valid key field (ValidResourceKey), so no two keys
+// encode alike, even with "/" in names (Redfish paths, files). It must
+// never change within a protocol version (ADR-0007).
 func ResourceKeyString(k *agentv1.ResourceKey) string {
 	return strings.Join([]string{
 		strconv.Itoa(int(k.GetLayer())), k.GetApiVersion(), k.GetKind(), k.GetNamespace(), k.GetName(),
-	}, "/")
+	}, "\x00")
+}
+
+// ValidResourceKey reports whether a key and resource version can be stored
+// and hashed unambiguously: valid UTF-8 without NUL in every field, and a
+// non-empty kind and name.
+func ValidResourceKey(k *agentv1.ResourceKey, resourceVersion string) bool {
+	if k.GetKind() == "" || k.GetName() == "" {
+		return false
+	}
+	for _, f := range []string{k.GetApiVersion(), k.GetKind(), k.GetNamespace(), k.GetName(), resourceVersion} {
+		if !utf8.ValidString(f) || strings.ContainsRune(f, 0) {
+			return false
+		}
+	}
+	return true
 }
 
 // StateHash fingerprints an agent's whole observed state (ADR-0007): the XOR

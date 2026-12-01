@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/proto"
 
@@ -33,9 +36,22 @@ type Observed struct {
 // ErrNotFound means the hub holds no state for the agent.
 var ErrNotFound = errors.New("not found")
 
-// ErrInvalidResource means a reported resource can't be stored (its body
-// isn't JSON). The whole delta or snapshot is refused, unchanged.
+// ErrInvalidResource means a reported resource can't be stored: a key field
+// with NUL or invalid UTF-8, or a body that isn't JSON Postgres accepts
+// (e.g. "\u0000"). The whole delta is refused, unchanged; a snapshot is
+// reported corrupt.
 var ErrInvalidResource = errors.New("invalid resource")
+
+// Snapshot staging limits (one agent must not be able to exhaust the hub).
+const (
+	// MaxSnapshotChunks bounds StateSnapshot.chunk_count.
+	MaxSnapshotChunks = 4096
+	// MaxStagedBytes bounds the encoded chunks staged for one agent.
+	MaxStagedBytes = 256 << 20
+	// recentSnapshots is how many applied snapshot IDs are remembered, so a
+	// redelivered older snapshot is recognised and not re-applied.
+	recentSnapshots = 8
+)
 
 // SnapshotResult says what happened to a snapshot chunk.
 type SnapshotResult int
@@ -93,22 +109,25 @@ func timeOrZero(t *time.Time) time.Time {
 
 // lockAgent creates the agent's row if needed, locks it and returns the
 // stored state.
-func lockAgent(ctx context.Context, tx pgx.Tx, id *agentv1.Identity, mode agentv1.AgentMode) (state.Current, string, error) {
+func lockAgent(ctx context.Context, tx pgx.Tx, id *agentv1.Identity, mode agentv1.AgentMode) (state.Current, []string, error) {
+	if err := protocol.ValidateIdentity(id, mode); err != nil {
+		return state.Current{}, nil, fmt.Errorf("agent identity: %w", err)
+	}
 	key := AgentKey(id)
 	if _, err := tx.Exec(ctx, `INSERT INTO agent_state (agent_id, fleet_id, site_id, cluster_id, node_id, mode)
 		VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (agent_id) DO NOTHING`,
 		key, id.GetFleet(), id.GetSite(), nullIfEmpty(id.GetCluster()), nullIfEmpty(id.GetNode()), modeName(mode)); err != nil {
-		return state.Current{}, "", fmt.Errorf("creating agent state: %w", err)
+		return state.Current{}, nil, fmt.Errorf("creating agent state: %w", err)
 	}
 	var (
 		gen               *int64
 		hash              []byte
-		snapshotID        *string
+		applied           []string
 		behind, requested *time.Time
 	)
-	if err := tx.QueryRow(ctx, `SELECT generation, state_hash, snapshot_id, behind_since, resync_requested_at
-		FROM agent_state WHERE agent_id = $1 FOR UPDATE`, key).Scan(&gen, &hash, &snapshotID, &behind, &requested); err != nil {
-		return state.Current{}, "", fmt.Errorf("locking agent state: %w", err)
+	if err := tx.QueryRow(ctx, `SELECT generation, state_hash, applied_snapshots, behind_since, resync_requested_at
+		FROM agent_state WHERE agent_id = $1 FOR UPDATE`, key).Scan(&gen, &hash, &applied, &behind, &requested); err != nil {
+		return state.Current{}, nil, fmt.Errorf("locking agent state: %w", err)
 	}
 	cur := state.Current{BehindSince: timeOrZero(behind), ResyncRequestedAt: timeOrZero(requested)}
 	if gen != nil {
@@ -116,11 +135,7 @@ func lockAgent(ctx context.Context, tx pgx.Tx, id *agentv1.Identity, mode agentv
 		cur.Generation = uint64(*gen) //nolint:gosec // generations are stored from uint64 and never negative
 		cur.Hash, _ = protocol.ParseStateHash(hash)
 	}
-	sid := ""
-	if snapshotID != nil {
-		sid = *snapshotID
-	}
-	return cur, sid, nil
+	return cur, applied, nil
 }
 
 // inTx runs fn in a transaction, committing if it returns nil.
@@ -160,13 +175,46 @@ func keyArgs(k *agentv1.ResourceKey) []any {
 	return []any{int16(k.GetLayer()), k.GetApiVersion(), k.GetKind(), k.GetNamespace(), k.GetName()} //nolint:gosec // layer enum is tiny
 }
 
-func checkJSON(resources ...*agentv1.Resource) error {
-	for _, r := range resources {
-		if !json.Valid(r.GetJson()) {
-			return fmt.Errorf("%w: %s body is not JSON", ErrInvalidResource, protocol.ResourceKeyString(r.GetKey()))
-		}
+// resKey identifies a resource within one agent's state (a struct, not a
+// joined string, so no two keys can be confused).
+type resKey struct {
+	layer                             agentv1.Layer
+	apiVersion, kind, namespace, name string
+}
+
+func keyOf(k *agentv1.ResourceKey) resKey {
+	return resKey{k.GetLayer(), k.GetApiVersion(), k.GetKind(), k.GetNamespace(), k.GetName()}
+}
+
+// checkKey refuses keys that can't be stored or hashed unambiguously.
+func checkKey(r *agentv1.Resource) error {
+	if !protocol.ValidResourceKey(r.GetKey(), r.GetResourceVersion()) {
+		return fmt.Errorf("%w: bad key or resource version for %s/%s", ErrInvalidResource, r.GetKey().GetKind(), r.GetKey().GetName())
 	}
 	return nil
+}
+
+// checkBody refuses bodies that aren't valid UTF-8 JSON. Postgres also
+// refuses some valid JSON (e.g. "\u0000"); isDataError maps that.
+func checkBody(r *agentv1.Resource) error {
+	if !utf8.Valid(r.GetJson()) || !json.Valid(r.GetJson()) {
+		return fmt.Errorf("%w: %s/%s body is not valid JSON", ErrInvalidResource, r.GetKey().GetKind(), r.GetKey().GetName())
+	}
+	return nil
+}
+
+// isDataError reports whether Postgres refused a value (rather than failing):
+// bad character, untranslatable character (jsonb "\u0000"), invalid text.
+func isDataError(err error) bool {
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) {
+		return false
+	}
+	switch pg.Code {
+	case "22P05", "22021", "22P02":
+		return true
+	}
+	return false
 }
 
 // queueUpsert and queueDelete add a change and its history entry to b.
@@ -192,15 +240,15 @@ func sendBatch(ctx context.Context, tx pgx.Tx, b *pgx.Batch) error {
 	return nil
 }
 
-// storedVersions returns the agent's current resources by key string.
-func storedVersions(ctx context.Context, tx pgx.Tx, agent string) (map[string]storedKey, error) {
+// storedVersions returns the agent's current resources by key.
+func storedVersions(ctx context.Context, tx pgx.Tx, agent string) (map[resKey]storedKey, error) {
 	rows, err := tx.Query(ctx, `SELECT layer, api_version, kind, namespace, name, resource_version
 		FROM observed_resources WHERE agent_id = $1`, agent)
 	if err != nil {
 		return nil, fmt.Errorf("reading stored resources: %w", err)
 	}
 	defer rows.Close()
-	out := map[string]storedKey{}
+	out := map[resKey]storedKey{}
 	for rows.Next() {
 		var (
 			layer int16
@@ -211,7 +259,7 @@ func storedVersions(ctx context.Context, tx pgx.Tx, agent string) (map[string]st
 			return nil, fmt.Errorf("reading stored resources: %w", err)
 		}
 		k.Layer = agentv1.Layer(layer)
-		out[protocol.ResourceKeyString(&k)] = storedKey{key: &k, rv: rv}
+		out[keyOf(&k)] = storedKey{key: &k, rv: rv}
 	}
 	return out, rows.Err()
 }
@@ -223,12 +271,12 @@ type storedKey struct {
 
 // queueChanges adds a delta's changes to b, updating stored as it goes, and
 // returns the new state hash.
-func queueChanges(b *pgx.Batch, agent string, hash protocol.StateHash, stored map[string]storedKey,
+func queueChanges(b *pgx.Batch, agent string, hash protocol.StateHash, stored map[resKey]storedKey,
 	changes []*agentv1.Change, gen int64, at time.Time,
 ) protocol.StateHash {
 	for _, c := range changes {
 		r := c.GetResource()
-		ks := protocol.ResourceKeyString(r.GetKey())
+		ks := keyOf(r.GetKey())
 		old, had := stored[ks]
 		switch c.GetOp() {
 		case agentv1.Change_OP_UPSERT:
@@ -264,14 +312,15 @@ func (o *Observed) ApplyDelta(ctx context.Context, id *agentv1.Identity, mode ag
 		if dec = state.ClassifyDelta(cur, d); dec != state.DeltaApply {
 			return nil
 		}
-		var upserts []*agentv1.Resource
 		for _, c := range d.GetChanges() {
-			if c.GetOp() == agentv1.Change_OP_UPSERT {
-				upserts = append(upserts, c.GetResource())
+			if err = checkKey(c.GetResource()); err != nil {
+				return err
 			}
-		}
-		if err = checkJSON(upserts...); err != nil {
-			return err
+			if c.GetOp() == agentv1.Change_OP_UPSERT {
+				if err = checkBody(c.GetResource()); err != nil {
+					return err
+				}
+			}
 		}
 		agent, at, gen := AgentKey(id), o.now(), gen64(d.GetGeneration())
 		stored, err := storedVersions(ctx, tx, agent)
@@ -282,7 +331,10 @@ func (o *Observed) ApplyDelta(ctx context.Context, id *agentv1.Identity, mode ag
 		hash := queueChanges(b, agent, cur.Hash, stored, d.GetChanges(), gen, at)
 		b.Queue(`UPDATE agent_state SET generation = $2, state_hash = $3, last_seen_at = $4, updated_at = $4
 			WHERE agent_id = $1`, agent, gen, hash.Bytes(), at)
-		return sendBatch(ctx, tx, b)
+		if err = sendBatch(ctx, tx, b); isDataError(err) {
+			return fmt.Errorf("%w: %w", ErrInvalidResource, err)
+		}
+		return err
 	})
 	return dec, err
 }
@@ -290,33 +342,36 @@ func (o *Observed) ApplyDelta(ctx context.Context, id *agentv1.Identity, mode ag
 // AddSnapshotChunk stores one chunk; when the snapshot is complete and
 // intact it replaces the agent's state in the same transaction. A complete
 // snapshot is authoritative whatever its generation (agents may restart from
-// generation 1). History records only what actually changed.
+// generation 1), unless it is one of the last few applied (a redelivery).
+// History records only what actually changed. One snapshot per agent is
+// staged at a time (a newer one replaces it), within MaxSnapshotChunks and
+// MaxStagedBytes.
 func (o *Observed) AddSnapshotChunk(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, s *agentv1.StateSnapshot) (SnapshotResult, error) {
 	var res SnapshotResult
 	err := o.inTx(ctx, func(tx pgx.Tx) error {
-		cur, lastSnapshot, err := lockAgent(ctx, tx, id, mode)
+		_, applied, err := lockAgent(ctx, tx, id, mode)
 		if err != nil {
 			return err
 		}
 		agent := AgentKey(id)
-		if cur.Known && s.GetSnapshotId() == lastSnapshot {
+		if slices.Contains(applied, s.GetSnapshotId()) {
 			res = SnapshotDuplicate
+			return nil
+		}
+		if s.GetChunkCount() == 0 || s.GetChunkCount() > MaxSnapshotChunks || s.GetChunkIndex() >= s.GetChunkCount() {
+			res = SnapshotCorrupt
 			return nil
 		}
 		raw, err := proto.Marshal(s)
 		if err != nil {
 			return fmt.Errorf("encoding snapshot chunk: %w", err)
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO snapshot_chunks
-			(agent_id, snapshot_id, chunk_index, chunk_count, generation, state_hash, chunk, received_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING`,
-			agent, s.GetSnapshotId(), int32(s.GetChunkIndex()), int32(s.GetChunkCount()), //nolint:gosec // chunk counts are small
-			gen64(s.GetGeneration()), s.GetStateHash(), raw, o.now()); err != nil {
-			return fmt.Errorf("storing snapshot chunk: %w", err)
+		res, err = o.stageChunk(ctx, tx, agent, s, raw)
+		if err != nil || res != SnapshotPending {
+			return err
 		}
 		chunks, err := loadChunks(ctx, tx, agent, s.GetSnapshotId(), s.GetChunkCount())
 		if err != nil || chunks == nil {
-			res = SnapshotPending
 			return err
 		}
 		res, err = o.applySnapshot(ctx, tx, agent, chunks)
@@ -325,11 +380,49 @@ func (o *Observed) AddSnapshotChunk(ctx context.Context, id *agentv1.Identity, m
 	return res, err
 }
 
-// loadChunks returns the snapshot's chunks in order, or nil if some are missing.
+// stageChunk keeps one chunk: it drops other snapshots' chunks for the agent
+// (one in flight), refuses chunk counts that change within a snapshot and
+// staging beyond MaxStagedBytes. It returns SnapshotPending or
+// SnapshotCorrupt (staging cleared).
+func (o *Observed) stageChunk(ctx context.Context, tx pgx.Tx, agent string, s *agentv1.StateSnapshot, raw []byte) (SnapshotResult, error) {
+	if _, err := tx.Exec(ctx, `DELETE FROM snapshot_chunks WHERE agent_id = $1 AND snapshot_id <> $2`, agent, s.GetSnapshotId()); err != nil {
+		return 0, fmt.Errorf("clearing older snapshot chunks: %w", err)
+	}
+	var otherCounts, staged int64
+	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE chunk_count <> $2), coalesce(sum(length(chunk)), 0)
+		FROM snapshot_chunks WHERE agent_id = $1`, agent, int32(s.GetChunkCount())). //nolint:gosec // bounded by MaxSnapshotChunks
+		Scan(&otherCounts, &staged); err != nil {
+		return 0, fmt.Errorf("checking staged chunks: %w", err)
+	}
+	if otherCounts > 0 || staged+int64(len(raw)) > MaxStagedBytes {
+		if _, err := tx.Exec(ctx, `DELETE FROM snapshot_chunks WHERE agent_id = $1`, agent); err != nil {
+			return 0, fmt.Errorf("clearing snapshot chunks: %w", err)
+		}
+		return SnapshotCorrupt, nil
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO snapshot_chunks
+		(agent_id, snapshot_id, chunk_index, chunk_count, generation, state_hash, chunk, received_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING`,
+		agent, s.GetSnapshotId(), int32(s.GetChunkIndex()), int32(s.GetChunkCount()), //nolint:gosec // bounded by MaxSnapshotChunks
+		gen64(s.GetGeneration()), s.GetStateHash(), raw, o.now()); err != nil {
+		return 0, fmt.Errorf("storing snapshot chunk: %w", err)
+	}
+	return SnapshotPending, nil
+}
+
+// loadChunks returns the snapshot's chunks in order, or nil if some are
+// missing (counted first, so nothing is decoded until all are there).
 func loadChunks(ctx context.Context, tx pgx.Tx, agent, snapshotID string, count uint32) ([]*agentv1.StateSnapshot, error) {
+	var have int64
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM snapshot_chunks WHERE agent_id = $1 AND snapshot_id = $2`,
+		agent, snapshotID).Scan(&have); err != nil {
+		return nil, fmt.Errorf("counting snapshot chunks: %w", err)
+	}
+	if have != int64(count) {
+		return nil, nil
+	}
 	rows, err := tx.Query(ctx, `SELECT chunk FROM snapshot_chunks
-		WHERE agent_id = $1 AND snapshot_id = $2 AND chunk_count = $3 ORDER BY chunk_index`,
-		agent, snapshotID, int32(count)) //nolint:gosec // chunk counts are small
+		WHERE agent_id = $1 AND snapshot_id = $2 ORDER BY chunk_index`, agent, snapshotID)
 	if err != nil {
 		return nil, fmt.Errorf("reading snapshot chunks: %w", err)
 	}
@@ -346,13 +439,7 @@ func loadChunks(ctx context.Context, tx pgx.Tx, agent, snapshotID string, count 
 		}
 		out = append(out, c)
 	}
-	if err = rows.Err(); err != nil {
-		return nil, err
-	}
-	if uint32(len(out)) != count { //nolint:gosec // bounded by count
-		return nil, nil
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (o *Observed) applySnapshot(ctx context.Context, tx pgx.Tx, agent string, chunks []*agentv1.StateSnapshot) (SnapshotResult, error) {
@@ -361,15 +448,12 @@ func (o *Observed) applySnapshot(ctx context.Context, tx pgx.Tx, agent string, c
 	for _, c := range chunks {
 		resources = append(resources, c.GetResources()...)
 	}
-	// Whatever the outcome, these chunks (and older abandoned ones) are done.
+	// Whatever the outcome, this snapshot's chunks are done.
 	if _, err := tx.Exec(ctx, `DELETE FROM snapshot_chunks WHERE agent_id = $1`, agent); err != nil {
 		return 0, fmt.Errorf("clearing snapshot chunks: %w", err)
 	}
-	if !state.CheckSnapshot(resources, last.GetStateHash()) {
+	if !snapshotValid(resources, last.GetStateHash()) {
 		return SnapshotCorrupt, nil
-	}
-	if checkJSON(resources...) != nil {
-		return SnapshotCorrupt, nil //nolint:nilerr // a bad body makes the snapshot corrupt; the store is fine
 	}
 	stored, err := storedVersions(ctx, tx, agent)
 	if err != nil {
@@ -378,7 +462,7 @@ func (o *Observed) applySnapshot(ctx context.Context, tx pgx.Tx, agent string, c
 	at, gen := o.now(), gen64(last.GetGeneration())
 	b := &pgx.Batch{}
 	for _, r := range resources {
-		ks := protocol.ResourceKeyString(r.GetKey())
+		ks := keyOf(r.GetKey())
 		old, had := stored[ks]
 		delete(stored, ks)
 		if had && old.rv == r.GetResourceVersion() {
@@ -390,12 +474,44 @@ func (o *Observed) applySnapshot(ctx context.Context, tx pgx.Tx, agent string, c
 		queueDelete(b, agent, gone.key, gone.rv, gen, at)
 	}
 	b.Queue(`UPDATE agent_state SET generation = $2, state_hash = $3, snapshot_id = $4, last_full_sync_at = $5,
+		applied_snapshots = (ARRAY[$4::text] || applied_snapshots)[1:$6],
 		last_seen_at = $5, behind_since = NULL, resync_requested_at = NULL, resync_reason = NULL, updated_at = $5
-		WHERE agent_id = $1`, agent, gen, last.GetStateHash(), last.GetSnapshotId(), at)
-	if err = sendBatch(ctx, tx, b); err != nil {
+		WHERE agent_id = $1`, agent, gen, last.GetStateHash(), last.GetSnapshotId(), at, recentSnapshots)
+	// A savepoint, so a value Postgres refuses discards only the snapshot's
+	// writes, and the chunk clean-up above still commits.
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("savepoint: %w", err)
+	}
+	if err = sendBatch(ctx, sp, b); err != nil {
+		_ = sp.Rollback(ctx)
+		if isDataError(err) {
+			return SnapshotCorrupt, nil
+		}
 		return 0, err
 	}
+	if err = sp.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("releasing savepoint: %w", err)
+	}
 	return SnapshotApplied, nil
+}
+
+// snapshotValid checks a complete snapshot: every key and body storable,
+// no key twice (a duplicate would make the hash disagree with the rows), and
+// the resources match the hash the agent sent.
+func snapshotValid(resources []*agentv1.Resource, wireHash []byte) bool {
+	seen := make(map[resKey]struct{}, len(resources))
+	for _, r := range resources {
+		if checkKey(r) != nil || checkBody(r) != nil {
+			return false
+		}
+		k := keyOf(r.GetKey())
+		if _, dup := seen[k]; dup {
+			return false
+		}
+		seen[k] = struct{}{}
+	}
+	return state.CheckSnapshot(resources, wireHash)
 }
 
 // Heartbeat records that the agent was seen and checks its state hash. When
@@ -546,17 +662,52 @@ func historyPartition(month time.Time) string {
 }
 
 // EnsureHistoryPartitions creates the monthly history partitions from the
-// month containing now through monthsAhead more. Safe to call repeatedly.
+// month containing now through monthsAhead more. Safe to call repeatedly. If
+// rows for a month already sit in the default partition (partition creation
+// fell behind), they are moved into the new partition. Errors don't stop the
+// later months; all are returned.
 func (o *Observed) EnsureHistoryPartitions(ctx context.Context, now time.Time, monthsAhead int) error {
 	m := monthStart(now.UTC())
+	var errs []error
 	for i := 0; i <= monthsAhead; i++ {
-		from, to := m.AddDate(0, i, 0), m.AddDate(0, i+1, 0)
-		// Names and bounds are generated here, never from input.
-		sql := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s PARTITION OF observed_history FOR VALUES FROM ('%s') TO ('%s')`,
-			historyPartition(from), from.Format(time.RFC3339), to.Format(time.RFC3339))
-		if _, err := o.Pool.Exec(ctx, sql); err != nil {
-			return fmt.Errorf("creating history partition %s: %w", historyPartition(from), err)
+		if err := o.createMonth(ctx, m.AddDate(0, i, 0)); err != nil {
+			errs = append(errs, err)
 		}
+	}
+	return errors.Join(errs...)
+}
+
+func (o *Observed) createMonth(ctx context.Context, from time.Time) error {
+	name, to := historyPartition(from), from.AddDate(0, 1, 0)
+	// Names and bounds are generated here, never from input.
+	bounds := fmt.Sprintf(`FROM ('%s') TO ('%s')`, from.Format(time.RFC3339), to.Format(time.RFC3339))
+	_, err := o.Pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS `+name+` PARTITION OF observed_history FOR VALUES `+bounds)
+	var pg *pgconn.PgError
+	if err == nil || !errors.As(err, &pg) || pg.Code != "23514" { // check_violation: rows in the default partition
+		if err != nil {
+			return fmt.Errorf("creating history partition %s: %w", name, err)
+		}
+		return nil
+	}
+	// Move that month's rows out of the default partition into a new one.
+	err = o.inTx(ctx, func(tx pgx.Tx) error {
+		for _, q := range []string{
+			`ALTER TABLE observed_history DETACH PARTITION observed_history_default`,
+			`CREATE TABLE ` + name + ` PARTITION OF observed_history FOR VALUES ` + bounds,
+			fmt.Sprintf(`INSERT INTO observed_history SELECT * FROM observed_history_default
+				WHERE recorded_at >= '%s' AND recorded_at < '%s'`, from.Format(time.RFC3339), to.Format(time.RFC3339)),
+			fmt.Sprintf(`DELETE FROM observed_history_default WHERE recorded_at >= '%s' AND recorded_at < '%s'`,
+				from.Format(time.RFC3339), to.Format(time.RFC3339)),
+			`ALTER TABLE observed_history ATTACH PARTITION observed_history_default DEFAULT`,
+		} {
+			if _, qErr := tx.Exec(ctx, q); qErr != nil {
+				return qErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("creating history partition %s from the default partition: %w", name, err)
 	}
 	return nil
 }
@@ -566,7 +717,8 @@ func (o *Observed) EnsureHistoryPartitions(ctx context.Context, now time.Time, m
 func (o *Observed) DropHistoryBefore(ctx context.Context, cutoff time.Time) ([]string, error) {
 	rows, err := o.Pool.Query(ctx, `SELECT c.relname FROM pg_inherits i
 		JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent
-		WHERE p.relname = 'observed_history' AND p.relnamespace = current_schema()::regnamespace`)
+		JOIN pg_namespace n ON n.oid = p.relnamespace
+		WHERE p.relname = 'observed_history' AND n.nspname = current_schema()`)
 	if err != nil {
 		return nil, fmt.Errorf("listing history partitions: %w", err)
 	}

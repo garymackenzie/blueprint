@@ -48,4 +48,4 @@ ADR-0002 put MCP and Blueprint control traffic on one agent-initiated WebSocket.
 
 ## Update 2026-11-30: the state hash (#26)
 
-`Heartbeat.state_hash` and the last `StateSnapshot.state_hash` carry `protocol.StateHash`: the XOR of `SHA-256("<key>\x00<resourceVersion>")` over every resource, where `<key>` is `protocol.ResourceKeyString` (`<layer number>/<apiVersion>/<kind>/<namespace>/<name>`). It is 32 bytes, all zeros for an empty state. It is order-independent and updates one resource at a time (ADR-0010). Changing its inputs needs a new protocol version.
+`Heartbeat.state_hash` and the last `StateSnapshot.state_hash` carry `protocol.StateHash`: the XOR of `SHA-256("<key>\x00<resourceVersion>")` over every resource, where `<key>` is `protocol.ResourceKeyString`: the layer number, apiVersion, kind, namespace and name, joined with NUL. NUL and invalid UTF-8 are not allowed in key fields or resource versions. It is 32 bytes, all zeros for an empty state. It is order-independent and updates one resource at a time (ADR-0010). Changing its inputs needs a new protocol version.

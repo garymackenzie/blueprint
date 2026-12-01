@@ -17,8 +17,30 @@ func TestStateHash(t *testing.T) {
 	t.Parallel()
 	a, b, c := res("Pod", "a", "1"), res("Pod", "b", "7"), res("ConfigMap", "a", "3")
 
-	if got := ResourceKeyString(a.GetKey()); got != "6/v1/Pod/default/a" {
+	if got := ResourceKeyString(a.GetKey()); got != "6\x00v1\x00Pod\x00default\x00a" {
 		t.Fatalf("key string %q", got)
+	}
+	// "/" in names can't make two keys collide.
+	k1 := &agentv1.ResourceKey{Kind: "File", Namespace: "a", Name: "b"}
+	k2 := &agentv1.ResourceKey{Kind: "File", Namespace: "", Name: "a/b"}
+	if ResourceKeyString(k1) == ResourceKeyString(k2) {
+		t.Fatal("keys collide")
+	}
+	for _, tc := range []struct {
+		k  *agentv1.ResourceKey
+		rv string
+		ok bool
+	}{
+		{a.GetKey(), "1", true},
+		{&agentv1.ResourceKey{Kind: "Pod", Name: "a\x00b"}, "1", false},
+		{&agentv1.ResourceKey{Kind: "Pod", Name: "a"}, "1\x00", false},
+		{&agentv1.ResourceKey{Kind: "Pod", Name: string([]byte{0xff})}, "1", false},
+		{&agentv1.ResourceKey{Kind: "", Name: "a"}, "1", false},
+		{&agentv1.ResourceKey{Kind: "Pod", Name: ""}, "1", false},
+	} {
+		if got := ValidResourceKey(tc.k, tc.rv); got != tc.ok {
+			t.Errorf("ValidResourceKey(%v, %q) = %v", tc.k, tc.rv, got)
+		}
 	}
 	// Order doesn't matter.
 	if HashOf([]*agentv1.Resource{a, b, c}) != HashOf([]*agentv1.Resource{c, a, b}) {

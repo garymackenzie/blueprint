@@ -15,6 +15,9 @@ CREATE TABLE agent_state (
     generation          bigint,
     state_hash          bytea       CHECK (state_hash IS NULL OR length(state_hash) = 32),
     snapshot_id         text,
+    -- The last few applied snapshot IDs, newest first: a redelivered older
+    -- snapshot is recognised and not re-applied.
+    applied_snapshots   text[]      NOT NULL DEFAULT '{}',
     last_seen_at        timestamptz,
     last_full_sync_at   timestamptz,
     -- When heartbeats first reported a newer generation than the stored one.

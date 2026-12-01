@@ -321,3 +321,111 @@ func TestObservedHistoryPartitionsAndSweep(t *testing.T) {
 		t.Fatalf("swept %d chunks", n)
 	}
 }
+
+// Findings from the #65 review, each as a regression test.
+func TestObservedReviewFindings(t *testing.T) {
+	o, _ := migratedObserved(t)
+	ctx := context.Background()
+	file := func(ns, name, rv string) *agentv1.Resource {
+		return &agentv1.Resource{
+			Key:             &agentv1.ResourceKey{Layer: agentv1.Layer_LAYER_OS, Kind: "File", Namespace: ns, Name: name},
+			ResourceVersion: rv, Json: []byte(`{}`),
+		}
+	}
+
+	// Keys with "/" in names don't collide: both are kept, and deleting one
+	// leaves the other, with the hash still matching the rows.
+	ab, aSlashB := file("a", "b", "1"), file("", "a/b", "1")
+	for _, ch := range snapshot("s1", 1, 10, ab, aSlashB) {
+		if r := must(o.AddSnapshotChunk(ctx, node, nodeM, ch)); r != SnapshotApplied {
+			t.Fatalf("snapshot with path-like names: %v", r)
+		}
+	}
+	checkState(t, o, node, 1, ab, aSlashB)
+	must(o.ApplyDelta(ctx, node, nodeM, &agentv1.StateDelta{BaseGeneration: 1, Generation: 2, Changes: []*agentv1.Change{del(ab)}}))
+	checkState(t, o, node, 2, aSlashB)
+
+	// A snapshot with the same key twice is corrupt (its hash would cancel).
+	x := pod("x", "1")
+	dup := snapshot("s2", 3, 10, x, x)
+	if r := must(o.AddSnapshotChunk(ctx, node, nodeM, dup[0])); r != SnapshotCorrupt {
+		t.Fatalf("duplicate keys: %v", r)
+	}
+	checkState(t, o, node, 2, aSlashB)
+
+	// A redelivered older snapshot doesn't roll back newer state.
+	a, b := pod("a", "1"), pod("b", "1")
+	older := snapshot("s3", 3, 10, a)
+	newer := snapshot("s4", 4, 10, a, b)
+	must(o.AddSnapshotChunk(ctx, node, nodeM, older[0]))
+	must(o.AddSnapshotChunk(ctx, node, nodeM, newer[0]))
+	if r := must(o.AddSnapshotChunk(ctx, node, nodeM, older[0])); r != SnapshotDuplicate {
+		t.Fatalf("redelivered older snapshot: %v", r)
+	}
+	checkState(t, o, node, 4, a, b)
+
+	// Chunk limits: an absurd chunk count, and a count that changes within a
+	// snapshot, are corrupt; a newer snapshot replaces one still in flight.
+	if r := must(o.AddSnapshotChunk(ctx, node, nodeM, &agentv1.StateSnapshot{SnapshotId: "huge", ChunkCount: MaxSnapshotChunks + 1})); r != SnapshotCorrupt {
+		t.Fatalf("huge chunk count: %v", r)
+	}
+	must(o.AddSnapshotChunk(ctx, node, nodeM, &agentv1.StateSnapshot{SnapshotId: "s5", ChunkIndex: 0, ChunkCount: 3}))
+	if r := must(o.AddSnapshotChunk(ctx, node, nodeM, &agentv1.StateSnapshot{SnapshotId: "s5", ChunkIndex: 1, ChunkCount: 2})); r != SnapshotCorrupt {
+		t.Fatalf("changing chunk count: %v", r)
+	}
+	must(o.AddSnapshotChunk(ctx, node, nodeM, &agentv1.StateSnapshot{SnapshotId: "s6", ChunkIndex: 0, ChunkCount: 2}))
+	two := snapshot("s7", 5, 1, a, b)
+	must(o.AddSnapshotChunk(ctx, node, nodeM, two[0]))
+	var staged int
+	if err := o.Pool.QueryRow(ctx, `SELECT count(*) FROM snapshot_chunks WHERE agent_id = $1`, AgentKey(node)).Scan(&staged); err != nil || staged != 1 {
+		t.Fatalf("staged chunks: %d %v (older in-flight snapshot should be dropped)", staged, err)
+	}
+	if r := must(o.AddSnapshotChunk(ctx, node, nodeM, two[1])); r != SnapshotApplied {
+		t.Fatalf("snapshot after the in-flight one was replaced: %v", r)
+	}
+	checkState(t, o, node, 5, a, b)
+
+	// Valid JSON that Postgres refuses: a delta is refused as invalid; a
+	// snapshot is corrupt, changes nothing, and leaves no chunks behind.
+	nul := pod("nul", "1")
+	nul.Json = []byte(`{"v":"\u0000"}`)
+	if _, err := o.ApplyDelta(ctx, node, nodeM, &agentv1.StateDelta{BaseGeneration: 5, Generation: 6, Changes: []*agentv1.Change{upsert(nul)}}); !errors.Is(err, ErrInvalidResource) {
+		t.Fatalf(`delta with "\u0000": %v`, err)
+	}
+	for _, ch := range snapshot("s8", 6, 10, a, nul) {
+		if r := must(o.AddSnapshotChunk(ctx, node, nodeM, ch)); r != SnapshotCorrupt {
+			t.Fatalf(`snapshot with "\u0000": %v`, r)
+		}
+	}
+	checkState(t, o, node, 5, a, b)
+	if err := o.Pool.QueryRow(ctx, `SELECT count(*) FROM snapshot_chunks`).Scan(&staged); err != nil || staged != 0 {
+		t.Fatalf("chunks left after a refused snapshot: %d %v", staged, err)
+	}
+	// NUL in a key is refused before reaching Postgres.
+	badKey := pod("a\x00b", "1")
+	if _, err := o.ApplyDelta(ctx, node, nodeM, &agentv1.StateDelta{BaseGeneration: 5, Generation: 6, Changes: []*agentv1.Change{upsert(badKey)}}); !errors.Is(err, ErrInvalidResource) {
+		t.Fatalf("NUL in key: %v", err)
+	}
+	// An invalid identity is refused.
+	if _, err := o.Heartbeat(ctx, &agentv1.Identity{Fleet: "Bad/Fleet", Site: "s", Node: "n"}, nodeM, &agentv1.Heartbeat{}); err == nil {
+		t.Fatal("invalid identity accepted")
+	}
+
+	// History rows that landed in the default partition (creation fell
+	// behind) are moved when the month's partition is created.
+	if _, err := o.Pool.Exec(ctx, `INSERT INTO observed_history (agent_id, recorded_at, generation, op, layer, api_version, kind, namespace, name, resource_version)
+		VALUES ('x', '2027-02-10T00:00:00Z', 1, 'delete', 1, '', 'Pod', '', 'p', '1')`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := o.EnsureHistoryPartitions(ctx, time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC), 1); err != nil {
+		t.Fatalf("partitions with rows in the default partition: %v", err)
+	}
+	var inDefault, inFeb int
+	if err := o.Pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM observed_history_default WHERE recorded_at >= '2027-02-01'), (SELECT count(*) FROM observed_history_y2027m02)`).Scan(&inDefault, &inFeb); err != nil {
+		t.Fatal(err)
+	}
+	if inDefault != 0 || inFeb != 1 {
+		t.Fatalf("rows not moved out of the default partition: default=%d feb=%d", inDefault, inFeb)
+	}
+}
