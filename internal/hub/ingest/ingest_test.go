@@ -34,9 +34,9 @@ func (f *fakeStore) Heartbeat(context.Context, *agentv1.Identity, agentv1.AgentM
 	return f.verdict, f.err
 }
 
-func (f *fakeStore) RequestResync(_ context.Context, _ *agentv1.Identity, _ agentv1.AgentMode, r agentv1.ResyncRequest_Reason) (bool, error) {
+func (f *fakeStore) RequestResync(_ context.Context, _ *agentv1.Identity, _ agentv1.AgentMode, r agentv1.ResyncRequest_Reason) (bool, uint64, error) {
 	f.requested = append(f.requested, r)
-	return f.allow, nil
+	return f.allow, 41, nil
 }
 
 var id = &agentv1.Identity{Fleet: "f", Site: "s", Node: "n"}
@@ -105,6 +105,32 @@ func TestHandle(t *testing.T) {
 			}
 		})
 	}
+	// The hub's own generation goes into the request, not the agent's.
+	var got *agentv1.ResyncRequest
+	gen := &Ingestor{Store: &fakeStore{verdict: state.HeartbeatVerdict{Resync: true, HubGeneration: 7}}, Resync: func(_ context.Context, _ *agentv1.Identity, r *agentv1.ResyncRequest) error {
+		got = r
+		return nil
+	}}
+	gen.Handle(context.Background(), id, agentv1.AgentMode_AGENT_MODE_NODE, frame(&agentv1.Heartbeat{Generation: 99}), 1)
+	if got.GetHubGeneration() != 7 {
+		t.Fatalf("hub generation %d, want 7", got.GetHubGeneration())
+	}
+	gen.Store = &fakeStore{delta: state.DeltaGap, allow: true}
+	gen.Handle(context.Background(), id, agentv1.AgentMode_AGENT_MODE_NODE, frame(&agentv1.StateDelta{BaseGeneration: 50}), 3)
+	if got.GetHubGeneration() != 41 {
+		t.Fatalf("hub generation after a gap %d, want 41", got.GetHubGeneration())
+	}
+	// A frame that keeps failing is dropped after MaxStoreRetries.
+	failing := &Ingestor{Store: &fakeStore{err: errors.New("deadlock detected")}, MaxStoreRetries: 5}
+	for _, f := range []*agentv1.Frame{frame(&agentv1.Heartbeat{}), frame(&agentv1.StateDelta{})} {
+		if o := failing.Handle(context.Background(), id, agentv1.AgentMode_AGENT_MODE_NODE, f, 4); o != Retry {
+			t.Fatalf("attempt 4: %v", o)
+		}
+		if o := failing.Handle(context.Background(), id, agentv1.AgentMode_AGENT_MODE_NODE, f, 5); o != Drop {
+			t.Fatalf("attempt 5: %v", o)
+		}
+	}
+
 	// No resyncer and no counter: still fine.
 	i := &Ingestor{Store: &fakeStore{verdict: state.HeartbeatVerdict{Resync: true}}}
 	if i.Handle(context.Background(), id, agentv1.AgentMode_AGENT_MODE_NODE, frame(&agentv1.Heartbeat{}), 1) != Done {

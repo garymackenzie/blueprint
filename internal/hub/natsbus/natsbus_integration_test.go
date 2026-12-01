@@ -225,7 +225,15 @@ func TestStateStreamIngest(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	log := slog.New(slog.DiscardHandler)
-	b, err := Connect(ctx, url, "replica-s", log)
+	fleetSuffix := make([]byte, 3)
+	if _, err := rand.Read(fleetSuffix); err != nil {
+		t.Fatal(err)
+	}
+	ns := "t" + hex.EncodeToString(fleetSuffix) // a stream of its own: tests share the NATS server
+	if _, err := Connect(ctx, url, "x", log, Namespace("Bad.NS")); err == nil {
+		t.Fatal("invalid namespace accepted")
+	}
+	b, err := Connect(ctx, url, "replica-s", log, Namespace(ns))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +272,9 @@ func TestStateStreamIngest(t *testing.T) {
 		return ingest.Done
 	}
 	done := make(chan error, 1)
-	go func() { done <- b.ConsumeState(ctx, 2, handler) }()
+	go func() {
+		done <- b.ConsumeState(ctx, 2, handler)
+	}()
 
 	hb := func(gen uint64) *agentv1.Frame {
 		return &agentv1.Frame{Body: &agentv1.Frame_Heartbeat{Heartbeat: &agentv1.Heartbeat{Generation: gen}}}
@@ -287,7 +297,7 @@ func TestStateStreamIngest(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer nc.Close()
-	if err = nc.Publish(StatePrefix+"."+fleet+".s1._.pi-1", []byte("not a frame")); err != nil {
+	if err = nc.Publish("bp.ns."+ns+".state."+fleet+".s1._.pi-1", []byte("not a frame")); err != nil {
 		t.Fatal(err)
 	}
 

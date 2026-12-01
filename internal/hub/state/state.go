@@ -75,11 +75,13 @@ type HeartbeatVerdict struct {
 	Reason agentv1.ResyncRequest_Reason
 	// BehindSince is the new value to store for Current.BehindSince.
 	BehindSince time.Time
+	// HubGeneration is the generation the hub holds (for ResyncRequest).
+	HubGeneration uint64
 }
 
 // CheckHeartbeat compares a heartbeat with the stored state.
 func CheckHeartbeat(p Policy, cur Current, hb *agentv1.Heartbeat, now time.Time) HeartbeatVerdict {
-	v := HeartbeatVerdict{}
+	v := HeartbeatVerdict{HubGeneration: cur.Generation}
 	need := agentv1.ResyncRequest_REASON_UNSPECIFIED
 	hash, hashOK := protocol.ParseStateHash(hb.GetStateHash())
 	switch {

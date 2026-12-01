@@ -77,3 +77,12 @@ Then:
     | 2,025 (re-run) | 6 s | 16 → 211 MiB | 3 → 113 MiB | 14 → 6,090 | 99 KiB RSS, 55 KiB heap |
   - The figure includes TLS and permessage-deflate state (compression without context takeover still keeps a flate writer per connection while it writes).
   - It is an upper bound for idle agents, because it also counts memory left from issuing 2,000 certificates in a few seconds.
+
+## Update 2026-12-01: per-tunnel limits (#26)
+
+- **The read loop never waits for frame handling.** Frames go to a bounded per-tunnel queue (64 by default) with its own goroutine, so pongs and close frames are always read and a slow store or NATS can't get healthy tunnels killed as dead. When the queue is full, frames are dropped and counted in `bp_hub_dropped_frames_total`; the next heartbeat's hash check recovers the state.
+- **Per-tunnel rate limits.** A tunnel is closed with a policy violation above either limit, so one agent can't flood the hub:
+  - 100 frames/s, burst 1,000;
+  - 4 MiB/s, burst 64 MiB.
+- **The largest frame is capped by NATS.** It is 4 MiB by default, but with NATS it is NATS's `max_payload` (1 MB by default) minus headroom, because frames are forwarded there.
+

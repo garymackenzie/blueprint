@@ -64,6 +64,9 @@ func (t *tunnelServer) collectors() []prometheus.Collector {
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 			Name: "bp_hub_tunnels", Help: "Agent tunnels open on this replica.",
 		}, func() float64 { return float64(gw.Connections()) }),
+		prometheus.NewCounterFunc(prometheus.CounterOpts{
+			Name: "bp_hub_dropped_frames_total", Help: "Agent frames dropped because a tunnel's frame queue was full.",
+		}, func() float64 { return float64(gw.DroppedFrames()) }),
 		t.ingest.Frames, t.staleAgents, t.lag,
 	}
 }
@@ -117,7 +120,9 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 			return
 		}
 		if bus == nil {
-			ing.Handle(ctx, c.Identity, c.Mode, f, ingest.LastAttempt)
+			hctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			ing.Handle(hctx, c.Identity, c.Mode, f, ingest.LastAttempt)
 			return
 		}
 		if pubErr := bus.PublishState(ctx, c, f); pubErr != nil {
@@ -126,12 +131,16 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 		}
 	}
 	if cfg.Tunnel.NATSURL != "" {
-		if bus, err = natsbus.Connect(ctx, cfg.Tunnel.NATSURL, cfg.Tunnel.ReplicaID, log); err != nil {
+		if bus, err = natsbus.Connect(ctx, cfg.Tunnel.NATSURL, cfg.Tunnel.ReplicaID, log, natsbus.Namespace(cfg.Tunnel.NATSNamespace)); err != nil {
 			_ = raw.Close()
 			return nil, err
 		}
 		gcfg.Events = bus
-		log.InfoContext(ctx, "agent events and routing via NATS", "replica", cfg.Tunnel.ReplicaID)
+		// Frames are forwarded to NATS: accept none larger than it takes.
+		if limit := bus.MaxPayload() - 16<<10; limit < gateway.DefaultMaxFrame {
+			gcfg.MaxFrame = int(limit)
+		}
+		log.InfoContext(ctx, "agent events and routing via NATS", "replica", cfg.Tunnel.ReplicaID, "max_frame", gcfg.MaxFrame)
 	} else {
 		log.InfoContext(ctx, "no NATS configured: single gateway replica, events logged")
 	}

@@ -7,15 +7,18 @@ import (
 
 func TestIdentityFromSubject(t *testing.T) {
 	t.Parallel()
-	id, ok := identityFromSubject("bp.state.retail.store-1._.pos-1")
+	id, ok := identityFromSubject(StatePrefix, "bp.state.retail.store-1._.pos-1")
 	if !ok || id.GetFleet() != "retail" || id.GetSite() != "store-1" || id.GetCluster() != "" || id.GetNode() != "pos-1" {
 		t.Fatalf("node subject: %v %v", id, ok)
 	}
-	if id, ok = identityFromSubject("bp.state.retail.store-1.edge._"); !ok || id.GetCluster() != "edge" || id.GetNode() != "" {
+	if id, ok = identityFromSubject(StatePrefix, "bp.state.retail.store-1.edge._"); !ok || id.GetCluster() != "edge" || id.GetNode() != "" {
 		t.Fatalf("cluster subject: %v %v", id, ok)
 	}
-	for _, bad := range []string{"bp.state.a.b.c", "bp.other.a.b.c.d", "x.y.a.b.c.d", ""} {
-		if _, ok = identityFromSubject(bad); ok {
+	if id, ok = identityFromSubject("bp.ns.ns1.state", "bp.ns.ns1.state.f.s._.n"); !ok || id.GetFleet() != "f" {
+		t.Fatalf("namespaced subject: %v %v", id, ok)
+	}
+	for _, bad := range []string{"bp.state.a.b.c", "bp.other.a.b.c.d", "x.y.a.b.c.d", "", "bp.state.a.b.c.d.e"} {
+		if _, ok = identityFromSubject(StatePrefix, bad); ok {
 			t.Errorf("%q accepted", bad)
 		}
 	}

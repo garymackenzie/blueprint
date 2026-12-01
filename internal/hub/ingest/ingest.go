@@ -23,7 +23,7 @@ type Store interface {
 	ApplyDelta(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, d *agentv1.StateDelta) (state.DeltaDecision, error)
 	AddSnapshotChunk(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, s *agentv1.StateSnapshot) (store.SnapshotResult, error)
 	Heartbeat(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, hb *agentv1.Heartbeat) (state.HeartbeatVerdict, error)
-	RequestResync(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, reason agentv1.ResyncRequest_Reason) (bool, error)
+	RequestResync(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, reason agentv1.ResyncRequest_Reason) (bool, uint64, error)
 }
 
 // Resyncer sends a ResyncRequest to an agent, wherever its tunnel is.
@@ -67,6 +67,10 @@ type Ingestor struct {
 	// MaxGapRetries is how many deliveries of a delta that leaves a gap are
 	// retried before the hub asks for a snapshot instead. Default 3.
 	MaxGapRetries int
+	// MaxStoreRetries bounds redeliveries after store errors; then the frame
+	// is dropped (a resync recovers the state), so a frame that always fails
+	// can't loop forever. Default 20.
+	MaxStoreRetries int
 	// Frames counts handled frames by type and outcome (optional).
 	Frames *prometheus.CounterVec
 }
@@ -76,6 +80,13 @@ func NewFramesCounter() *prometheus.CounterVec {
 	return prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "bp_hub_ingest_frames_total", Help: "Agent state frames handled, by type and outcome.",
 	}, []string{"type", "outcome"})
+}
+
+func (i *Ingestor) maxStoreRetries() int {
+	if i.MaxStoreRetries <= 0 {
+		return 20
+	}
+	return i.MaxStoreRetries
 }
 
 func (i *Ingestor) log() *slog.Logger {
@@ -97,6 +108,10 @@ func (i *Ingestor) Handle(ctx context.Context, id *agentv1.Identity, mode agentv
 	case *agentv1.Frame_Delta:
 		typ, out = "delta", i.delta(ctx, id, mode, b.Delta, attempt)
 	}
+	if out == Retry && attempt >= i.maxStoreRetries() && typ != "delta" {
+		i.log().WarnContext(ctx, "giving up on agent state frame after repeated failures", "agent", store.AgentKey(id), "frame", typ)
+		out = Drop
+	}
 	if i.Frames != nil {
 		i.Frames.WithLabelValues(typ, out.String()).Inc()
 	}
@@ -109,7 +124,7 @@ func (i *Ingestor) heartbeat(ctx context.Context, id *agentv1.Identity, mode age
 		return i.storeError(ctx, id, "heartbeat", err)
 	}
 	if v.Resync {
-		i.send(ctx, id, v.Reason, hb.GetGeneration())
+		i.send(ctx, id, v.Reason, v.HubGeneration)
 	}
 	return Done
 }
@@ -122,7 +137,7 @@ func (i *Ingestor) snapshot(ctx context.Context, id *agentv1.Identity, mode agen
 	if res == store.SnapshotCorrupt {
 		i.log().WarnContext(ctx, "agent sent a snapshot that can't be applied; asking again",
 			"agent", store.AgentKey(id), "snapshot", s.GetSnapshotId())
-		i.request(ctx, id, mode, agentv1.ResyncRequest_REASON_HASH_MISMATCH, 0)
+		i.request(ctx, id, mode, agentv1.ResyncRequest_REASON_HASH_MISMATCH)
 	}
 	return Done
 }
@@ -130,7 +145,11 @@ func (i *Ingestor) snapshot(ctx context.Context, id *agentv1.Identity, mode agen
 func (i *Ingestor) delta(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, d *agentv1.StateDelta, attempt int) Outcome {
 	dec, err := i.Store.ApplyDelta(ctx, id, mode, d)
 	if err != nil {
-		return i.storeError(ctx, id, "delta", err)
+		if out := i.storeError(ctx, id, "delta", err); out == Drop || attempt < i.maxStoreRetries() {
+			return out
+		}
+		i.log().WarnContext(ctx, "giving up on agent delta after repeated failures", "agent", store.AgentKey(id))
+		return Drop
 	}
 	if dec != state.DeltaGap {
 		return Done
@@ -142,7 +161,7 @@ func (i *Ingestor) delta(ctx context.Context, id *agentv1.Identity, mode agentv1
 	if attempt < maxRetries {
 		return Retry // the missing delta may still be in flight
 	}
-	i.request(ctx, id, mode, agentv1.ResyncRequest_REASON_GENERATION_GAP, d.GetBaseGeneration())
+	i.request(ctx, id, mode, agentv1.ResyncRequest_REASON_GENERATION_GAP)
 	return Done
 }
 
@@ -158,8 +177,8 @@ func (i *Ingestor) storeError(ctx context.Context, id *agentv1.Identity, what st
 }
 
 // request records a resync (rate-limited) and sends it if recorded.
-func (i *Ingestor) request(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, reason agentv1.ResyncRequest_Reason, hubGen uint64) {
-	ok, err := i.Store.RequestResync(ctx, id, mode, reason)
+func (i *Ingestor) request(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, reason agentv1.ResyncRequest_Reason) {
+	ok, hubGen, err := i.Store.RequestResync(ctx, id, mode, reason)
 	if err != nil {
 		i.log().WarnContext(ctx, "recording resync request failed", "agent", store.AgentKey(id), "err", err)
 		return

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -71,6 +72,14 @@ func upsert(r *agentv1.Resource) *agentv1.Change {
 
 func del(r *agentv1.Resource) *agentv1.Change {
 	return &agentv1.Change{Op: agentv1.Change_OP_DELETE, Resource: &agentv1.Resource{Key: r.GetKey(), ResourceVersion: r.GetResourceVersion()}}
+}
+
+// must2 is must for two values.
+func must2[A, B any](a A, b B, err error) (A, B) {
+	if err != nil {
+		panic(err)
+	}
+	return a, b
 }
 
 // must returns v, failing the test (by panicking) on err. Go can't pass a
@@ -237,12 +246,26 @@ func TestObservedHeartbeatsAndResync(t *testing.T) {
 	}
 
 	// RequestResync shares the same rate limit.
-	if ok := must(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_GENERATION_GAP)); ok {
+	if ok, _ := must2(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_GENERATION_GAP)); ok {
 		t.Fatal("resync recorded twice within the interval")
 	}
 	clk.add(10 * time.Minute)
-	if ok := must(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_OPERATOR_REQUEST)); !ok {
-		t.Fatal("resync after the interval refused")
+	if ok, gen := must2(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_OPERATOR_REQUEST)); !ok || gen != 1 {
+		t.Fatalf("resync after the interval: %v, hub generation %d", ok, gen)
+	}
+
+	// While a snapshot is being staged, the hub doesn't ask for another.
+	clk.add(10 * time.Minute)
+	must(o.AddSnapshotChunk(ctx, cluster, cm, &agentv1.StateSnapshot{SnapshotId: "staging", ChunkIndex: 0, ChunkCount: 2}))
+	if v = must(o.Heartbeat(ctx, cluster, cm, hb(9, a))); v.Resync {
+		t.Fatal("resync asked for while a snapshot is being staged")
+	}
+	if ok, _ := must2(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_GENERATION_GAP)); ok {
+		t.Fatal("resync recorded while a snapshot is being staged")
+	}
+	clk.add(3 * time.Minute) // the staged snapshot is stale now
+	if ok, _ := must2(o.RequestResync(ctx, cluster, cm, agentv1.ResyncRequest_REASON_GENERATION_GAP)); !ok {
+		t.Fatal("resync refused although the staged snapshot is stale")
 	}
 
 	// Staleness.
@@ -415,8 +438,10 @@ func TestObservedReviewFindings(t *testing.T) {
 	}
 	// A snapshot ID is required; the same state re-sent under a new ID (after
 	// a hash-mismatch resync) applies.
-	if r := must(o.AddSnapshotChunk(ctx, node, nodeM, &agentv1.StateSnapshot{ChunkCount: 1})); r != SnapshotCorrupt {
-		t.Fatalf("empty snapshot ID: %v", r)
+	for _, badID := range []string{"", "bad\x00id", strings.Repeat("x", maxSnapshotID+1)} {
+		if r := must(o.AddSnapshotChunk(ctx, node, nodeM, &agentv1.StateSnapshot{SnapshotId: badID, ChunkCount: 1})); r != SnapshotCorrupt {
+			t.Fatalf("snapshot ID %q: %v", badID, r)
+		}
 	}
 	if _, err := o.Pool.Exec(ctx, `UPDATE agent_state SET state_hash = $2 WHERE agent_id = $1`, AgentKey(node), make([]byte, 32)); err != nil {
 		t.Fatal(err) // the hub's copy diverges

@@ -55,3 +55,8 @@ ADR-0002 put MCP and Blueprint control traffic on one agent-initiated WebSocket.
 Two further rules:
 - `StateSnapshot.snapshot_id` is required and unique per snapshot attempt. It is never reused, including across agent restarts, because the hub ignores an ID it applied recently as a redelivery.
 - A delete carries the full key. It is 32 bytes, all zeros for an empty state. It is order-independent and updates one resource at a time (ADR-0010). Changing its inputs needs a new protocol version.
+
+## Update 2026-12-01: frame size
+
+Agents keep frames under 1 MiB, the default NATS `max_payload` that the hub forwards through: snapshot chunks of about 512 KiB or less. The gateway refuses larger frames (ADR-0009).
+

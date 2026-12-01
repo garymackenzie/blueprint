@@ -104,6 +104,11 @@ func TestTunnelEndToEnd(t *testing.T) {
 			}
 		}
 	}
+	nsBytes := make([]byte, 3)
+	if _, err = rand.Read(nsBytes); err != nil {
+		t.Fatal(err)
+	}
+	natsNS := "it" + hex.EncodeToString(nsBytes) // a stream of its own: tests share the NATS server
 	hubCtx, stopHub := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -112,7 +117,7 @@ func TestTunnelEndToEnd(t *testing.T) {
 			CA: ca.Config{Mode: ca.ModeLab, Dir: caDir}, AutoApprove: true, MaxOffline: time.Hour,
 			Tunnel: config.Tunnel{
 				Addr: tunnelAddr, Hostnames: []string{"127.0.0.1"}, Heartbeat: time.Second, Revalidate: 200 * time.Millisecond,
-				NATSURL: natsURL, ReplicaID: "it-hub",
+				NATSURL: natsURL, ReplicaID: "it-hub", NATSNamespace: natsNS,
 			},
 		}, log, ln)
 	}()

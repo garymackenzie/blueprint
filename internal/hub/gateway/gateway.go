@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -32,9 +33,10 @@ const Path = "/v1/tunnel"
 
 // Limits.
 const (
-	maxMessage   = 4 << 20 // bytes per frame
-	helloTimeout = 10 * time.Second
-	missedPongs  = 3
+	// DefaultMaxFrame is the default largest frame accepted (Config.MaxFrame).
+	DefaultMaxFrame = 4 << 20
+	helloTimeout    = 10 * time.Second
+	missedPongs     = 3
 )
 
 // Errors.
@@ -83,13 +85,30 @@ type Config struct {
 	Heartbeat time.Duration
 	// Revalidate is how often open tunnels are re-checked (default 5m).
 	Revalidate time.Duration
-	Now        func() time.Time
+	// MaxFrame is the largest frame accepted, in bytes (default
+	// DefaultMaxFrame). Keep it within what OnFrame can forward (e.g. the
+	// NATS max_payload).
+	MaxFrame int
+	// FrameQueue is how many frames per tunnel may wait for OnFrame (default
+	// 64). The read loop never waits for OnFrame, so pongs and close frames
+	// are always read; when the queue is full, frames are dropped (state
+	// recovers through a resync) and counted in DroppedFrames.
+	FrameQueue int
+	// Per-tunnel rate limits (frames/s and bytes/s, with bursts). A tunnel
+	// over either is closed with a policy violation, so one agent can't flood
+	// the hub. Defaults: 100 frames/s (burst 1000), 4 MiB/s (burst 64 MiB);
+	// negative disables.
+	FrameRate, FrameBurst float64
+	ByteRate, ByteBurst   float64
+	Now                   func() time.Time
 }
 
 // Gateway holds this replica's tunnels.
 type Gateway struct {
 	cfg   Config
 	roots *x509.CertPool
+
+	dropped atomic.Uint64 // frames dropped because a tunnel's queue was full
 
 	mu     sync.Mutex
 	conns  map[string]*tunnel // by identity key
@@ -102,6 +121,8 @@ type tunnel struct {
 	ws     *websocket.Conn
 	cancel context.CancelCauseFunc
 	keyFP  string
+
+	frameLimit, byteLimit *bucket
 
 	sendMu sync.Mutex
 	seq    uint64
@@ -127,6 +148,24 @@ func New(cfg Config) *Gateway {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.MaxFrame <= 0 {
+		cfg.MaxFrame = DefaultMaxFrame
+	}
+	if cfg.FrameQueue <= 0 {
+		cfg.FrameQueue = 64
+	}
+	defaults := func(v *float64, d float64) {
+		switch {
+		case *v == 0:
+			*v = d
+		case *v < 0:
+			*v = 0 // unlimited
+		}
+	}
+	defaults(&cfg.FrameRate, 100)
+	defaults(&cfg.FrameBurst, 1000)
+	defaults(&cfg.ByteRate, 4<<20)
+	defaults(&cfg.ByteBurst, 64<<20)
 	roots := x509.NewCertPool()
 	roots.AddCert(cfg.Anchor)
 	return &Gateway{cfg: cfg, roots: roots, conns: map[string]*tunnel{}}
@@ -193,7 +232,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = ws.Close(websocket.StatusPolicyViolation, "subprotocol "+protocol.ID+" required")
 		return
 	}
-	ws.SetReadLimit(maxMessage)
+	ws.SetReadLimit(int64(g.cfg.MaxFrame))
 	ctx, cancel := context.WithCancelCause(context.WithoutCancel(r.Context()))
 	defer cancel(nil)
 
@@ -281,14 +320,32 @@ func (g *Gateway) serve(ctx context.Context, t *tunnel) string {
 	// read tears the connection down without a close frame. Closing the
 	// connection below ends the read instead, after a proper close handshake.
 	readCtx := context.WithoutCancel(ctx)
+	queue := make(chan *agentv1.Frame, g.cfg.FrameQueue)
+	var handler sync.WaitGroup
+	handler.Add(1)
+	go func() { // hands frames to OnFrame in order, off the read loop
+		defer handler.Done()
+		for f := range queue {
+			g.cfg.OnFrame(ctx, t.info, f)
+		}
+	}()
 	go func() {
+		defer close(queue)
 		for {
 			f, err := g.read(readCtx, t)
+			if err == nil {
+				err = g.limit(t, f)
+			}
 			if err != nil {
 				errs <- err
 				return
 			}
-			g.cfg.OnFrame(ctx, t.info, f)
+			select {
+			case queue <- f:
+			default:
+				g.dropped.Add(1)
+				g.cfg.Logger.DebugContext(ctx, "frame queue full; dropping frame", "agent", identityKey(t.info.Identity))
+			}
 		}
 	}()
 	var err error
@@ -298,11 +355,12 @@ func (g *Gateway) serve(ctx context.Context, t *tunnel) string {
 		err = context.Cause(ctx)
 	}
 	t.cancel(err)
+	defer handler.Wait() // OnFrame isn't called after serve returns
 	status := websocket.StatusNormalClosure
 	if errors.Is(err, errShutdown) {
 		status = websocket.StatusGoingAway
 	}
-	if errors.Is(err, errReplaced) || errors.Is(err, errTakenOver) || errors.Is(err, errInvalidated) || errors.Is(err, errViolation) {
+	if errors.Is(err, errReplaced) || errors.Is(err, errTakenOver) || errors.Is(err, errInvalidated) || errors.Is(err, errViolation) || errors.Is(err, errRateLimited) {
 		status = websocket.StatusPolicyViolation
 	}
 	if errors.Is(err, errDead) {
@@ -352,6 +410,7 @@ func (g *Gateway) pingLoop(ctx context.Context, t *tunnel) error {
 
 var (
 	errViolation   = errors.New("protocol violation")
+	errRateLimited = errors.New("agent exceeded its frame rate limit")
 	errDead        = errors.New("dead connection")
 	errReplaced    = errors.New("replaced by a newer connection from the same agent")
 	errInvalidated = errors.New("agent revoked or key superseded")
@@ -442,6 +501,22 @@ func (g *Gateway) Evict(id *agentv1.Identity, session string) {
 		t.cancel(errTakenOver)
 	}
 }
+
+// limit charges a frame against the tunnel's rate limits.
+func (g *Gateway) limit(t *tunnel, f *agentv1.Frame) error {
+	now := g.cfg.Now()
+	if t.frameLimit == nil {
+		t.frameLimit = newBucket(g.cfg.FrameRate, g.cfg.FrameBurst, now)
+		t.byteLimit = newBucket(g.cfg.ByteRate, g.cfg.ByteBurst, now)
+	}
+	if !t.frameLimit.take(1, now) || !t.byteLimit.take(float64(proto.Size(f)), now) {
+		return errRateLimited
+	}
+	return nil
+}
+
+// DroppedFrames counts frames dropped because a tunnel's queue was full.
+func (g *Gateway) DroppedFrames() uint64 { return g.dropped.Load() }
 
 // Connections returns how many tunnels this replica holds.
 func (g *Gateway) Connections() int {

@@ -64,6 +64,9 @@ type Tunnel struct {
 	NATSURL string
 	// ReplicaID names this replica in the routing table (default: hostname).
 	ReplicaID string
+	// NATSNamespace keeps this hub's agent state stream apart from others
+	// sharing the NATS server (empty: the default stream).
+	NATSNamespace string
 	// IngestWorkers is how many workers per replica apply agent state from
 	// NATS (ADR-0010).
 	IngestWorkers int
@@ -115,6 +118,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	tunnelRevalidate := envOr("BP_TUNNEL_REVALIDATE", "5m")
 	fs.StringVar(&tunnelRevalidate, "tunnel-revalidate", tunnelRevalidate, "how often open tunnels are re-checked for revocation [BP_TUNNEL_REVALIDATE]")
 
+	fs.StringVar(&c.Tunnel.NATSNamespace, "nats-namespace", envOr("BP_NATS_NAMESPACE", ""), "separate agent state stream for hubs sharing a NATS server [BP_NATS_NAMESPACE]")
 	ingestWorkers := envOr("BP_INGEST_WORKERS", "8")
 	fs.StringVar(&ingestWorkers, "ingest-workers", ingestWorkers, "workers per replica applying agent state from NATS [BP_INGEST_WORKERS]")
 	historyMonths := envOr("BP_HISTORY_MONTHS", "3")

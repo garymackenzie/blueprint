@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -51,7 +52,28 @@ const (
 	// recentSnapshots is how many applied snapshot IDs are remembered, so a
 	// redelivered older snapshot is recognised and not re-applied.
 	recentSnapshots = 8
+	// maxSnapshotID bounds StateSnapshot.snapshot_id.
+	maxSnapshotID = 128
+	// stagingGrace: while a snapshot has been staged this recently, the hub
+	// doesn't ask for another (it is probably the answer to the last one).
+	stagingGrace = 2 * time.Minute
 )
+
+// validSnapshotID: required, short, valid UTF-8, no NUL (Postgres text).
+func validSnapshotID(id string) bool {
+	return id != "" && len(id) <= maxSnapshotID && utf8.ValidString(id) && !strings.ContainsRune(id, 0)
+}
+
+// stagingActive reports whether a snapshot for the agent is being staged.
+func stagingActive(ctx context.Context, tx pgx.Tx, agent string, now time.Time) (bool, error) {
+	var active bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM snapshot_chunks WHERE agent_id = $1 AND received_at > $2)`,
+		agent, now.Add(-stagingGrace)).Scan(&active)
+	if err != nil {
+		return false, fmt.Errorf("checking staged snapshots: %w", err)
+	}
+	return active, nil
+}
 
 // SnapshotResult says what happened to a snapshot chunk.
 type SnapshotResult int
@@ -354,8 +376,8 @@ func (o *Observed) AddSnapshotChunk(ctx context.Context, id *agentv1.Identity, m
 			return err
 		}
 		agent := AgentKey(id)
-		if s.GetSnapshotId() == "" {
-			res = SnapshotCorrupt // required by the protocol
+		if !validSnapshotID(s.GetSnapshotId()) {
+			res = SnapshotCorrupt // required, and storable
 			return nil
 		}
 		if slices.Contains(applied, s.GetSnapshotId()) {
@@ -381,6 +403,9 @@ func (o *Observed) AddSnapshotChunk(ctx context.Context, id *agentv1.Identity, m
 		res, err = o.applySnapshot(ctx, tx, agent, chunks)
 		return err
 	})
+	if isDataError(err) {
+		return 0, fmt.Errorf("%w: %w", ErrInvalidResource, err)
+	}
 	return res, err
 }
 
@@ -530,6 +555,13 @@ func (o *Observed) Heartbeat(ctx context.Context, id *agentv1.Identity, mode age
 		}
 		at := o.now()
 		v = state.CheckHeartbeat(o.policy(), cur, hb, at)
+		if v.Resync {
+			staging, sErr := stagingActive(ctx, tx, AgentKey(id), at)
+			if sErr != nil {
+				return sErr
+			}
+			v.Resync = !staging // a snapshot is on its way
+		}
 		_, err = tx.Exec(ctx, `UPDATE agent_state SET last_seen_at = $2, behind_since = $3,
 			resync_requested_at = CASE WHEN $4 THEN $2 ELSE resync_requested_at END,
 			resync_reason = CASE WHEN $4 THEN $5 ELSE resync_reason END,
@@ -544,18 +576,24 @@ func (o *Observed) Heartbeat(ctx context.Context, id *agentv1.Identity, mode age
 }
 
 // RequestResync records that the hub is asking the agent for a snapshot
-// (e.g. after a delta gap that didn't close). It returns false, recording
-// nothing, if one was requested within the policy's interval.
-func (o *Observed) RequestResync(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, reason agentv1.ResyncRequest_Reason) (bool, error) {
+// (e.g. after a delta gap that didn't close) and returns the generation the
+// hub holds. It returns false, recording nothing, if one was requested
+// within the policy's interval or a snapshot is being staged.
+func (o *Observed) RequestResync(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, reason agentv1.ResyncRequest_Reason) (bool, uint64, error) {
 	ok := false
+	var hubGen uint64
 	err := o.inTx(ctx, func(tx pgx.Tx) error {
 		cur, _, err := lockAgent(ctx, tx, id, mode)
 		if err != nil {
 			return err
 		}
+		hubGen = cur.Generation
 		at := o.now()
 		if !cur.ResyncRequestedAt.IsZero() && at.Sub(cur.ResyncRequestedAt) < o.policy().MinResyncInterval {
 			return nil
+		}
+		if staging, sErr := stagingActive(ctx, tx, AgentKey(id), at); sErr != nil || staging {
+			return sErr
 		}
 		ok = true
 		_, err = tx.Exec(ctx, `UPDATE agent_state SET resync_requested_at = $2, resync_reason = $3, updated_at = $2
@@ -565,7 +603,7 @@ func (o *Observed) RequestResync(ctx context.Context, id *agentv1.Identity, mode
 		}
 		return nil
 	})
-	return ok, err
+	return ok, hubGen, err
 }
 
 // Agent returns the stored summary for one agent, or ErrNotFound.

@@ -87,7 +87,7 @@ type harness struct {
 	roots  *x509.CertPool
 }
 
-func newHarness(t *testing.T, heartbeat time.Duration) *harness {
+func newHarness(t *testing.T, heartbeat time.Duration, tweak ...func(*Config)) *harness {
 	t.Helper()
 	root, err := pki.NewRootCA("root", pki.RootValidity, time.Now())
 	if err != nil {
@@ -101,10 +101,14 @@ func newHarness(t *testing.T, heartbeat time.Duration) *harness {
 		t: t, ca: ca, dir: &fakeDir{keys: map[string]string{}, revoked: map[string]bool{}},
 		events: &recEvents{done: make(chan string, 8)}, frames: make(chan *agentv1.Frame, 8),
 	}
-	h.gw = New(Config{
+	cfg := Config{
 		Anchor: ca.Cert, Directory: h.dir, Events: h.events, Heartbeat: heartbeat, Revalidate: time.Hour,
 		OnFrame: func(_ context.Context, _ Conn, f *agentv1.Frame) { h.frames <- f },
-	})
+	}
+	for _, fn := range tweak {
+		fn(&cfg)
+	}
+	h.gw = New(cfg)
 	key, err := pki.NewKey()
 	if err != nil {
 		t.Fatal(err)
@@ -535,5 +539,73 @@ func TestCloseAllShutsDown(t *testing.T) {
 	// New tunnels are refused once shutdown has started.
 	if _, code, err := h.dial(ctx, &a); err == nil || code != http.StatusServiceUnavailable {
 		t.Fatalf("connect during shutdown: %v %d", err, code)
+	}
+}
+
+func TestRateLimitClosesTunnel(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	h := newHarness(t, time.Minute, func(c *Config) { c.FrameRate, c.FrameBurst = 1, 3 })
+	a := h.newAgent(h.ca, "pi-1", true)
+	c := h.connect(ctx, a)
+	for range 5 {
+		c.send(ctx, t, &agentv1.Frame{Body: &agentv1.Frame_Ack{Ack: &agentv1.Ack{Seq: 1}}})
+	}
+	for { // read (completing the close handshake) until the hub closes
+		if _, err := c.recv(ctx); err != nil {
+			if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+				t.Fatalf("close status: %v", err)
+			}
+			break
+		}
+	}
+	select {
+	case reason := <-h.events.done:
+		if !strings.Contains(reason, "rate limit") {
+			t.Fatalf("closed for %q", reason)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("flooding agent not closed")
+	}
+}
+
+func TestFullFrameQueueDropsFrames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	release := make(chan struct{})
+	h := newHarness(t, time.Minute, func(c *Config) {
+		c.FrameQueue = 1
+		c.OnFrame = func(context.Context, Conn, *agentv1.Frame) { <-release } // a stuck handler
+	})
+	a := h.newAgent(h.ca, "pi-1", true)
+	c := h.connect(ctx, a)
+	for range 10 {
+		c.send(ctx, t, &agentv1.Frame{Body: &agentv1.Frame_Ack{Ack: &agentv1.Ack{Seq: 1}}})
+	}
+	// The read loop keeps reading (no back-pressure on pongs); extra frames are dropped.
+	waitFor(t, func() bool { return h.gw.DroppedFrames() >= 8 })
+	if h.gw.Connections() != 1 {
+		t.Fatal("tunnel closed although only the handler was slow")
+	}
+	close(release)
+}
+
+func TestBucket(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(0, 0)
+	b := newBucket(2, 4, now)
+	for i := range 4 {
+		if !b.take(1, now) {
+			t.Fatalf("take %d within the burst refused", i)
+		}
+	}
+	if b.take(1, now) {
+		t.Fatal("take beyond the burst allowed")
+	}
+	if !b.take(2, now.Add(time.Second)) { // refilled at 2/s
+		t.Fatal("refill not applied")
+	}
+	if !newBucket(0, 0, now).take(1e9, now) {
+		t.Fatal("rate 0 should be unlimited")
 	}
 }

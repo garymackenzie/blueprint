@@ -97,3 +97,14 @@ Every change for an agent first locks its `agent_state` row, so updates for one 
 - History retention is a setting (months kept). Partitions must be created ahead of time. The hub does this at start-up and daily. If that ever lapses, rows land in the default partition rather than failing.
 - A changed resource-key format, or changed hash inputs, is a protocol change and needs a new protocol version.
 - The #26 scale test checks ingest lag and database size at 2,000 agents. If either is out of budget, revisit batching, or the per-resource history granularity.
+
+## Update 2026-12-01: ingest limits (#66 review)
+
+- **Per-agent limit on the stream.** At most 256 messages per agent subject (`DiscardNewPerSubject`), so a full subject refuses only that agent's frames.
+- **Prefetch of one.** Each worker holds one message at a time, so AckWait measures handling time (not time spent in a client buffer) and replicas share the load. `InProgress` restarts AckWait when handling starts.
+- **Store errors are retried at most 20 times**, then the frame is dropped; a resync recovers the state. Postgres data errors anywhere count as unstorable data and are dropped at once.
+- **No second resync request while a snapshot is staged.** While a snapshot has been staged in the last 2 minutes, heartbeats and gaps don't request another. It is probably the answer to the last request.
+- **`ResyncRequest.hub_generation`** carries the generation the hub holds.
+- **Snapshot IDs** are at most 128 bytes, valid UTF-8, and without NUL.
+- **Hubs sharing a NATS server** can set `BP_NATS_NAMESPACE`. Each hub then gets its own stream, `AGENT_STATE-<ns>`, on subjects `bp.ns.<ns>.state.…`. Work-queue streams allow only one consumer per subject, so two hubs on the default stream would take each other's frames.
+
