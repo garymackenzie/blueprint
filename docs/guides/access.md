@@ -6,12 +6,12 @@ People and tools reach the hub (web UI, `bp`, scripts) with **API tokens**. A to
 
 | Role | Can |
 |---|---|
-| **viewer** | See inventory and live state, in the web UI, the CLI and the API |
-| **operator** | Everything a viewer can, and later start changes (arrives with planning, P3/P4) |
+| **viewer** | See inventory and live state, in the web UI, the CLI and the API; list which tools an agent offers |
+| **operator** | Everything a viewer can, plus ask agents questions with their read-only tools (pod logs, events, resources, inventory; [ADR-0016](../adr/0016-mcp-tools-over-the-tunnel.md)); later start changes (P3/P4) |
 | **approver** | Everything an operator can, and later approve plans |
 | **admin** | Everything, plus manage tokens, machine registration and site labels |
 
-Each role includes the ones below it. Today, viewer and admin are the ones that matter.
+Each role includes the ones below it. Calling an agent's tool needs operator because logs can hold business data; every call is recorded in an audit trail (who, which agent, which tool, the arguments, how it went), never the results themselves.
 
 **Fleets:** a token can be limited to some fleets, such as `lab`. It then sees only those fleets' sites, everywhere: lists, counts, the map and searches. To that token, other fleets don't exist. A token with no fleets listed sees them all.
 

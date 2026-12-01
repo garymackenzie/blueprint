@@ -83,6 +83,10 @@ type Options struct {
 	Sessions SessionStore
 	// UI serves the web UI at / (#27). Nil serves nothing there.
 	UI http.Handler
+	// Tools lists and calls agents' MCP tools (ADR-0016); ToolAudit records
+	// the calls. Nil Tools disables the routes.
+	Tools     ToolCaller
+	ToolAudit ToolAudit
 }
 
 type principalKey struct{}
@@ -137,6 +141,7 @@ func New(o Options) http.Handler {
 	registerTokenRoutes(o, route)
 	registerInventoryRoutes(o, route)
 	registerSessionRoutes(o, route)
+	registerToolRoutes(o, route)
 	if o.UI != nil {
 		route("GET /", o.UI)
 	}
