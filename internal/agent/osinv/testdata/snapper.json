@@ -1,0 +1,6 @@
+{"root":[
+ {"subvolume":"/","number":0,"default":false,"active":false,"type":"single","pre-number":null,"date":"","user":"root","used-space":null,"cleanup":"","description":"current","userdata":null},
+ {"subvolume":"/","number":1,"default":false,"active":false,"type":"single","pre-number":null,"date":"2026-11-02 10:12:01","user":"root","used-space":null,"cleanup":"","description":"first root filesystem","userdata":null},
+ {"subvolume":"/","number":12,"default":false,"active":true,"type":"single","pre-number":null,"date":"2026-11-20 03:00:14","user":"root","used-space":null,"cleanup":"number","description":"Snapshot Update of #11","userdata":{"transactional-update":"yes"}},
+ {"subvolume":"/","number":13,"default":true,"active":false,"type":"single","pre-number":null,"date":"2026-11-30 03:00:09","user":"root","used-space":null,"cleanup":"number","description":"Snapshot Update of #12","userdata":{"transactional-update":"yes"}}
+]}

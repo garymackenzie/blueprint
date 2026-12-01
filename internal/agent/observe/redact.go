@@ -219,3 +219,60 @@ func redactSecretishKeys(m any) any {
 	}
 	return out
 }
+
+// RedactConfig returns a copy of decoded configuration (YAML or JSON: maps,
+// lists, scalars) with credential-looking keys blanked at any depth and
+// credentials in URLs removed, for configuration read off a host (the node
+// agent's k3s/RKE2 config).
+func RedactConfig(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		red, _ := redactSecretishKeys(t).(map[string]any)
+		for k, val := range red {
+			if val != Redacted {
+				red[k] = RedactConfig(val)
+			}
+		}
+		return red
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = RedactConfig(val)
+		}
+		return out
+	case string:
+		return cleanString(t)
+	default:
+		return v
+	}
+}
+
+// RedactKernelArgs redacts a kernel command line's credential-looking
+// parameters ("key=value" whose key names a credential, or any value that
+// looks like one) and credentials in URLs.
+func RedactKernelArgs(cmdline string) string {
+	fields := strings.Fields(cmdline)
+	nextIsValue := false
+	for i, f := range fields {
+		if nextIsValue { // the value of a bare credential flag (init arguments after "--")
+			fields[i], nextIsValue = Redacted, false
+			continue
+		}
+		key, val, hasValue := strings.Cut(f, "=")
+		last := key
+		if j := strings.LastIndexAny(key, ".-_"); j >= 0 {
+			last = key[j+1:]
+		}
+		switch {
+		case hasValue && (valueFlag.MatchString(last) || secretish.MatchString(key) || secretish.MatchString(val)):
+			fields[i] = key + "=" + Redacted
+		case !hasValue && strings.HasPrefix(f, "-") && f != "--":
+			nextIsValue = valueFlag.MatchString(strings.TrimLeft(f, "-"))
+		case !hasValue && secretish.MatchString(f):
+			fields[i] = Redacted
+		default:
+			fields[i] = cleanString(f)
+		}
+	}
+	return strings.Join(fields, " ")
+}

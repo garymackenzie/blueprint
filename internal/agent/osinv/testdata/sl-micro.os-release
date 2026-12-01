@@ -1,0 +1,8 @@
+NAME="SL-Micro"
+VERSION="6.1"
+VERSION_ID="6.1"
+PRETTY_NAME="SUSE Linux Micro 6.1"
+ID="sl-micro"
+ID_LIKE="suse"
+ANSI_COLOR="0;32"
+CPE_NAME="cpe:/o:suse:sl-micro:6.1"

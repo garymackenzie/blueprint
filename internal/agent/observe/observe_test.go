@@ -409,3 +409,32 @@ func TestSanitizeAndAnnotations(t *testing.T) {
 		t.Error("non-maps")
 	}
 }
+
+func TestRedactConfig(t *testing.T) {
+	t.Parallel()
+	in := map[string]any{
+		"token":              "K10abc::server:secret",
+		"agent-token":        "x",
+		"datastore-endpoint": "postgres://k3s:hunter2@db:5432/k3s",
+		"node-label":         []any{"zone=a", "role=edge"},
+		"etcd-s3":            true,
+		"nested":             map[string]any{"etcd-s3-secret-key": "s", "region": "eu"},
+		"tls-san":            []any{map[string]any{"password": "p"}},
+		"cluster-cidr":       "10.42.0.0/16",
+		"max-pods":           110,
+	}
+	got, _ := json.Marshal(RedactConfig(in))
+	want := `{"agent-token":"[redacted]","cluster-cidr":"10.42.0.0/16","datastore-endpoint":"postgres://[redacted]@db:5432/k3s","etcd-s3":true,"max-pods":110,"nested":{"etcd-s3-secret-key":"[redacted]","region":"eu"},"node-label":["zone=a","role=edge"],"tls-san":[{"password":"[redacted]"}],"token":"[redacted]"}`
+	if string(got) != want {
+		t.Errorf("RedactConfig =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestRedactKernelArgs(t *testing.T) {
+	t.Parallel()
+	in := "BOOT_IMAGE=/boot/vmlinuz root=UUID=1234 rw quiet ignition.config.url=https://u:p@cfg/x rd.luks.key=/k.bin combustion.token=abc mitigations=auto bearerXYZ -- --api-key s3cr3t --password hunter2 --addr 0.0.0.0:2024 --tcp-readiness-only"
+	want := "BOOT_IMAGE=/boot/vmlinuz root=UUID=1234 rw quiet ignition.config.url=https://[redacted]@cfg/x rd.luks.key=[redacted] combustion.token=[redacted] mitigations=auto [redacted] -- --api-key [redacted] --password [redacted] --addr 0.0.0.0:2024 --tcp-readiness-only"
+	if got := RedactKernelArgs(in); got != want {
+		t.Errorf("RedactKernelArgs =\n%s\nwant\n%s", got, want)
+	}
+}

@@ -1,0 +1,1 @@
+[{"unit_file":"sshd.service","state":"enabled","preset":"enabled"},{"unit_file":"k3s.service","state":"enabled","preset":"disabled"},{"unit_file":"transactional-update.timer","state":"enabled","preset":"enabled"},{"unit_file":"getty@.service","state":"static","preset":null},{"unit_file":"cups.socket","state":"masked","preset":"disabled"}]

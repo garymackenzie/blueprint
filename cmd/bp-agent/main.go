@@ -29,6 +29,7 @@ const usage = `usage: bp-agent <command> [flags]
 commands:
   node      run the node agent (systemd service on each host)
   cluster   run the cluster agent (Deployment in Kubernetes)
+  inventory print this host's OS inventory (what the node agent reports) as JSON
   version   print version and exit
 
 Run "bp-agent <command> --help" for flags.`
@@ -49,6 +50,13 @@ func run(args []string) int {
 		mode = agentv1.AgentMode_AGENT_MODE_NODE
 	case "cluster":
 		mode = agentv1.AgentMode_AGENT_MODE_CLUSTER
+	case "inventory":
+		// The node agent's OS inventory as JSON (labs, debugging, CI).
+		if err := app.PrintInventory(context.Background(), os.Stdout, nil); err != nil {
+			fmt.Fprintln(os.Stderr, "bp-agent:", err)
+			return 1
+		}
+		return 0
 	case "version", "--version":
 		fmt.Println("bp-agent", version.Get())
 		return 0
