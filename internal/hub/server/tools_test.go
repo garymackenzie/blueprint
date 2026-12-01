@@ -119,8 +119,10 @@ func TestToolCall(t *testing.T) {
 	if rec = doBody(t, h, http.MethodPost, callPath, "", bearer(tok["operator"])); rec.Code != http.StatusOK || ft.timeout != defaultToolTimeout {
 		t.Fatalf("no body: %d %v", rec.Code, ft.timeout)
 	}
-	if rec = doBody(t, h, http.MethodPost, callPath, `{"timeout_seconds":9999}`, bearer(tok["operator"])); rec.Code != http.StatusOK || ft.timeout != maxToolTimeout {
-		t.Fatalf("long timeout: %d %v", rec.Code, ft.timeout)
+	for _, secs := range []string{"9999", "10000000000000"} {
+		if rec = doBody(t, h, http.MethodPost, callPath, `{"timeout_seconds":`+secs+`}`, bearer(tok["operator"])); rec.Code != http.StatusOK || ft.timeout != maxToolTimeout {
+			t.Fatalf("timeout %s: %d %v", secs, rec.Code, ft.timeout)
+		}
 	}
 }
 
@@ -211,6 +213,12 @@ func TestAuditArgs(t *testing.T) {
 	}
 	if truncate("abcdef", 3) != "abc" || truncate("ab", 3) != "ab" {
 		t.Fatal("truncate")
+	}
+	if got := truncate("aé", 2); got != "a" {
+		t.Fatalf("truncate mid-character = %q", got)
+	}
+	if got := truncate("a\x00b\xffc", 10); got != "ab\uFFFDc" {
+		t.Fatalf("truncate unsafe text = %q", got)
 	}
 }
 

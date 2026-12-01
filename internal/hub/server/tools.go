@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
@@ -165,10 +166,12 @@ func (h toolHandlers) call(w http.ResponseWriter, r *http.Request) {
 	}
 	timeout := defaultToolTimeout
 	if req.TimeoutSeconds > 0 {
-		timeout = min(time.Duration(req.TimeoutSeconds)*time.Second, maxToolTimeout)
+		timeout = time.Duration(min(req.TimeoutSeconds, int(maxToolTimeout/time.Second))) * time.Second
 	}
 	// The server's write timeout is shorter than the longest call.
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 10*time.Second))
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 10*time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		h.o.Logger.DebugContext(r.Context(), "extending the write deadline for a tool call", "err", err)
+	}
 
 	p, _ := PrincipalFrom(r.Context())
 	rec := ToolCallRecord{At: time.Now().UTC(), Agent: id, Tool: tool, Arguments: auditArgs(req.Arguments), Caller: p.Name, TokenID: p.TokenID}
@@ -240,9 +243,12 @@ func auditArgs(args map[string]any) json.RawMessage {
 	return data
 }
 
+// truncate makes s safe to store (valid UTF-8, no NUL: it may come from an
+// agent) and at most about n bytes, cut on a character boundary.
 func truncate(s string, n int) string {
+	s = strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "")
 	if len(s) <= n {
 		return s
 	}
-	return s[:n]
+	return strings.ToValidUTF8(s[:n], "")
 }
