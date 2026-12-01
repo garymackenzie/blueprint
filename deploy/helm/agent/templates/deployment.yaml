@@ -67,6 +67,10 @@ spec:
             - name: BP_WATCH_EXCLUDE
               value: {{ join "," . | quote }}
             {{- end }}
+            {{- if .Values.mcp.neverAllowWrite }}
+            - name: BP_MCP_NEVER_ALLOW_WRITE
+              value: "true"
+            {{- end }}
             {{- if or .Values.registration.tokenSecret .Values.registration.token }}
             - name: BP_REGISTRATION_TOKEN
               valueFrom:

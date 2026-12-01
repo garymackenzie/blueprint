@@ -213,3 +213,25 @@ func TestNodeInventorySettings(t *testing.T) {
 		t.Errorf("cluster agent inventory interval = %v, %v", c.InventoryInterval, err)
 	}
 }
+
+func TestMCPNeverAllowWrite(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []agentv1.AgentMode{node, cluster} {
+		base := map[string]string{"BP_FLEET": "f", "BP_SITE": "s", "BP_CLUSTER": "c", "BP_NODE": "n"}
+		c, err := Load(mode, nil, env(base), host("n"))
+		if err != nil || c.MCPNeverAllowWrite {
+			t.Fatalf("%v default: %v %v", mode, c.MCPNeverAllowWrite, err)
+		}
+		base["BP_MCP_NEVER_ALLOW_WRITE"] = "true"
+		if c, err = Load(mode, nil, env(base), host("n")); err != nil || !c.MCPNeverAllowWrite {
+			t.Fatalf("%v from env: %v %v", mode, c.MCPNeverAllowWrite, err)
+		}
+		if c, err = Load(mode, []string{"--mcp-never-allow-write=false"}, env(base), host("n")); err != nil || c.MCPNeverAllowWrite {
+			t.Fatalf("%v flag beats env: %v %v", mode, c.MCPNeverAllowWrite, err)
+		}
+		base["BP_MCP_NEVER_ALLOW_WRITE"] = "maybe"
+		if _, err = Load(mode, nil, env(base), host("n")); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("%v invalid value: %v", mode, err)
+		}
+	}
+}
