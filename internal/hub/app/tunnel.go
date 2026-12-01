@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/hub/config"
 	"github.com/garymackenzie/blueprint/internal/hub/gateway"
+	"github.com/garymackenzie/blueprint/internal/hub/ingest"
 	"github.com/garymackenzie/blueprint/internal/hub/natsbus"
 	"github.com/garymackenzie/blueprint/internal/hub/registration"
 	"github.com/garymackenzie/blueprint/internal/hub/servertls"
@@ -42,6 +44,37 @@ type tunnelServer struct {
 	bus *natsbus.Bus // nil without NATS
 	srv *http.Server
 	ln  net.Listener
+
+	observed *store.Observed
+	ingest   *ingest.Ingestor
+	workers  int
+	history  int           // months kept
+	stale    time.Duration // last seen longer ago than this: stale
+	log      *slog.Logger
+
+	// Metrics, registered by Serve.
+	staleAgents prometheus.Gauge
+	lag         prometheus.Gauge
+}
+
+// collectors are the tunnel's metrics.
+func (t *tunnelServer) collectors() []prometheus.Collector {
+	gw := t.gw
+	return []prometheus.Collector{
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "bp_hub_tunnels", Help: "Agent tunnels open on this replica.",
+		}, func() float64 { return float64(gw.Connections()) }),
+		t.ingest.Frames, t.staleAgents, t.lag,
+	}
+}
+
+// stateFrame reports whether f is one ingest handles.
+func stateFrame(f *agentv1.Frame) bool {
+	switch f.GetBody().(type) {
+	case *agentv1.Frame_Heartbeat, *agentv1.Frame_Snapshot, *agentv1.Frame_Delta:
+		return true
+	}
+	return false
 }
 
 // newTunnel builds the gateway (ADR-0009), or nil when it is disabled or
@@ -74,7 +107,24 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 		Anchor: authority.Cert, Directory: agentDirectory{store: &store.Registrations{Pool: pool}},
 		Logger: log, Heartbeat: cfg.Tunnel.Heartbeat, Revalidate: cfg.Tunnel.Revalidate,
 	}
+	observed := &store.Observed{Pool: pool}
+	ing := &ingest.Ingestor{Store: observed, Log: log, Frames: ingest.NewFramesCounter()}
 	var bus *natsbus.Bus
+	// State frames go to NATS for the ingest workers, or straight to ingest
+	// with one replica (no redelivery there, so a gap resyncs at once).
+	gcfg.OnFrame = func(ctx context.Context, c gateway.Conn, f *agentv1.Frame) {
+		if !stateFrame(f) {
+			return
+		}
+		if bus == nil {
+			ing.Handle(ctx, c.Identity, c.Mode, f, ingest.LastAttempt)
+			return
+		}
+		if pubErr := bus.PublishState(ctx, c, f); pubErr != nil {
+			// The agent's next heartbeat shows the gap; the hub then resyncs.
+			log.WarnContext(ctx, "agent state not queued", "agent", store.AgentKey(c.Identity), "err", pubErr)
+		}
+	}
 	if cfg.Tunnel.NATSURL != "" {
 		if bus, err = natsbus.Connect(ctx, cfg.Tunnel.NATSURL, cfg.Tunnel.ReplicaID, log); err != nil {
 			_ = raw.Close()
@@ -86,6 +136,13 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 		log.InfoContext(ctx, "no NATS configured: single gateway replica, events logged")
 	}
 	gw := gateway.New(gcfg)
+	ing.Resync = func(ctx context.Context, id *agentv1.Identity, req *agentv1.ResyncRequest) error {
+		f := &agentv1.Frame{Body: &agentv1.Frame_Resync{Resync: req}}
+		if bus != nil {
+			return bus.SendTo(id, f)
+		}
+		return gw.Send(ctx, id, f)
+	}
 	if bus != nil {
 		if err = bus.Attach(gw); err != nil { //nolint:contextcheck // Attach only registers NATS callbacks, which use the bus context
 			bus.Close()
@@ -98,6 +155,14 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 	log.InfoContext(ctx, "agent tunnel gateway listening", "addr", raw.Addr().String())
 	return &tunnelServer{
 		gw: gw, bus: bus, ln: tls.NewListener(raw, tlsCfg),
+		observed: observed, ingest: ing, workers: cfg.Tunnel.IngestWorkers, history: cfg.Tunnel.HistoryMonths,
+		stale: 3 * cfg.Tunnel.Heartbeat, log: log,
+		staleAgents: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "bp_hub_stale_agents", Help: "Agents not heard from within three heartbeat intervals.",
+		}),
+		lag: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "bp_hub_ingest_lag", Help: "Agent state frames waiting for ingest (NATS only).",
+		}),
 		// IdleTimeout closes keep-alive connections that never become tunnels;
 		// no ReadTimeout, which would carry over into hijacked tunnels.
 		srv: &http.Server{
@@ -109,8 +174,18 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 
 // run serves tunnels and re-validates them until ctx ends, then closes them.
 func (t *tunnelServer) run(ctx context.Context) error {
-	errc := make(chan error, 2)
+	errc := make(chan error, 4)
 	go func() { errc <- t.gw.Run(ctx) }()
+	go func() { errc <- t.housekeeping(ctx) }()
+	if t.bus != nil {
+		go func() {
+			err := t.bus.ConsumeState(ctx, t.workers, t.ingest.Handle)
+			if err != nil {
+				err = fmt.Errorf("ingest workers: %w", err)
+			}
+			errc <- err
+		}()
+	}
 	go func() {
 		if err := t.srv.Serve(t.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errc <- fmt.Errorf("tunnel server: %w", err)
@@ -133,4 +208,52 @@ func (t *tunnelServer) run(ctx context.Context) error {
 		t.bus.Close() // after the disconnect events have been published
 	}
 	return err
+}
+
+// housekeeping keeps the observed-state store tidy and its metrics current
+// until ctx ends: history partitions ahead of time and retention (daily),
+// abandoned snapshot chunks (every 10 minutes), and the stale-agent and
+// ingest-lag gauges (every minute). Failures are logged and retried.
+func (t *tunnelServer) housekeeping(ctx context.Context) error {
+	daily := func() {
+		now := time.Now()
+		if err := t.observed.EnsureHistoryPartitions(ctx, now, 2); err != nil {
+			t.log.WarnContext(ctx, "creating history partitions failed", "err", err)
+		}
+		if dropped, err := t.observed.DropHistoryBefore(ctx, now.AddDate(0, -t.history, 0)); err != nil {
+			t.log.WarnContext(ctx, "history retention failed", "err", err)
+		} else if len(dropped) > 0 {
+			t.log.InfoContext(ctx, "dropped old observed-state history", "partitions", dropped)
+		}
+	}
+	minute := func(tick int) {
+		now := time.Now()
+		if stale, err := t.observed.StaleAgents(ctx, now.Add(-t.stale)); err == nil {
+			t.staleAgents.Set(float64(stale))
+		}
+		if t.bus != nil {
+			if lag, err := t.bus.StateLag(ctx); err == nil {
+				t.lag.Set(float64(lag))
+			}
+		}
+		if tick%10 == 0 {
+			if _, err := t.observed.SweepChunks(ctx, now.Add(-time.Hour)); err != nil {
+				t.log.WarnContext(ctx, "sweeping snapshot chunks failed", "err", err)
+			}
+		}
+	}
+	daily()
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for n := 1; ; n++ {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-tick.C:
+			minute(n)
+			if n%(24*60) == 0 {
+				daily()
+			}
+		}
+	}
 }

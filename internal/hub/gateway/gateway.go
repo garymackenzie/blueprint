@@ -67,7 +67,8 @@ type Events interface {
 	Disconnected(ctx context.Context, c Conn, reason string)
 }
 
-// FrameHandler receives every frame other than Hello and Heartbeat.
+// FrameHandler receives every frame after Hello, heartbeats included (they
+// carry the state hash, ADR-0010).
 type FrameHandler func(ctx context.Context, c Conn, f *agentv1.Frame)
 
 // Config configures a Gateway.
@@ -287,9 +288,7 @@ func (g *Gateway) serve(ctx context.Context, t *tunnel) string {
 				errs <- err
 				return
 			}
-			if f.GetHeartbeat() == nil {
-				g.cfg.OnFrame(ctx, t.info, f)
-			}
+			g.cfg.OnFrame(ctx, t.info, f)
 		}
 	}()
 	var err error

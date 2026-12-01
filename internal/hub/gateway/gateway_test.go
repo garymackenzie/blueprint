@@ -262,16 +262,19 @@ func TestTunnelLifecycle(t *testing.T) {
 	c := h.connect(ctx, a)
 	waitFor(t, func() bool { return h.gw.Connections() == 1 })
 
-	// Heartbeats are consumed; other frames reach the handler.
+	// Every frame after Hello reaches the handler, heartbeats included (they
+	// carry the state hash).
 	c.send(ctx, t, &agentv1.Frame{Body: &agentv1.Frame_Heartbeat{Heartbeat: &agentv1.Heartbeat{Generation: 1}}})
 	c.send(ctx, t, &agentv1.Frame{Body: &agentv1.Frame_Ack{Ack: &agentv1.Ack{Seq: 1}}})
-	select {
-	case f := <-h.frames:
-		if f.GetAck() == nil {
-			t.Fatalf("unexpected frame %v", f)
+	for _, want := range []string{"heartbeat", "ack"} {
+		select {
+		case f := <-h.frames:
+			if (want == "heartbeat" && f.GetHeartbeat() == nil) || (want == "ack" && f.GetAck() == nil) {
+				t.Fatalf("got %v, want a %s", f, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s not delivered", want)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("frame not delivered")
 	}
 
 	// The hub can send to the agent; frames carry the agent's identity.

@@ -28,6 +28,7 @@ import (
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/hub/gateway"
+	"github.com/garymackenzie/blueprint/internal/hub/ingest"
 )
 
 // Bucket is the agent routing table.
@@ -69,6 +70,7 @@ type Event struct {
 // Bus implements gateway.Events over NATS.
 type Bus struct {
 	nc      *nats.Conn
+	js      jetstream.JetStream
 	kv      jetstream.KeyValue
 	replica string
 	log     *slog.Logger
@@ -111,7 +113,7 @@ func Connect(ctx context.Context, url, replica string, log *slog.Logger) (*Bus, 
 		return nil, fmt.Errorf("creating %s bucket: %w", Bucket, err)
 	}
 	bctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	return &Bus{nc: nc, kv: kv, replica: replica, log: log, ctx: bctx, cancel: cancel, subs: map[string]agentSub{}}, nil
+	return &Bus{nc: nc, js: js, kv: kv, replica: replica, log: log, ctx: bctx, cancel: cancel, subs: map[string]agentSub{}}, nil
 }
 
 // Attach connects the bus to the local gateway and starts watching connect
@@ -261,4 +263,163 @@ func (b *Bus) Lookup(ctx context.Context, id *agentv1.Identity) (Route, error) {
 	}
 	var r Route
 	return r, json.Unmarshal(entry.Value(), &r)
+}
+
+// Agent state stream (#26, ADR-0010).
+const (
+	// StateStream holds agents' state frames until an ingest worker applies them.
+	StateStream = "AGENT_STATE"
+	// StatePrefix is the subject prefix: bp.state.<fleet>.<site>.<cluster|_>.<node|_>.
+	StatePrefix    = "bp.state"
+	ingestConsumer = "ingest"
+	modeHeader     = "Bp-Mode"
+	publishTimeout = 5 * time.Second
+	handleTimeout  = 30 * time.Second
+)
+
+// StateHandler applies one state frame; attempt counts deliveries from 1.
+type StateHandler func(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, f *agentv1.Frame, attempt int) ingest.Outcome
+
+// PublishState puts a state frame (heartbeat, snapshot chunk, delta) on the
+// AGENT_STATE stream. It waits for JetStream's acknowledgement, so a full or
+// unavailable stream pushes back on the agent's read loop instead of
+// silently dropping state.
+func (b *Bus) PublishState(ctx context.Context, c gateway.Conn, f *agentv1.Frame) error {
+	data, err := proto.Marshal(f)
+	if err != nil {
+		return fmt.Errorf("encoding state frame: %w", err)
+	}
+	pctx, cancel := context.WithTimeout(ctx, publishTimeout)
+	defer cancel()
+	msg := &nats.Msg{Subject: StatePrefix + "." + tokens(c.Identity), Data: data, Header: nats.Header{}}
+	msg.Header.Set(modeHeader, c.Mode.String())
+	if _, err = b.js.PublishMsg(pctx, msg); err != nil {
+		return fmt.Errorf("publishing agent state: %w", err)
+	}
+	return nil
+}
+
+// ensureState creates or updates the stream and the shared ingest consumer.
+func (b *Bus) ensureState(ctx context.Context) (jetstream.Consumer, error) {
+	if _, err := b.js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
+		Name: StateStream, Description: "agent state frames waiting for ingest (ADR-0010)",
+		Subjects: []string{StatePrefix + ".>"}, Retention: jetstream.WorkQueuePolicy,
+		Storage: jetstream.FileStorage, MaxAge: 24 * time.Hour, MaxBytes: 1 << 30, Discard: jetstream.DiscardNew,
+	}); err != nil {
+		return nil, fmt.Errorf("creating %s stream: %w", StateStream, err)
+	}
+	cons, err := b.js.CreateOrUpdateConsumer(ctx, StateStream, jetstream.ConsumerConfig{
+		Durable: ingestConsumer, Description: "hub ingest workers (every replica)",
+		AckPolicy: jetstream.AckExplicitPolicy, AckWait: handleTimeout + 5*time.Second, MaxAckPending: 4096,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("creating ingest consumer: %w", err)
+	}
+	return cons, nil
+}
+
+// ConsumeState runs workers that apply state frames from the stream until
+// ctx ends. Every replica runs them on the same durable consumer, so each
+// frame is handled once; per-agent ordering is the store's job (ADR-0010).
+func (b *Bus) ConsumeState(ctx context.Context, workers int, h StateHandler) error {
+	cons, err := b.ensureState(ctx)
+	if err != nil {
+		return err
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	var started []jetstream.ConsumeContext
+	defer func() {
+		for _, cc := range started {
+			cc.Stop()
+		}
+	}()
+	for range workers {
+		cc, cErr := cons.Consume(func(m jetstream.Msg) { b.handleState(ctx, m, h) })
+		if cErr != nil {
+			return fmt.Errorf("starting ingest worker: %w", cErr)
+		}
+		started = append(started, cc)
+	}
+	<-ctx.Done()
+	return nil
+}
+
+// handleState decodes one message, applies it and acknowledges accordingly.
+// An in-flight frame interrupted by shutdown is redelivered to another worker.
+func (b *Bus) handleState(ctx context.Context, m jetstream.Msg, h StateHandler) {
+	ctx, cancel := context.WithTimeout(ctx, handleTimeout)
+	defer cancel()
+	id, ok := identityFromSubject(m.Subject())
+	f := &agentv1.Frame{}
+	if !ok || proto.Unmarshal(m.Data(), f) != nil {
+		b.log.WarnContext(ctx, "discarding malformed agent state message", "subject", m.Subject())
+		_ = m.Term()
+		return
+	}
+	mode := agentv1.AgentMode(agentv1.AgentMode_value[m.Headers().Get(modeHeader)])
+	attempt := 1
+	if meta, mErr := m.Metadata(); mErr == nil {
+		attempt = int(meta.NumDelivered) //nolint:gosec // delivery counts are small
+	}
+	switch h(ctx, id, mode, f, attempt) {
+	case ingest.Retry:
+		_ = m.NakWithDelay(retryDelay(attempt))
+	case ingest.Drop:
+		_ = m.Term()
+	default:
+		_ = m.Ack()
+	}
+}
+
+// retryDelay backs off redeliveries: 1s, 2s, 4s ... up to 30s.
+func retryDelay(attempt int) time.Duration {
+	d := time.Second
+	for i := 1; i < attempt && d < 30*time.Second; i++ {
+		d *= 2
+	}
+	return min(d, 30*time.Second)
+}
+
+// identityFromSubject parses bp.state.<fleet>.<site>.<cluster|_>.<node|_>.
+func identityFromSubject(subject string) (*agentv1.Identity, bool) {
+	parts := strings.Split(subject, ".")
+	if len(parts) != 6 || parts[0]+"."+parts[1] != StatePrefix {
+		return nil, false
+	}
+	un := func(s string) string {
+		if s == "_" {
+			return ""
+		}
+		return s
+	}
+	return &agentv1.Identity{Fleet: parts[2], Site: parts[3], Cluster: un(parts[4]), Node: un(parts[5])}, true
+}
+
+// StateLag is how many state frames wait for ingest (pending plus being
+// handled), for the lag metric.
+func (b *Bus) StateLag(ctx context.Context) (uint64, error) {
+	cons, err := b.js.Consumer(ctx, StateStream, ingestConsumer)
+	if err != nil {
+		return 0, fmt.Errorf("ingest consumer: %w", err)
+	}
+	info, err := cons.Info(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("ingest consumer info: %w", err)
+	}
+	return info.NumPending + uint64(info.NumAckPending), nil //nolint:gosec // non-negative count
+}
+
+// SendTo delivers a frame to an agent through whichever replica holds its
+// tunnel (bp.agent.to.<identity>). Delivery is best effort.
+func (b *Bus) SendTo(id *agentv1.Identity, f *agentv1.Frame) error {
+	data, err := proto.Marshal(f)
+	if err != nil {
+		return fmt.Errorf("encoding frame: %w", err)
+	}
+	if err = b.nc.Publish(SubjectTo(id), data); err != nil {
+		return fmt.Errorf("sending frame to agent: %w", err)
+	}
+	return nil
 }

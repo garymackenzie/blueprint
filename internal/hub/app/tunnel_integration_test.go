@@ -30,6 +30,7 @@ import (
 	"github.com/garymackenzie/blueprint/internal/agent/tunnel"
 	"github.com/garymackenzie/blueprint/internal/hub/ca"
 	"github.com/garymackenzie/blueprint/internal/hub/config"
+	"github.com/garymackenzie/blueprint/internal/hub/store"
 	"github.com/garymackenzie/blueprint/internal/logging"
 	"github.com/garymackenzie/blueprint/internal/protocol"
 )
@@ -229,6 +230,64 @@ func TestTunnelEndToEnd(t *testing.T) {
 		t.Fatalf("hello ack: %v %v", ack, err)
 	}
 	expectEvent("connected", host)
+
+	// State: the agent sends a full snapshot; the hub stores it (through NATS
+	// and the ingest workers when NATS is configured, directly otherwise).
+	pod := &agentv1.Resource{
+		Key:             &agentv1.ResourceKey{Layer: agentv1.Layer_LAYER_WORKLOADS, ApiVersion: "v1", Kind: "Pod", Namespace: "shop", Name: "till"},
+		ResourceVersion: "7", Json: []byte(`{"phase":"Running"}`),
+	}
+	stateHash := protocol.HashOf([]*agentv1.Resource{pod})
+	sendFrame := func(seq uint64, f *agentv1.Frame) {
+		t.Helper()
+		f.Seq, f.Origin = seq, id
+		b, mErr := proto.Marshal(f)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		if wErr := ws.Write(ctx, websocket.MessageBinary, b); wErr != nil {
+			t.Fatal(wErr)
+		}
+	}
+	sendFrame(2, &agentv1.Frame{Body: &agentv1.Frame_Snapshot{Snapshot: &agentv1.StateSnapshot{
+		SnapshotId: "it-1", Generation: 1, ChunkCount: 1, Resources: []*agentv1.Resource{pod}, StateHash: stateHash.Bytes(),
+	}}})
+	observedPool, err := store.Open(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observedPool.Close()
+	observed := &store.Observed{Pool: observedPool}
+	stateDeadline := time.Now().Add(10 * time.Second)
+	for {
+		st, stErr := observed.Agent(ctx, id)
+		if stErr == nil && st.Known && st.Generation == 1 && st.Hash == stateHash {
+			break
+		}
+		if time.Now().After(stateDeadline) {
+			t.Fatalf("snapshot not stored: %+v %v", st, stErr)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// A heartbeat whose hash disagrees makes the hub ask for a snapshot.
+	var wrong protocol.StateHash
+	sendFrame(3, &agentv1.Frame{Body: &agentv1.Frame_Heartbeat{Heartbeat: &agentv1.Heartbeat{Generation: 1, StateHash: wrong.Bytes()}}})
+	rctx, rcancel := context.WithTimeout(ctx, 10*time.Second)
+	for {
+		_, data, err = ws.Read(rctx)
+		if err != nil {
+			rcancel()
+			t.Fatalf("waiting for a resync request: %v", err)
+		}
+		f := &agentv1.Frame{}
+		if proto.Unmarshal(data, f) == nil && f.GetResync() != nil {
+			if f.GetResync().GetReason() != agentv1.ResyncRequest_REASON_HASH_MISMATCH {
+				t.Fatalf("resync reason %v", f.GetResync().GetReason())
+			}
+			break
+		}
+	}
+	rcancel()
 
 	// Revoking the agent closes its live tunnel at the next re-validation.
 	if code, b := post("/api/v1/agents/revoke", `{"fleet":"lab","site":"bench","node":"`+host+`"}`); code != http.StatusNoContent {
