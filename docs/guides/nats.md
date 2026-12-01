@@ -8,6 +8,24 @@ With more than one hub replica, the replicas talk to each other through NATS: wh
 
 The reasons are in [ADR-0018](../adr/0018-nats-security-and-route-expiry.md).
 
+## Helm
+
+Put the hub's credentials and certificates in Secrets, and name them:
+
+```yaml
+nats:
+  url: tls://nats.nats.svc:4222
+  auth:                      # skip with a client certificate and verify_and_map
+    existingSecret: bp-hub-nats
+    credsKey: hub.creds      # or nkeyKey: hub.nk
+  tls:
+    existingSecret: bp-hub-nats-tls   # e.g. from a cert-manager Certificate
+    caKey: ca.crt
+    clientCert: true                  # also present tls.crt / tls.key
+```
+
+The chart warns (it doesn't refuse) when several replicas use NATS without signing in.
+
 ## Hub settings
 
 | Variable | Flag | What |
@@ -69,5 +87,7 @@ Nothing else needs these rights: agents never connect to NATS.
 ## Checking it
 
 - The hub logs `agent events and routing via NATS` at start-up. If NATS refuses it, it says why and doesn't start.
+- The development stack (`make dev-up`) runs NATS with [`deploy/nats/dev.conf`](../../deploy/nats/dev.conf): the hub signs in with a public dev password and gets exactly the permissions above. A `dev`/`dev` user with no limits is there for you (`nats://dev:dev@127.0.0.1:4222`).
+- To test the permissions yourself, `scripts/nats-secure-test.sh DIR` writes a throwaway CA, certificates and a server configuration using the file above, and prints the variables for the hub's integration test (`TestHubPermissions`).
 - On the NATS server, a `Permissions Violation` in the log means the hub tried something outside its list. Please report it: the list should be complete.
 - To test the permissions yourself, `scripts/nats-secure-test.sh DIR` writes a throwaway CA, certificates and a server configuration using the file above, and prints the variables for the hub's integration test (`TestHubPermissions`).
