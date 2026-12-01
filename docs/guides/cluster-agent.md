@@ -59,6 +59,12 @@ The kind names are:
 
 A misspelt name stops the agent at start-up with an error, rather than being silently ignored. Kinds whose software isn't installed, such as Longhorn or OLM, are skipped automatically, and picked up within 5 minutes if installed later.
 
+## Tools the hub can call
+
+Besides reporting, the agent answers questions from the hub over its own connection ([ADR-0016](../adr/0016-mcp-tools-over-the-tunnel.md)). The hub never connects in. So far: `get_cluster_info` (versions, distribution, node readiness, CNI health, resource counts), answered from what the agent already watches. Pod logs, events and resource queries follow, along with the hub API and CLI to call them.
+
+Which tools are on is set on the hub; only read-only tools are on by default. To lock read-write tools off on this cluster whatever the hub says: `--set mcp.neverAllowWrite=true`.
+
 ## Footprint
 
 The agent is built for small edge clusters.

@@ -7,6 +7,8 @@
 package observe
 
 import (
+	"cmp"
+	"sort"
 	"sync"
 
 	"google.golang.org/protobuf/proto"
@@ -177,6 +179,42 @@ func (s *State) Snapshot() (uint64, []byte, [][]*agentv1.Resource) {
 		chunks = append(chunks, cur)
 	}
 	return s.gen, s.flushed.Bytes(), chunks
+}
+
+// Resources returns the held resources that match (all of them if match is
+// nil), sorted by kind, namespace, name, apiVersion and layer (KeyLess),
+// pending changes included. The resources are shared:
+// callers must not modify them.
+func (s *State) Resources(match func(*agentv1.ResourceKey) bool) []*agentv1.Resource {
+	s.mu.Lock()
+	out := make([]*agentv1.Resource, 0, len(s.resources))
+	for _, r := range s.resources {
+		if match == nil || match(r.GetKey()) {
+			out = append(out, r)
+		}
+	}
+	s.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return KeyLess(out[i].GetKey(), out[j].GetKey()) })
+	return out
+}
+
+// KeyLess orders resource keys by kind, namespace, name, apiVersion, then
+// layer: the order Resources returns, readable for people and stable for
+// paging.
+func KeyLess(a, b *agentv1.ResourceKey) bool {
+	if c := cmp.Compare(a.GetKind(), b.GetKind()); c != 0 {
+		return c < 0
+	}
+	if c := cmp.Compare(a.GetNamespace(), b.GetNamespace()); c != 0 {
+		return c < 0
+	}
+	if c := cmp.Compare(a.GetName(), b.GetName()); c != 0 {
+		return c < 0
+	}
+	if c := cmp.Compare(a.GetApiVersion(), b.GetApiVersion()); c != 0 {
+		return c < 0
+	}
+	return a.GetLayer() < b.GetLayer()
 }
 
 // Len returns how many resources are held.

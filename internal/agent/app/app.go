@@ -1,7 +1,7 @@
 // Package app runs a bp-agent in node or cluster mode: health and metrics
 // endpoints, registration, the tunnel to the hub and, in cluster mode, the
-// read-only watch of the cluster whose state it reports (#23). Node state
-// sync (#24) plugs in later.
+// read-only watch of the cluster whose state it reports (#23), the node's OS
+// inventory (#24), and the MCP tools the hub calls over the tunnel (#21).
 package app
 
 import (
@@ -26,6 +26,7 @@ import (
 	"github.com/garymackenzie/blueprint/internal/agent/metrics"
 	"github.com/garymackenzie/blueprint/internal/agent/observe"
 	"github.com/garymackenzie/blueprint/internal/agent/observe/k8s"
+	"github.com/garymackenzie/blueprint/internal/agent/tools"
 	"github.com/garymackenzie/blueprint/internal/agent/tunnel"
 	"github.com/garymackenzie/blueprint/internal/version"
 )
@@ -107,6 +108,14 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		tun.State = state
 	}
 
+	var mcpServer *tools.Server
+	if state != nil {
+		if mcpServer, err = toolServer(cfg, state, tun, log); err != nil {
+			_ = ln.Close()
+			return err
+		}
+	}
+
 	g, gctx := errgroup.WithContext(ctx)
 	if mgr != nil {
 		g.Go(func() error { return runIdentity(gctx, mgr, log) })
@@ -130,6 +139,9 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	}
 	if state != nil {
 		g.Go(func() error { return flushLoop(gctx, state, tun, flushInterval, log) })
+	}
+	if mcpServer != nil {
+		g.Go(func() error { return mcpServer.Run(gctx) })
 	}
 	g.Go(func() error {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
