@@ -185,6 +185,8 @@ After each layer converges, the hub re-checks the drift before planning the next
 ### 3.8 Scale (20k clusters, day 1)
 
 - **Connections:** around 20k clusters means 100k+ agents. Node agents normally connect through an **elected relay** at each site (the cluster agent's leader, or a node agent when Kubernetes is down). They fall back to connecting directly to the hub. In normal running the hub holds about 20k connections.
+  - The relay is **blind** by default: each agent's own mutual-TLS tunnel runs end to end inside the relay's connection, so a compromised relay can only drop traffic. A fleet can opt in to a **trusted** relay (cluster agents only), which checks each node's certificate and vouches for it, saving the hub a TLS session per agent (ADR-0019).
+  - Agents find the relay from `BP_RELAY_ADDR`, from the hub (`SiteRelay`), or by mDNS; all are hints only. The hub picks each site's relay; the cluster agent's replicas elect a leader with a Kubernetes Lease.
 - **Hub:**
   - stateless gateway replicas behind an L4 load balancer, each agent sticking to one replica;
   - NATS JetStream for fan-out and work queues;

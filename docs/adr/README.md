@@ -18,5 +18,6 @@
 | [0014](0014-hub-rbac-and-api-tokens.md) | Hub access: four roles, fleet scopes and operator API tokens | accepted |
 | [0015](0015-web-ui-stack.md) | Build the web UI with React, TypeScript and Vite, embedded in the hub | accepted |
 | [0016](0016-mcp-tools-over-the-tunnel.md) | Serve MCP tools over the tunnel, with a hub-owned tool policy | accepted |
+| [0019](0019-site-relay.md) | Site relay: a blind forwarder by default, a trusted cluster-agent relay per fleet on request | accepted |
 
 New ADR: copy [`0000-template.md`](0000-template.md), take the next number, add a row here.

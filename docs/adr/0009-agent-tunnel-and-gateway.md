@@ -35,7 +35,7 @@ A connection is accepted only if all of these hold. This is the gateway rule fro
 3. That agent is not revoked.
 
 Then:
-- **Every frame's `origin` must equal the certificate's identity**: one agent can't speak for another. Site relays (P1 relay work) will extend this with an explicit list of identities a relay may carry.
+- **Every frame's `origin` must equal the certificate's identity**: one agent can't speak for another. Site relays keep this rule: a blind relay carries each agent's own tunnel end to end, and a trusted relay vouches only for agents of its own site under the hub's checks (ADR-0019).
 - Open tunnels are **re-validated** on an interval (default 5 minutes). A tunnel whose agent was revoked, or whose key was superseded by a renewal, is closed. A renewing agent reconnects with its new certificate.
 - If the same identity connects twice, the **newer connection wins** and the older is closed.
 - **If the agent directory (Postgres) can't be reached:** new tunnels are refused (fail closed), but open tunnels are kept, because a database outage shouldn't disconnect the whole fleet. A revoked agent can therefore keep an open tunnel until the database is back and the next re-validation runs.
