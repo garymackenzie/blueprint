@@ -13,7 +13,6 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
-	"github.com/garymackenzie/blueprint/internal/agent/tools"
 	"github.com/garymackenzie/blueprint/internal/protocol"
 	"github.com/garymackenzie/blueprint/internal/version"
 )
@@ -150,7 +149,7 @@ func (a *Agent) Hello() *agentv1.Frame {
 	return a.frame(func(f *agentv1.Frame) {
 		f.Body = &agentv1.Frame_Hello{Hello: &agentv1.Hello{
 			Mode: a.mode, AgentVersion: "sim-" + version.Get().Version,
-			ProtocolVersions: protocol.Supported(), Capabilities: []string{"sim", tools.CapabilityMCP},
+			ProtocolVersions: protocol.Supported(), Capabilities: []string{"sim"},
 		}}
 	})
 }
@@ -263,8 +262,13 @@ func (a *Agent) Tick() *agentv1.Frame {
 	if err := json.Unmarshal(r.GetJson(), &body); err != nil || body == nil {
 		return nil // not a JSON object (can't happen for generated pods); skip rather than corrupt it
 	}
-	restarts, _ := body["restartCount"].(float64)
-	body["restartCount"] = restarts + 1
+	status, _ := body["status"].(map[string]any)
+	if status == nil {
+		status = map[string]any{}
+		body["status"] = status
+	}
+	restarts, _ := status["restartCount"].(float64)
+	status["restartCount"] = restarts + 1
 	k := r.GetKey()
 	a.put(k.GetLayer(), k.GetApiVersion(), k.GetKind(), k.GetNamespace(), k.GetName(), body)
 	return a.delta(agentv1.Change_OP_UPSERT, a.resources[keyString(k)])

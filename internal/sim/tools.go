@@ -97,7 +97,7 @@ func (l simLogs) PodLogs(_ context.Context, namespace, pod string, opts tools.Lo
 	}
 	s := seed(l.a.Identity().GetSite(), pod)
 	if opts.Previous {
-		if app != "telemetry" {
+		if !crashLoops(l.a.Identity().GetSite(), pod) {
 			return nil, fmt.Errorf("400 Bad Request: previous terminated container %q in pod %q not found", app, pod)
 		}
 		s++
@@ -121,6 +121,12 @@ func (l simLogs) PodLogs(_ context.Context, namespace, pod string, opts tools.Lo
 		fmt.Fprintf(&b, "%s %s\n", at.Format(time.RFC3339), line)
 	}
 	return io.NopCloser(strings.NewReader(b.String())), nil
+}
+
+// crashLoops says whether a pod crash-loops at a site: telemetry-1 at about
+// a third of them. Its events show it and it has a previous container.
+func crashLoops(site, pod string) bool {
+	return pod == "telemetry-1" && seed(site, pod)%3 == 0
 }
 
 func (a *Agent) hasPod(namespace, pod string) bool {

@@ -2,6 +2,7 @@ package sim
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
@@ -104,14 +105,19 @@ func TestSimLogs(t *testing.T) {
 			t.Fatalf("%s: wrong line count or a formatting error", pod)
 		}
 	}
+	// Only a crash-looping pod has a previous container.
 	prev, err := l.PodLogs(context.Background(), "retail", "telemetry-1", tools.LogOptions{TailLines: 10, Previous: true})
-	if err != nil || !strings.Contains(readAll(t, prev), "FATAL out of memory") {
-		t.Fatalf("previous: %v", err)
+	if crashLoops(cluster.Identity().GetSite(), "telemetry-1") {
+		if err != nil || !strings.Contains(readAll(t, prev), "FATAL out of memory") {
+			t.Fatalf("previous: %v", err)
+		}
+	} else if err == nil {
+		t.Fatal("previous container of a healthy pod")
 	}
 	for _, bad := range []struct {
 		ns, pod string
 		prev    bool
-	}{{"retail", "nope-0", false}, {"other", "pos-0", false}, {"retail", "pos-0", true}} {
+	}{{"retail", "nope-0", false}, {"other", "pos-0", false}, {"retail", "pos-0", true}, {"retail", "telemetry-0", true}} {
 		if _, err := l.PodLogs(context.Background(), bad.ns, bad.pod, tools.LogOptions{Previous: bad.prev}); err == nil {
 			t.Errorf("%+v answered", bad)
 		}
@@ -161,5 +167,27 @@ func TestSimEvents(t *testing.T) {
 	}
 	if warnings == 0 {
 		t.Fatal("no simulated site has warnings")
+	}
+}
+
+func TestTickRestartsPodInStatus(t *testing.T) {
+	t.Parallel()
+	cluster, _ := simAgents(t)
+	f := cluster.Tick()
+	ch := f.GetDelta().GetChanges()
+	if len(ch) != 1 {
+		t.Fatalf("tick: %v", f)
+	}
+	var body struct {
+		RestartCount *float64 `json:"restartCount"`
+		Status       struct {
+			RestartCount float64 `json:"restartCount"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(ch[0].GetResource().GetJson(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.RestartCount != nil || body.Status.RestartCount != 1 {
+		t.Fatalf("restart count: top level %v, status %v", body.RestartCount, body.Status.RestartCount)
 	}
 }
