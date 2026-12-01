@@ -96,7 +96,15 @@ Every change for an agent first locks its `agent_state` row, so updates for one 
 - Each ingest replica serialises work per agent through Postgres row locks. Throughput scales with agents, not with the rate from any single agent, which matches the workload.
 - History retention is a setting (months kept). Partitions must be created ahead of time. The hub does this at start-up and daily. If that ever lapses, rows land in the default partition rather than failing.
 - A changed resource-key format, or changed hash inputs, is a protocol change and needs a new protocol version.
-- The #26 scale test checks ingest lag and database size at 2,000 agents. If either is out of budget, revisit batching, or the per-resource history granularity.
+- **Scale test (#26), measured.** `scripts/load-tunnels.sh 2000` starts a lab hub and 2,025 simulated agents (about 11 resources each) and waits for every agent's snapshot to be stored. Set `BP_NATS_URL` to ingest through JetStream. Results on 2026-12-01 (4 vCPU, one replica, local Postgres):
+
+  | Ingest | All 2,025 agents synced | Resources | Current + history tables | Snapshots ingested | Lag after | Hub RSS per tunnel |
+  |---|---|---|---|---|---|---|
+  | in-process | within 10 s of start | 23,004 | 15 MB | 2,025 (no repeats) | 0 | 103 KiB |
+  | through NATS | within 10 s of start | 23,004 | 15 MB | 2,025 (no repeats) | 0 | 120 KiB |
+
+  - Sync keeps pace with tunnels opening: each agent's state is stored as soon as it connects.
+  - Real agents report far more resources than the simulator (#23, #24). Re-run with them, and revisit batching or the per-resource history granularity if sync time or table size grows out of budget.
 
 ## Update 2026-12-01: ingest limits (#66 review)
 

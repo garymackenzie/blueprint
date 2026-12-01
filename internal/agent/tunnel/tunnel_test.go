@@ -35,6 +35,9 @@ type fakeGateway struct {
 	frames     chan *agentv1.Frame
 	live       *websocket.Conn
 	silent     bool // never ping (a hub that vanished without closing)
+	// snapshotRequired is sent in HelloAck; lastHeartbeat is the latest one.
+	snapshotRequired bool
+	lastHeartbeat    *agentv1.Heartbeat
 }
 
 func newFakeGateway(t *testing.T, ca *pki.CA, root *x509.Certificate) *fakeGateway {
@@ -88,6 +91,7 @@ func (g *fakeGateway) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		ack, _ := proto.Marshal(&agentv1.Frame{Seq: 1, Origin: id, Body: &agentv1.Frame_HelloAck{HelloAck: &agentv1.HelloAck{
 			ProtocolVersion: protocol.ID, SessionId: "s1", HeartbeatInterval: durationpb.New(50 * time.Millisecond),
+			SnapshotRequired: g.snapshotRequired,
 		}}})
 		if ws.Write(ctx, websocket.MessageBinary, ack) != nil {
 			return
@@ -116,6 +120,7 @@ func (g *fakeGateway) serve(w http.ResponseWriter, r *http.Request) {
 			g.mu.Lock()
 			if f.GetHeartbeat() != nil {
 				g.heartbeats++
+				g.lastHeartbeat = f.GetHeartbeat()
 			}
 			g.mu.Unlock()
 			if f.GetHeartbeat() == nil {
@@ -401,5 +406,81 @@ func TestTunnelTrustsHubRootsFromCredentials(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// fixedState is a StateSource with two chunks.
+type fixedState struct{}
+
+func (fixedState) Version() (uint64, []byte) { return 7, []byte("hash-of-seven") }
+
+func (fixedState) Snapshot() (uint64, []byte, [][]*agentv1.Resource) {
+	r := func(n string) *agentv1.Resource {
+		return &agentv1.Resource{Key: &agentv1.ResourceKey{Layer: 1, Kind: "Package", Name: n}, ResourceVersion: "1", Json: []byte("{}")}
+	}
+	return 7, []byte("hash-of-seven"), [][]*agentv1.Resource{{r("a"), r("b")}, {r("c")}}
+}
+
+func TestTunnelSendsSnapshotsWhenAsked(t *testing.T) {
+	t.Parallel()
+	ca, root := testCA(t)
+	g := newFakeGateway(t, ca, root)
+	g.snapshotRequired = true
+	c := &Client{URL: strings.Replace(g.srv.URL, "https://", "wss://", 1) + "/v1/tunnel", RootCAs: g.roots, State: fixedState{}}
+	c.SetCredentials(agentCreds(t, ca))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+
+	snapshot := func() string {
+		t.Helper()
+		var id string
+		for i := range 2 {
+			select {
+			case f := <-g.frames:
+				s := f.GetSnapshot()
+				if s == nil || s.GetGeneration() != 7 || s.GetChunkCount() != 2 || s.GetChunkIndex() != uint32(i) || s.GetSnapshotId() == "" {
+					t.Fatalf("chunk %d: %v", i, f)
+				}
+				if (i == 1) != (string(s.GetStateHash()) == "hash-of-seven") {
+					t.Fatalf("hash on chunk %d: %q", i, s.GetStateHash())
+				}
+				if id != "" && s.GetSnapshotId() != id {
+					t.Fatal("chunks of one snapshot carry different IDs")
+				}
+				id = s.GetSnapshotId()
+			case <-time.After(5 * time.Second):
+				t.Fatal("snapshot not sent")
+			}
+		}
+		return id
+	}
+	first := snapshot() // HelloAck asked for one
+
+	// The hub asks again: a new snapshot, under a new ID.
+	g.mu.Lock()
+	live := g.live
+	g.mu.Unlock()
+	msg, _ := proto.Marshal(&agentv1.Frame{Seq: 2, Origin: id, Body: &agentv1.Frame_Resync{Resync: &agentv1.ResyncRequest{Reason: agentv1.ResyncRequest_REASON_HASH_MISMATCH}}})
+	if err := live.Write(ctx, websocket.MessageBinary, msg); err != nil {
+		t.Fatal(err)
+	}
+	if second := snapshot(); second == first {
+		t.Fatal("snapshot ID reused")
+	}
+	// Heartbeats carry the state's generation and hash.
+	waitFor(t, "heartbeat with state", func() bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return g.lastHeartbeat.GetGeneration() == 7 && string(g.lastHeartbeat.GetStateHash()) == "hash-of-seven"
+	})
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	// With no state source, the agent reports an empty state.
+	gen, hash := EmptyState{}.Version()
+	if gen != 0 || len(hash) != 32 {
+		t.Fatalf("empty state: %d %x", gen, hash)
 	}
 }

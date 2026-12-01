@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -14,9 +15,11 @@ import (
 	"testing"
 	"time"
 
+	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/hub/app"
 	"github.com/garymackenzie/blueprint/internal/hub/ca"
 	"github.com/garymackenzie/blueprint/internal/hub/config"
+	hubstore "github.com/garymackenzie/blueprint/internal/hub/store"
 )
 
 // unique makes fleet names unique per run: the hub keeps identities, so a
@@ -115,8 +118,28 @@ func TestTunnelSinkAgainstRealHub(t *testing.T) {
 	first := &TunnelSink{HubURL: api, TunnelURL: tunnelURL, DevToken: "sim-token", StateDir: state, MinBackoff: 50 * time.Millisecond}
 	r := NewRunner(fleet, first, Options{})
 	runSink(t, first, r)
-	if first.Sent() == 0 {
-		t.Fatal("no snapshot frames sent")
+
+	// Every agent's snapshot (sent by its tunnel client when the hub asked)
+	// is stored, matching the agent's own generation and hash.
+	pool, err := hubstore.Open(context.Background(), os.Getenv("BP_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	observed := &hubstore.Observed{Pool: pool}
+	for _, a := range r.Agents() {
+		gen, hash := a.Version()
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			st, stErr := observed.Agent(context.Background(), registeredIdentity(a))
+			if stErr == nil && st.Known && st.Generation == gen && bytes.Equal(st.Hash.Bytes(), hash) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: stored %+v (%v), agent at generation %d", simKey(a.Identity()), st, stErr, gen)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 
 	// A restarted simulator resumes the same identities from its state dir
@@ -161,10 +184,25 @@ func TestTunnelSinkErrors(t *testing.T) {
 	// A frame for an agent the sink doesn't run is an error; one for a known
 	// agent whose tunnel isn't up is dropped and counted.
 	s := &TunnelSink{Log: slog.New(slog.DiscardHandler)}
-	if err := s.Send(context.Background(), agents[0].Snapshot(100)[0]); err == nil {
+	delta := &agentv1.Frame{Origin: agents[0].Identity(), Body: &agentv1.Frame_Delta{Delta: &agentv1.StateDelta{}}}
+	if err := s.Send(context.Background(), delta); err == nil {
 		t.Fatal("frame for an unknown agent accepted")
+	}
+	if err := s.Send(context.Background(), agents[0].Snapshot(100)[0]); err != nil {
+		t.Fatalf("snapshots are the tunnel client's job and should be skipped: %v", err)
 	}
 	if err := s.Send(context.Background(), agents[0].Hello()); err != nil {
 		t.Fatalf("hello should be skipped: %v", err)
 	}
+}
+
+// registeredIdentity is the identity the lab hub assigns a simulated agent:
+// the token's fleet and site, plus the node name (node agents get no cluster)
+// or the cluster name.
+func registeredIdentity(a *Agent) *agentv1.Identity {
+	id := a.Identity()
+	if a.Mode() == agentv1.AgentMode_AGENT_MODE_CLUSTER {
+		return &agentv1.Identity{Fleet: id.GetFleet(), Site: id.GetSite(), Cluster: id.GetCluster()}
+	}
+	return &agentv1.Identity{Fleet: id.GetFleet(), Site: id.GetSite(), Node: id.GetNode()}
 }
