@@ -1466,8 +1466,11 @@ func (x *McpMessage) GetEnd() bool {
 // with the "mcp.write-locked" capability in Hello.
 type ToolPolicy struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Increases with every change; an agent ignores a policy older than the one
-	// it holds.
+	// A hub-wide change counter: it increases with every policy change at any
+	// level (fleet, site or agent; create, update or delete), so the policy in
+	// effect for an agent never goes back to a lower version, even when an
+	// agent-level override is removed. An agent ignores a policy older than the
+	// one it holds.
 	Version uint64 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
 	// Tools switched off, by name. Tools not listed are exposed if their class
 	// is allowed, so read-only tools added by a newer agent are on by default.

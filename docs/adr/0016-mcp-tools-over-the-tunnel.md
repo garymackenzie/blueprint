@@ -49,7 +49,7 @@ The project owner also decided that which tools are exposed must be controlled f
 
 - **Message:** a new `ToolPolicy` frame (hub → agent) carries a version, the names of disabled tools, and `allow_read_write`.
 - **Default:** a tool not listed is exposed if its class is allowed, so read-only tools that a newer agent adds are on by default. An agent with no policy yet exposes its read-only tools.
-- **Ordering:** an agent ignores a policy older than the one it holds, because policies can arrive late through another replica.
+- **Ordering:** an agent ignores a policy older than the one it holds, because policies can arrive late through another replica. The version is therefore a **hub-wide change counter**, increased by every change at any level, deletes included. Per-level versions would break this: removing an agent override (say version 10) would bring back a site policy with a lower version (say 3), which agents would ignore.
 - **Changes apply live:** the agent adds or removes tools and the SDK tells open sessions (`tools/list_changed`). The policy is held in memory only; the hub resends it on every connect, so there are no disk writes (SD-card wear).
 - **Storage (#21 PR 4):** the hub stores policies at fleet, site and agent level; the most specific wins.
   - Anyone with `viewer` on the fleet can read them.
