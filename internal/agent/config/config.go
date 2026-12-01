@@ -56,6 +56,9 @@ type Config struct {
 	// PrivSocket is the privileged helper's socket (ADR-0013); empty turns
 	// the helper off. Without a socket there, the agent reads what it may.
 	PrivSocket string
+	// MCPNeverAllowWrite is the site's local lock (ADR-0016): read-write MCP
+	// tools stay off even if the hub's tool policy allows them.
+	MCPNeverAllowWrite bool
 	// HTTPAddr serves /healthz, /readyz and /metrics.
 	HTTPAddr  string
 	LogLevel  string
@@ -102,6 +105,8 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 	fs.StringVar(&c.RegistrationToken, "registration-token", envOr("BP_REGISTRATION_TOKEN", ""), "registration token for first boot [BP_REGISTRATION_TOKEN]")
 	fs.StringVar(&c.HubCAFile, "hub-ca", envOr("BP_HUB_CA", ""), "PEM bundle trusted for the hub certificate, instead of the system roots [BP_HUB_CA]")
 	insecure := envOr("BP_ALLOW_INSECURE_HUB", "false")
+	neverWrite := envOr("BP_MCP_NEVER_ALLOW_WRITE", "false")
+	fs.StringVar(&neverWrite, "mcp-never-allow-write", neverWrite, "keep read-write MCP tools off whatever the hub's tool policy says [BP_MCP_NEVER_ALLOW_WRITE]")
 	var interval string // node mode only
 	fs.StringVar(&insecure, "allow-insecure-hub", insecure, "lab only: allow a plain http:// hub URL; the registration token travels unencrypted [BP_ALLOW_INSECURE_HUB]")
 	if mode == agentv1.AgentMode_AGENT_MODE_CLUSTER {
@@ -137,6 +142,9 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 	var err error
 	if c.AllowInsecureHub, err = strconv.ParseBool(insecure); err != nil {
 		return Config{}, fmt.Errorf("%w: BP_ALLOW_INSECURE_HUB must be true or false, got %q", ErrInvalid, insecure)
+	}
+	if c.MCPNeverAllowWrite, err = strconv.ParseBool(neverWrite); err != nil {
+		return Config{}, fmt.Errorf("%w: BP_MCP_NEVER_ALLOW_WRITE must be true or false, got %q", ErrInvalid, neverWrite)
 	}
 	if err = c.applyInventory(interval); err != nil {
 		return Config{}, err

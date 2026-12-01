@@ -16,6 +16,7 @@
 #   BP_INVENTORY_INTERVAL=5m                      # how often (at least 1m)
 #   BP_MANAGED_PATHS=/etc/chrony.conf,/etc/sysctl.d/*.conf   # files reported by hash
 #   BP_PRIV_SOCKET=                               # empty: don't use the helper
+#   BP_MCP_NEVER_ALLOW_WRITE=true                 # site lock: no read-write MCP tools, whatever the hub says
 # OS and firmware management (P4, P6) will need specific privileges
 # (e.g. transactional-update, Redfish Host Interface); those will be added
 # deliberately, one capability at a time, with a security review.

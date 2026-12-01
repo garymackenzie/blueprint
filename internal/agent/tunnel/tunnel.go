@@ -91,8 +91,14 @@ type Client struct {
 	RootCAs *x509.CertPool
 	// Version is the agent build version sent in Hello.
 	Version string
-	// OnFrame receives frames from the hub other than HelloAck.
+	// OnFrame receives frames from the hub other than HelloAck. It runs on
+	// the read loop: it must not block for long.
 	OnFrame func(ctx context.Context, f *agentv1.Frame)
+	// OnSessionEnd, if set, runs after each tunnel session ends (MCP
+	// sessions don't survive a reconnect).
+	OnSessionEnd func()
+	// Capabilities are reported in Hello, e.g. "mcp".
+	Capabilities []string
 	// State is reported in heartbeats and sent as a snapshot whenever the
 	// hub asks (HelloAck.snapshot_required, ResyncRequest). Default
 	// EmptyState.
@@ -323,7 +329,7 @@ func (c *Client) session(ctx context.Context) error {
 	ws.SetReadLimit(4 << 20)
 	cn := &conn{ws: ws, id: cr.Identity}
 	if err = cn.send(ctx, &agentv1.Frame{Body: &agentv1.Frame_Hello{Hello: &agentv1.Hello{
-		Mode: cr.Mode, AgentVersion: c.Version, ProtocolVersions: protocol.Supported(),
+		Mode: cr.Mode, AgentVersion: c.Version, ProtocolVersions: protocol.Supported(), Capabilities: c.Capabilities,
 	}}}); err != nil {
 		return err
 	}
@@ -351,6 +357,9 @@ func (c *Client) session(ctx context.Context) error {
 			c.conn = nil
 		}
 		c.mu.Unlock()
+		if c.OnSessionEnd != nil {
+			c.OnSessionEnd()
+		}
 	}()
 	c.Log.InfoContext(ctx, "tunnel connected", "session", cn.session, "heartbeat", interval)
 	heard.Store(time.Now().UnixNano())
@@ -473,6 +482,19 @@ func (c *Client) Send(ctx context.Context, f *agentv1.Frame) error {
 	}
 	cn.stream.Lock()
 	defer cn.stream.Unlock()
+	return cn.send(ctx, f)
+}
+
+// SendNow delivers a frame without waiting for a snapshot being sent: for
+// frames unrelated to state order, such as MCP replies, which shouldn't
+// queue behind a large snapshot.
+func (c *Client) SendNow(ctx context.Context, f *agentv1.Frame) error {
+	c.mu.Lock()
+	cn := c.conn
+	c.mu.Unlock()
+	if cn == nil {
+		return ErrNotConnected
+	}
 	return cn.send(ctx, f)
 }
 

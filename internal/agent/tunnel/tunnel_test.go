@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +39,7 @@ type fakeGateway struct {
 	// snapshotRequired is sent in HelloAck; lastHeartbeat is the latest one.
 	snapshotRequired bool
 	lastHeartbeat    *agentv1.Heartbeat
+	capabilities     []string // from the last Hello
 }
 
 func newFakeGateway(t *testing.T, ca *pki.CA, root *x509.Certificate) *fakeGateway {
@@ -89,6 +91,9 @@ func (g *fakeGateway) serve(w http.ResponseWriter, r *http.Request) {
 			_ = ws.Close(websocket.StatusPolicyViolation, "bad hello")
 			return
 		}
+		g.mu.Lock()
+		g.capabilities = hello.GetHello().GetCapabilities()
+		g.mu.Unlock()
 		ack, _ := proto.Marshal(&agentv1.Frame{Seq: 1, Origin: id, Body: &agentv1.Frame_HelloAck{HelloAck: &agentv1.HelloAck{
 			ProtocolVersion: protocol.ID, SessionId: "s1", HeartbeatInterval: durationpb.New(50 * time.Millisecond),
 			SnapshotRequired: g.snapshotRequired,
@@ -193,8 +198,11 @@ func TestTunnelConnectsHeartbeatsAndReconnects(t *testing.T) {
 	c := &Client{
 		URL: strings.Replace(g.srv.URL, "https://", "wss://", 1) + "/v1/tunnel", RootCAs: g.roots, Version: "test",
 		MinBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond,
-		OnFrame: func(_ context.Context, f *agentv1.Frame) { got <- f },
+		OnFrame:      func(_ context.Context, f *agentv1.Frame) { got <- f },
+		Capabilities: []string{"mcp"},
 	}
+	var ended atomic.Int32
+	c.OnSessionEnd = func() { ended.Add(1) }
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- c.Run(ctx) }()
@@ -234,8 +242,17 @@ func TestTunnelConnectsHeartbeatsAndReconnects(t *testing.T) {
 		t.Fatal("frame not received by agent")
 	}
 
-	// The hub drops the connection: the agent reconnects by itself.
+	g.mu.Lock()
+	caps := g.capabilities
+	g.mu.Unlock()
+	if len(caps) != 1 || caps[0] != "mcp" {
+		t.Fatalf("Hello capabilities = %v", caps)
+	}
+
+	// The hub drops the connection: the agent reconnects by itself, and says
+	// the session ended.
 	_ = live.CloseNow()
+	waitFor(t, "session end", func() bool { return ended.Load() >= 1 })
 	waitFor(t, "reconnect", func() bool { n, _, _ := g.stats(); return n >= 2 })
 	waitFor(t, "connected again", c.Connected)
 
@@ -519,6 +536,18 @@ func TestSendWaitsForSnapshotInFlight(t *testing.T) {
 	case err := <-sent:
 		t.Fatalf("Send returned (%v) while a snapshot was in flight", err)
 	case <-time.After(50 * time.Millisecond):
+	}
+	// SendNow doesn't wait for the snapshot (MCP replies).
+	if err := c.SendNow(ctx, &agentv1.Frame{Body: &agentv1.Frame_Mcp{Mcp: &agentv1.McpMessage{StreamId: "s"}}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case f := <-g.frames:
+		if f.GetMcp() == nil {
+			t.Fatalf("first frame is %v, want the MCP message", f)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("SendNow's frame not received during the snapshot")
 	}
 	close(st.release)
 	if err := <-sent; err != nil {

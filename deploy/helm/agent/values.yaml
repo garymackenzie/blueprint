@@ -37,6 +37,12 @@ identitySecret: bp-agent-identity
 watch:
   exclude: []
 
+# MCP tools the hub can call (ADR-0016). Which tools are on is the hub's
+# tool policy; this is only the site's local lock: true keeps read-write
+# tools off here whatever the hub's policy says.
+mcp:
+  neverAllowWrite: false
+
 image:
   repository: ghcr.io/garymackenzie/blueprint/bp-agent
   # Defaults to the chart's appVersion. Pin an immutable sha-<short> tag in production.

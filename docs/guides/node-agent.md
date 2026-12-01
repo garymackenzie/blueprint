@@ -114,6 +114,7 @@ All go in `/etc/blueprint/agent.env`:
 | `BP_INVENTORY_INTERVAL` | `5m` | How often to read the OS (at least `1m`) |
 | `BP_MANAGED_PATHS` | k3s/RKE2 config and registries, sysctl, modules-load, local units, chrony | Files reported by fingerprint, for example `/etc/chrony.conf,/etc/sysctl.d/*.conf` |
 | `BP_PRIV_SOCKET` | `/run/bp-agent-priv.sock` | The helper's socket; empty turns the helper off |
+| `BP_MCP_NEVER_ALLOW_WRITE` | `false` | Site lock: keep read-write tools off whatever the hub's tool policy says ([ADR-0016](../adr/0016-mcp-tools-over-the-tunnel.md)) |
 
 ## Footprint
 
