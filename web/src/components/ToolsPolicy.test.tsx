@@ -57,6 +57,7 @@ test("toArgs types values and leaves empty fields out", () => {
   ];
   expect(toArgs(fields, { pod: " web-1 ", tailLines: "50", previous: true, container: "" })).toEqual({ pod: "web-1", tailLines: 50, previous: true });
   expect(toArgs(fields, { previous: false })).toEqual({});
+  expect(toArgs(fields, { tailLines: "e" })).toEqual({});
 });
 
 test("tools: listed, run with a generated form, log lines shown as text", async () => {
@@ -71,8 +72,8 @@ test("tools: listed, run with a generated form, log lines shown as text", async 
   wrap(<ToolsPanel agent={agent} />);
   fireEvent.click(await screen.findByText("Pod logs"));
   const inputs = screen.getAllByRole("textbox");
-  fireEvent.change(inputs[0], { target: { value: "shop" } });
-  fireEvent.change(inputs[1], { target: { value: "web-1" } });
+  fireEvent.change(inputs[0]!, { target: { value: "shop" } });
+  fireEvent.change(inputs[1]!, { target: { value: "web-1" } });
   fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "20" } });
   fireEvent.click(screen.getByRole("button", { name: /Run/ }));
   const answer = await screen.findByTestId("tool-answer");
@@ -85,7 +86,7 @@ test("tools: viewers can't run; a tool error is shown; none offered", async () =
   role = "viewer";
   route = (_m, url) => (url.endsWith("/tools") ? { json: toolsJSON } : undefined);
   const v = wrap(<ToolsPanel agent={agent} />);
-  fireEvent.click((await screen.findAllByText("get_cluster_info"))[0]);
+  fireEvent.click((await screen.findAllByText("get_cluster_info"))[0]!);
   expect(screen.getByRole("button", { name: /Run/ })).toBeDisabled();
   expect(screen.getByText(/needs the operator role/)).toBeInTheDocument();
   v.unmount();
@@ -94,7 +95,7 @@ test("tools: viewers can't run; a tool error is shown; none offered", async () =
   route = (method, url) =>
     url.endsWith("/tools") ? { json: toolsJSON } : method === "POST" ? { json: { is_error: true, text: 'unknown tool "get_cluster_info"', untrusted: true, duration_ms: 1 } } : undefined;
   const o = wrap(<ToolsPanel agent={agent} />);
-  fireEvent.click((await screen.findAllByText("get_cluster_info"))[0]);
+  fireEvent.click((await screen.findAllByText("get_cluster_info"))[0]!);
   fireEvent.click(screen.getByRole("button", { name: /Run/ }));
   expect(await screen.findByText(/unknown tool/)).toBeInTheDocument();
   o.unmount();
@@ -126,8 +127,18 @@ test("policy: summary with the site lock; admins edit and save at a level", asyn
       };
     }
     if (url.endsWith("/tools")) return { json: toolsJSON };
+    if (url === "/api/v1/tool-policies?fleet=retail") {
+      return {
+        json: {
+          policies: [
+            { scope: { fleet: "retail", level: "fleet" }, disabled_tools: ["get_logs"], allow_read_write: false, updated_by: "ana" },
+            { scope: { fleet: "retail", site: "lyon", level: "site" }, disabled_tools: ["get_events"], allow_read_write: true, updated_by: "bo" },
+          ],
+        },
+      };
+    }
     if (method === "PUT") return { json: { policy: {}, version: 8 } };
-    if (method === "DELETE") return { json: { version: 9 } };
+    if (method === "DELETE") return { status: 404, json: { error: "no tool policy there" } };
     return undefined;
   };
   wrap(<PolicyPanel agent={agent} />);
@@ -137,9 +148,10 @@ test("policy: summary with the site lock; admins edit and save at a level", asyn
   expect(summary.textContent).toContain("locks read-write tools off");
   expect(screen.getByText(/The site's lock wins/)).toBeInTheDocument();
 
-  // get_events is off (and listed though not offered); switch get_logs off too.
-  await screen.findByLabelText("get_logs on");
+  // The site level edits the site's own stored policy: get_events off, read-write on.
+  await waitFor(() => expect(screen.getByTestId("editing").textContent).toContain("Editing the site policy, set by bo"));
   expect(screen.getByLabelText("get_events on")).not.toBeChecked();
+  expect(screen.getByLabelText("Allow read-write tools")).toBeChecked();
   fireEvent.click(screen.getByLabelText("get_logs on"));
   fireEvent.click(screen.getByLabelText("Allow read-write tools"));
   fireEvent.click(screen.getByRole("button", { name: /Save for this site/ }));
@@ -148,9 +160,18 @@ test("policy: summary with the site lock; admins edit and save at a level", asyn
   expect(put?.url).toBe("/api/v1/tool-policies/retail/lyon/-/-");
   expect(put?.body).toEqual({ disabled_tools: ["get_events", "get_logs"], allow_read_write: false });
 
+  // Switching to the fleet loads the FLEET's own policy, not the site's.
+  fireEvent.click(screen.getByRole("button", { name: "The whole fleet" }));
+  await waitFor(() => expect(screen.getByTestId("editing").textContent).toContain("Editing the fleet policy, set by ana"));
+  expect(screen.getByLabelText("get_logs on")).not.toBeChecked();
+  expect(screen.getByLabelText("get_events on")).toBeChecked();
+  expect(screen.getByLabelText("Allow read-write tools")).not.toBeChecked();
+
+  // No agent policy: removing is disabled; the editor starts from the default.
   fireEvent.click(screen.getByRole("button", { name: "This agent" }));
-  fireEvent.click(screen.getByRole("button", { name: /Remove the agent policy/ }));
-  await waitFor(() => expect(calls.find((c) => c.method === "DELETE")?.url).toBe("/api/v1/tool-policies/retail/lyon/edge/-"));
+  await waitFor(() => expect(screen.getByTestId("editing").textContent).toContain("no agent policy yet"));
+  expect(screen.getByRole("button", { name: /Remove the agent policy/ })).toBeDisabled();
+  expect(screen.getByLabelText("get_events on")).toBeChecked();
 });
 
 test("policy: the default, read-only for non-admins", async () => {
@@ -159,6 +180,7 @@ test("policy: the default, read-only for non-admins", async () => {
     url.endsWith("/tool-policy") ? { json: { policy: null, source: "default", version: 0, write_locked: false, capabilities: ["mcp"] } } : url.endsWith("/tools") ? { json: toolsJSON } : undefined;
   wrap(<PolicyPanel agent={agent} />);
   expect((await screen.findByTestId("policy-summary")).textContent).toContain("the default: read-only tools on, read-write off");
+  expect(calls.some((c) => c.url.startsWith("/api/v1/tool-policies"))).toBe(false);
   expect(screen.getByText(/Admins can change/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Save/ })).toBeNull();
 });

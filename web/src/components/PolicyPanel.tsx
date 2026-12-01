@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { Lock, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
-import { type AgentRef, clearToolPolicy, type PolicyScope, roleAtLeast, setToolPolicy, useAgentTools, useToolPolicy, useWhoami } from "../lib/api";
+import { type AgentRef, clearToolPolicy, HubError, type PolicyScope, roleAtLeast, setToolPolicy, useAgentTools, useFleetPolicies, useToolPolicy, useWhoami } from "../lib/api";
 import { ago } from "../lib/time";
 import { ErrorBox, Skeleton } from "./Ui";
 
@@ -47,7 +47,7 @@ export function PolicyPanel({ agent }: { agent: AgentRef }) {
         {e.write_locked && p?.allow_read_write && <p className="text-xs text-slate-500">The site's lock wins: this agent offers no read-write tools whatever the policy says.</p>}
       </section>
       {roleAtLeast(who.data?.role, "admin") ? (
-        <PolicyEditor agent={agent} names={names} current={disabled} allowRW={p?.allow_read_write ?? false} source={e.source} />
+        <PolicyEditor agent={agent} names={names} source={e.source} />
       ) : (
         <p className="text-sm text-slate-500">Admins can change which tools agents offer.</p>
       )}
@@ -55,17 +55,28 @@ export function PolicyPanel({ agent }: { agent: AgentRef }) {
   );
 }
 
-function PolicyEditor({ agent, names, current, allowRW, source }: { agent: AgentRef; names: string[]; current: string[]; allowRW: boolean; source: string }) {
+function ActionError({ error, level }: { error: unknown; level: string }) {
+  const msg = error instanceof HubError && error.status === 404 ? `There's no ${level} policy to remove.` : error instanceof Error ? error.message : String(error);
+  return <div className="rounded-lg bg-rose-500/10 px-3 py-2 text-sm text-rose-300 ring-1 ring-rose-500/20">That didn't work: {msg}</div>;
+}
+
+function PolicyEditor({ agent, names, source }: { agent: AgentRef; names: string[]; source: string }) {
   const qc = useQueryClient();
   const [level, setLevel] = useState<PolicyScope["level"]>(source === "fleet" || source === "site" ? source : "agent");
-  const [off, setOff] = useState<Set<string>>(new Set(current));
-  const [rw, setRW] = useState(allowRW);
+  // Edit the policy stored at the chosen level (not the one in effect, which
+  // may come from another level), or start from the default if there's none.
+  const stored = useFleetPolicies(agent.fleet);
+  const own = stored.data?.policies.find((p) => sameScope(p.scope, agent, level));
+  const [off, setOff] = useState<Set<string>>(new Set());
+  const [rw, setRW] = useState(false);
+  const ownKey = `${level}|${own?.disabled_tools.join(",") ?? ""}|${own?.allow_read_write ?? ""}|${stored.isSuccess}`;
   useEffect(() => {
-    setOff(new Set(current));
-    setRW(allowRW);
-  }, [current.join(","), allowRW]); // eslint-disable-line react-hooks/exhaustive-deps
+    setOff(new Set(own?.disabled_tools ?? []));
+    setRW(own?.allow_read_write ?? false);
+  }, [ownKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const done = () => {
     void qc.invalidateQueries({ queryKey: ["tool-policy"] });
+    void qc.invalidateQueries({ queryKey: ["tool-policies"] });
     void qc.invalidateQueries({ queryKey: ["tools"] });
   };
   const save = useMutation({ mutationFn: () => setToolPolicy(agent, level, { disabled_tools: [...off].sort(), allow_read_write: rw }), onSuccess: done });
@@ -76,19 +87,37 @@ function PolicyEditor({ agent, names, current, allowRW, source }: { agent: Agent
     else next.add(n);
     setOff(next);
   };
+  const all = [...new Set([...names, ...(own?.disabled_tools ?? [])])].sort();
+  const label = LEVELS.find((l) => l.level === level)?.label.toLowerCase();
   return (
     <section className="card space-y-4 p-5">
       <h3 className="text-sm font-medium text-slate-200">Change the policy</h3>
       <div className="flex flex-wrap gap-2">
         {LEVELS.map((l) => (
-          <button key={l.level} type="button" onClick={() => setLevel(l.level)} className={clsx("rounded-lg px-3 py-1.5 text-sm", level === l.level ? "bg-white/10 text-white" : "text-slate-400 ring-1 ring-white/10 hover:bg-white/5")}>
+          <button
+            key={l.level}
+            type="button"
+            onClick={() => {
+              setLevel(l.level);
+              save.reset();
+              clear.reset();
+            }}
+            className={clsx("rounded-lg px-3 py-1.5 text-sm", level === l.level ? "bg-white/10 text-white" : "text-slate-400 ring-1 ring-white/10 hover:bg-white/5")}
+          >
             {l.label}
           </button>
         ))}
       </div>
-      <p className="text-xs text-slate-500">The most specific policy wins: an agent's own, else its site's, else its fleet's. Connected agents get a change within seconds.</p>
+      <p className="text-xs text-slate-500" data-testid="editing">
+        {stored.isPending
+          ? "Loading…"
+          : own
+            ? `Editing the ${level} policy, set by ${own.updated_by ?? "an admin"} ${ago(own.updated_at)}.`
+            : `There's no ${level} policy yet: saving creates one, starting from the default.`}{" "}
+        The most specific policy wins: an agent's own, else its site's, else its fleet's. Connected agents get a change within seconds.
+      </p>
       <div className="grid gap-2 sm:grid-cols-2">
-        {names.map((n) => (
+        {all.map((n) => (
           <label key={n} className="flex items-center gap-2 text-sm text-slate-300">
             <input type="checkbox" checked={!off.has(n)} onChange={() => toggle(n)} aria-label={`${n} on`} />
             <code>{n}</code>
@@ -105,16 +134,24 @@ function PolicyEditor({ agent, names, current, allowRW, source }: { agent: Agent
         </span>
       </label>
       <div className="flex flex-wrap items-center gap-3">
-        <button type="button" onClick={() => save.mutate()} disabled={save.isPending} className="rounded-lg bg-sky-500/90 px-3 py-1.5 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-40">
-          {save.isPending ? "Saving…" : `Save for ${LEVELS.find((l) => l.level === level)?.label.toLowerCase()}`}
+        <button type="button" onClick={() => save.mutate()} disabled={save.isPending || stored.isPending} className="rounded-lg bg-sky-500/90 px-3 py-1.5 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-40">
+          {save.isPending ? "Saving…" : `Save for ${label}`}
         </button>
-        <button type="button" onClick={() => clear.mutate()} disabled={clear.isPending} className="rounded-lg px-3 py-1.5 text-sm text-slate-300 ring-1 ring-white/10 hover:bg-white/5 disabled:opacity-40">
+        <button type="button" onClick={() => clear.mutate()} disabled={clear.isPending || !own} className="rounded-lg px-3 py-1.5 text-sm text-slate-300 ring-1 ring-white/10 hover:bg-white/5 disabled:opacity-40">
           Remove the {level} policy
         </button>
         {save.isSuccess && <span className="text-xs text-emerald-300">Saved (version {save.data.version}).</span>}
         {clear.isSuccess && <span className="text-xs text-emerald-300">Removed: the policy above it applies.</span>}
       </div>
-      {(save.error || clear.error) && <ErrorBox error={save.error ?? clear.error} />}
+      {(save.error || clear.error) && <ActionError error={save.error ?? clear.error} level={level} />}
     </section>
   );
+}
+
+/** Whether scope is the one at level for agent. */
+function sameScope(s: PolicyScope, agent: AgentRef, level: PolicyScope["level"]): boolean {
+  if (s.fleet !== agent.fleet || s.level !== level) return false;
+  if (level === "fleet") return true;
+  if (s.site !== agent.site) return false;
+  return level === "site" || ((s.cluster ?? "") === (agent.cluster ?? "") && (s.node ?? "") === (agent.node ?? ""));
 }

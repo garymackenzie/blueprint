@@ -38,7 +38,12 @@ export function toArgs(fields: Field[], values: Record<string, string | boolean>
     if (f.type === "boolean") {
       if (v === true) out[f.name] = true;
     } else if (typeof v === "string" && v.trim() !== "") {
-      out[f.name] = f.type === "integer" || f.type === "number" ? Number(v) : v.trim();
+      if (f.type === "integer" || f.type === "number") {
+        const n = Number(v);
+        if (!Number.isNaN(n)) out[f.name] = n;
+      } else {
+        out[f.name] = v.trim();
+      }
     }
   }
   return out;

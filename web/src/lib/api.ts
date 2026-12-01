@@ -326,6 +326,14 @@ export function useToolPolicy(agent: AgentRef) {
   });
 }
 
+/** The policies stored for a fleet (its own, its sites', its agents'). */
+export function useFleetPolicies(fleet: string) {
+  return useQuery({
+    queryKey: ["tool-policies", fleet],
+    queryFn: () => api<{ policies: ToolPolicy[] }>(`/api/v1/tool-policies?fleet=${encodeURIComponent(fleet)}`),
+  });
+}
+
 /** The API path of a policy for agent at level. */
 export function policyPath(agent: AgentRef, level: PolicyScope["level"]): string {
   const parts =

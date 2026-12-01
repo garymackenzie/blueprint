@@ -105,13 +105,27 @@ export function EventList({ agent, filter, limit = 20, compact }: { agent: Agent
   const allowed = roleAtLeast(who.data?.role, "operator");
   const args: Record<string, unknown> = { limit };
   for (const [k, v] of Object.entries(filter)) if (v) args[k] = v;
-  const q = useToolQuery<EventsResult>(agent, "get_events", args, { enabled: allowed, refreshMs: LIVE_MS * 3 });
+  // Asked once when shown, then on request: every call is an audited
+  // request to the agent, so open pages don't poll.
+  const q = useToolQuery<EventsResult>(agent, "get_events", args, { enabled: allowed });
   if (!allowed) return <NeedsOperator what="Seeing events" />;
+  const refresh = (
+    <button type="button" onClick={() => q.refetch()} aria-label="Refresh events" className="rounded-lg px-2 py-1 text-xs text-slate-400 ring-1 ring-white/10 hover:bg-white/5">
+      <RefreshCw className={clsx("h-3 w-3", q.isFetching && "animate-spin")} />
+    </button>
+  );
   if (q.error || q.data?.is_error) return <ToolFailure error={q.error} text={q.data?.text} />;
   if (!q.data) return <Skeleton className="h-24" />;
   const events = q.data.result?.events ?? [];
-  if (events.length === 0) return <div className="text-sm text-slate-500">No events. Kubernetes keeps them for about an hour.</div>;
+  if (events.length === 0)
+    return (
+      <div className="flex items-center justify-between text-sm text-slate-500">
+        No events. Kubernetes keeps them for about an hour. {refresh}
+      </div>
+    );
   return (
+    <div>
+      <div className="flex justify-end">{refresh}</div>
     <ul className="divide-y divide-white/5" data-testid="events">
       {events.map((e, i) => (
         <li key={i} className="flex gap-3 py-2 text-sm">
@@ -130,5 +144,6 @@ export function EventList({ agent, filter, limit = 20, compact }: { agent: Agent
         </li>
       ))}
     </ul>
+    </div>
   );
 }

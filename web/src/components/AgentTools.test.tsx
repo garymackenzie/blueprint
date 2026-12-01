@@ -96,6 +96,9 @@ test("events: none, and an unreachable agent", async () => {
   handler = withRole("operator", () => ({ json: { is_error: false, untrusted: true, duration_ms: 1, result: { matched: 0, events: [] } } }));
   const first = wrap(<EventList agent={agent} filter={{}} />);
   expect(await screen.findByText(/No events/)).toBeInTheDocument();
+  const before = calls.filter((c) => c.url.includes("get_events")).length;
+  fireEvent.click(screen.getByLabelText("Refresh events"));
+  await waitFor(() => expect(calls.filter((c) => c.url.includes("get_events")).length).toBe(before + 1));
   first.unmount();
   handler = withRole("operator", () => ({ status: 503, json: { error: "agent is not connected" } }));
   wrap(<EventList agent={agent} filter={{}} />);
