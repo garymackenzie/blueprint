@@ -1,0 +1,12 @@
+{
+  "Id": "Previous-159-2.3.1",
+  "Name": "BIOS",
+  "Version": "2.3.1",
+  "Updateable": false,
+  "SoftwareId": "159",
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/Previous-159-2.3.1"
+}

@@ -1,0 +1,113 @@
+name: nightly
+
+# Longer checks of the P1 exit criteria (#28, docs/footprint.md), too slow for
+# every PR: the 2,000-site scale and resync test. A scheduled run that fails
+# opens an issue labelled type/test, or comments on the open one. A PR that
+# changes the test, the simulator or this workflow runs a smaller version.
+
+on:
+  schedule:
+    - cron: "23 2 * * *" # daily, 02:23 UTC
+  workflow_dispatch:
+    inputs:
+      sites:
+        description: Simulated sites for the scale test
+        default: "2000"
+  pull_request:
+    paths:
+      - test/scale/**
+      - internal/sim/**
+      - .github/workflows/nightly.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scale:
+    name: scale (2k sites, 10% cut off and resynced)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      report: ${{ steps.report.outputs.report }}
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: blueprint
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: blueprint
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U blueprint -d blueprint"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      BP_TEST_DATABASE_URL: postgres://blueprint:ci@localhost:5432/blueprint?sslmode=disable
+      BP_REQUIRE_POSTGRES: "1"
+      BP_TEST_NATS_URL: nats://localhost:4222
+    steps:
+      - name: start NATS (JetStream)
+        run: |
+          docker run -d --name nats -p 4222:4222 nats:2-alpine -js
+          for i in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/4222) 2>/dev/null && exit 0; sleep 1; done
+          docker logs nats; exit 1
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: make scale-test
+        env:
+          # A PR runs 500 sites with a shorter lag window; the cuts stay 3 minutes.
+          SITES: ${{ inputs.sites || (github.event_name == 'pull_request' && '500') || '2000' }}
+          BP_SCALE_LAG_WINDOW: ${{ github.event_name == 'pull_request' && '2m' || '10m' }}
+          BP_SCALE_REPORT_DIR: ${{ runner.temp }}/scale
+        run: |
+          [[ "$SITES" =~ ^[0-9]+$ ]] || { echo "sites must be a number: $SITES" >&2; exit 2; }
+          make scale-test SCALE_SITES="$SITES"
+      - name: Report
+        id: report
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/scale/scale-report.md
+        run: |
+          [[ -f "$REPORT" ]] || { echo "No scale report: the test stopped before writing one." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
+          cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+          { echo "report<<BP_REPORT_EOF"; head -c 30000 "$REPORT"; echo; echo "BP_REPORT_EOF"; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: scale-report
+          path: ${{ runner.temp }}/scale/
+          if-no-files-found: ignore
+
+  # A scheduled run that fails opens an issue labelled type/test, or comments
+  # on the one already open, so failures are seen without duplicates. Only
+  # this job may write issues.
+  report-failure:
+    name: open an issue on failure
+    needs: [scale]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the nightly failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SCALE_RESULT: ${{ needs.scale.result }}
+          SCALE_REPORT: ${{ needs.scale.outputs.report }}
+        run: |
+          title="Nightly checks failing"
+          body="$(printf 'The nightly run failed: %s\n\n- scale: %s\n\nReports are attached to the run as artifacts.\n\n%s\n' \
+            "$RUN_URL" "$SCALE_RESULT" "$SCALE_REPORT")"
+          num="$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&labels=type/test&per_page=100" \
+            --jq "[.[] | select(.pull_request == null and .title == \"$title\")][0].number // empty")"
+          if [[ -n "$num" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$num/comments" -f body="$body" --jq .html_url
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body" -f "labels[]=type/test" --jq .html_url
+          fi

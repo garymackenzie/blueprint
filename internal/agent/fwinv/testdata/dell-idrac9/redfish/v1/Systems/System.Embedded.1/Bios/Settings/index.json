@@ -1,0 +1,5 @@
+{
+  "Id": "Settings",
+  "Attributes": {},
+  "@odata.id": "/redfish/v1/Systems/System.Embedded.1/Bios/Settings"
+}
