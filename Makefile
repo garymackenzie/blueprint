@@ -12,6 +12,7 @@ GOOS     ?= $(shell go env GOOS)
 GOARCH   ?= $(shell go env GOARCH)
 TOOLS    := $(CURDIR)/bin/tools
 DEMO_SITES ?= 60
+SCALE_SITES ?= 2000
 # Pinned tool versions (bump deliberately; keep in sync with .github/workflows/ci.yml)
 GOVULNCHECK_VERSION := v1.10.0
 BUF_VERSION := v1.75.0
@@ -137,6 +138,12 @@ ui-dev: ## Run the web UI with hot reload against a hub on localhost:8080 (make 
 .PHONY: inventory-images
 inventory-images: ## Run bp-agent inventory in SLE BCI 16, Tumbleweed and Ubuntu images; check driver and packages (#24)
 	./scripts/inventory-images.sh
+
+.PHONY: scale-test
+scale-test: ## Scale and resync test (#28): SCALE_SITES (2000) simulated sites, production timings; needs BP_TEST_DATABASE_URL (BP_TEST_NATS_URL optional)
+	BP_SCALE_SITES=$${BP_SCALE_SITES:-$(SCALE_SITES)} BP_SCALE_TICK=$${BP_SCALE_TICK:-10s} BP_SCALE_CHURN=$${BP_SCALE_CHURN:-0.05} \
+	  BP_SCALE_HEARTBEAT=$${BP_SCALE_HEARTBEAT:-30s} BP_SCALE_LAG_WINDOW=$${BP_SCALE_LAG_WINDOW:-10m} BP_SCALE_OUTAGE=$${BP_SCALE_OUTAGE:-3m} \
+	  go test -tags integration -run '^TestScale$$' -count=1 -timeout 90m -v ./test/scale/
 
 .PHONY: footprint-agent
 footprint-agent: ## Cluster agent footprint on 3-node K3s (k3d) with PODS=200 pods; fails over 50 MiB / 50m
