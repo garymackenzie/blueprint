@@ -1,0 +1,8 @@
+{
+  "Id": "1",
+  "Name": "Manager",
+  "Model": "iLO 6",
+  "FirmwareVersion": "iLO 6 v1.68",
+  "ManagerType": "BMC",
+  "@odata.id": "/redfish/v1/Managers/1"
+}

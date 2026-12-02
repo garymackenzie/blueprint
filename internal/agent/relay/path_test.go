@@ -70,7 +70,14 @@ func (r *lanRelay) serve(c net.Conn) {
 }
 
 func (r *lanRelay) set(st relayv1.LanReply_Status) { r.mu.Lock(); r.status = st; r.mu.Unlock() }
-func (r *lanRelay) addr() string                   { return r.ln.Addr().String() }
+
+// counts returns the opens and probes the relay has answered.
+func (r *lanRelay) counts() (opens, probes int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.opens, r.probes
+}
+func (r *lanRelay) addr() string { return r.ln.Addr().String() }
 
 // directHub is a stand-in for the hub's address: it writes "direct".
 func directHub(t *testing.T) string {
@@ -167,13 +174,13 @@ func TestPathFallsBackAfterTwoTriesWithJitter(t *testing.T) {
 		if j := h.jitters(); len(j) != 2 || j[0] != retryJitter || j[1] != fallbackJitter {
 			t.Fatalf("%s: jitters %v, want one retry (5s) then the fallback spread (30s)", st, j)
 		}
-		if r.opens != 2 || h.p.Via() != RouteDirect {
-			t.Fatalf("%s: %d opens, via %q", st, r.opens, h.p.Via())
+		if opens, _ := r.counts(); opens != 2 || h.p.Via() != RouteDirect {
+			t.Fatalf("%s: %d opens, via %q", st, opens, h.p.Via())
 		}
 		// Once down, the relay isn't tried again until it answers probes.
 		_ = greeting(t, h.p, hub)
-		if r.opens != 2 {
-			t.Fatalf("%s: relay tried while down", st)
+		if opens, _ := r.counts(); opens != 2 {
+			t.Fatalf("%s: relay tried while down (%d opens)", st, opens)
 		}
 	}
 }
@@ -185,10 +192,25 @@ func TestPathIgnoresATrustedOnlyOrDeadRelay(t *testing.T) {
 	if got := greeting(t, newPath(r.addr()).p, hub); got != "direct" {
 		t.Fatalf("trusted relay: went %q", got)
 	}
+	// A relay host that hangs up at once. The port stays bound for the whole
+	// test: a closed listener's port could be handed to another parallel
+	// test's fake relay, which would then count this test's attempts.
 	var lc net.ListenConfig
-	ln, _ := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
 	dead := ln.Addr().String()
-	_ = ln.Close()
 	if got := greeting(t, newPath(dead).p, hub); got != "direct" {
 		t.Fatalf("dead relay: went %q", got)
 	}
@@ -244,13 +266,13 @@ func TestPathReturnsAfterTwoProbesAndTwoMinutes(t *testing.T) {
 
 	h.advance(time.Minute)
 	h.p.probeOnce(t.Context())
-	if r.probes != 0 {
+	if _, probes := r.counts(); probes != 0 {
 		t.Fatal("probed before the two-minute minimum")
 	}
 	h.advance(time.Minute + time.Second)
 	h.p.probeOnce(t.Context())
-	if r.probes != 1 || h.reconnect.Load() != 0 {
-		t.Fatalf("after one ready probe: %d probes, %d reconnects", r.probes, h.reconnect.Load())
+	if _, probes := r.counts(); probes != 1 || h.reconnect.Load() != 0 {
+		t.Fatalf("after one ready probe: %d probes, %d reconnects", probes, h.reconnect.Load())
 	}
 	r.set(relayv1.LanReply_STATUS_BUSY) // a miss resets the count
 	h.p.probeOnce(t.Context())
@@ -329,8 +351,8 @@ func TestPathDirectMode(t *testing.T) {
 	r, hub := newLANRelay(t), directHub(t)
 	h := newPath(r.addr())
 	h.p.Direct = true
-	if got := greeting(t, h.p, hub); got != "direct" || r.opens != 0 {
-		t.Fatalf("direct mode went %q (%d relay opens)", got, r.opens)
+	if got, opens := greeting(t, h.p, hub), fst(r.counts()); got != "direct" || opens != 0 {
+		t.Fatalf("direct mode went %q (%d relay opens)", got, opens)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -338,3 +360,5 @@ func TestPathDirectMode(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func fst(a, _ int) int { return a }

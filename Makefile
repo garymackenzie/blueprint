@@ -12,6 +12,7 @@ GOOS     ?= $(shell go env GOOS)
 GOARCH   ?= $(shell go env GOARCH)
 TOOLS    := $(CURDIR)/bin/tools
 DEMO_SITES ?= 60
+SCALE_SITES ?= 2000
 # Pinned tool versions (bump deliberately; keep in sync with .github/workflows/ci.yml)
 GOVULNCHECK_VERSION := v1.10.0
 BUF_VERSION := v1.75.0
@@ -134,9 +135,23 @@ ui-check: ## Typecheck, test, audit and build the web UI (CI runs this)
 ui-dev: ## Run the web UI with hot reload against a hub on localhost:8080 (make dev-up)
 	cd web && npm ci --ignore-scripts --no-audit && npm run dev
 
+.PHONY: redfish-mockup
+redfish-mockup: ## Run the firmware collector against DMTF's Redfish Mockup Server (pinned; needs python3, openssl) (#25)
+	./scripts/redfish-mockup.sh
+
 .PHONY: inventory-images
 inventory-images: ## Run bp-agent inventory in SLE BCI 16, Tumbleweed and Ubuntu images; check driver and packages (#24)
 	./scripts/inventory-images.sh
+
+.PHONY: scale-test
+scale-test: ## Scale and resync test (#28): SCALE_SITES (2000) simulated sites, production timings; needs BP_TEST_DATABASE_URL (BP_TEST_NATS_URL optional)
+	BP_SCALE_SITES=$${BP_SCALE_SITES:-$(SCALE_SITES)} BP_SCALE_TICK=$${BP_SCALE_TICK:-10s} BP_SCALE_CHURN=$${BP_SCALE_CHURN:-0.05} \
+	  BP_SCALE_HEARTBEAT=$${BP_SCALE_HEARTBEAT:-30s} BP_SCALE_LAG_WINDOW=$${BP_SCALE_LAG_WINDOW:-10m} BP_SCALE_OUTAGE=$${BP_SCALE_OUTAGE:-3m} \
+	  go test -tags integration -run '^TestScale$$' -count=1 -timeout 90m -v ./test/scale/
+
+.PHONY: soak-agent
+soak-agent: build ## Agent footprint soak (#28): MODE=node|cluster for DURATION (1h) after WARMUP (10m); see scripts/soak-agent.sh
+	./scripts/soak-agent.sh $(MODE)
 
 .PHONY: footprint-agent
 footprint-agent: ## Cluster agent footprint on 3-node K3s (k3d) with PODS=200 pods; fails over 50 MiB / 50m
@@ -158,6 +173,9 @@ dev-logs: ## Follow dev stack logs
 helm-lint: ## Lint and render the Helm charts
 	helm lint deploy/helm/hub --set database.url=postgres://lint@localhost/lint
 	helm template hub deploy/helm/hub --set database.existingSecret=lint >/dev/null
+	helm template hub deploy/helm/hub --set database.existingSecret=lint --set ca.mode=managed --set ca.existingSecret=ca --set tunnel.hostnames={hub.lab} \
+		--set nats.url=tls://nats:4222 --set nats.auth.existingSecret=nats --set nats.auth.credsKey=hub.creds \
+		--set nats.tls.existingSecret=nats-tls --set nats.tls.clientCert=true | grep -q BP_NATS_CERT
 	helm lint deploy/helm/agent --set identity.fleet=f --set identity.site=s --set identity.cluster=c
 	helm template agent deploy/helm/agent --set identity.fleet=f --set identity.site=s --set identity.cluster=c >/dev/null
 

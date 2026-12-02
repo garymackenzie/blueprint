@@ -1,0 +1,16 @@
+{
+  "Id": "1",
+  "Name": "iLO 6",
+  "Version": "1.68 Jun 05 2026",
+  "Updateable": true,
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "Oem": {
+    "Hpe": {
+      "DeviceContext": "System Board"
+    }
+  },
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/1"
+}
