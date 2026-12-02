@@ -10,6 +10,23 @@
 {{- if and (eq .Values.tls.mode "blueprint") (or (eq .Values.ca.mode "off") (not .Values.tls.hostnames)) }}
 {{- fail "tls.mode blueprint needs ca.mode managed or external and tls.hostnames" }}
 {{- end }}
+{{- with .Values.nats.auth }}
+{{- if and .credsKey .nkeyKey }}
+{{- fail "nats.auth: set credsKey or nkeyKey, not both" }}
+{{- end }}
+{{- if and .existingSecret (not (or .credsKey .nkeyKey)) }}
+{{- fail "nats.auth.existingSecret needs nats.auth.credsKey or nats.auth.nkeyKey" }}
+{{- end }}
+{{- if and (or .credsKey .nkeyKey) (not .existingSecret) }}
+{{- fail "nats.auth.credsKey/nkeyKey need nats.auth.existingSecret" }}
+{{- end }}
+{{- end }}
+{{- if and .Values.nats.tls.clientCert (not .Values.nats.tls.existingSecret) }}
+{{- fail "nats.tls.clientCert needs nats.tls.existingSecret" }}
+{{- end }}
+{{- if and (or .Values.nats.auth.existingSecret .Values.nats.tls.existingSecret) (not .Values.nats.url) }}
+{{- fail "nats.auth and nats.tls need nats.url" }}
+{{- end }}
 {{- if and (eq .Values.tls.mode "provided") (not .Values.tls.existingSecret) }}
 {{- fail "tls.existingSecret is required when tls.mode is provided" }}
 {{- end }}
@@ -113,6 +130,28 @@ spec:
                 fieldRef:
                   fieldPath: metadata.name
             {{- end }}
+            {{- if include "hub.natsAuth" . }}
+            {{- with .Values.nats.auth.credsKey }}
+            - name: BP_NATS_CREDS
+              value: /etc/bp-hub/nats-auth/{{ . }}
+            {{- end }}
+            {{- with .Values.nats.auth.nkeyKey }}
+            - name: BP_NATS_NKEY
+              value: /etc/bp-hub/nats-auth/{{ . }}
+            {{- end }}
+            {{- end }}
+            {{- if include "hub.natsTLS" . }}
+            {{- with .Values.nats.tls.caKey }}
+            - name: BP_NATS_CA
+              value: /etc/bp-hub/nats-tls/{{ . }}
+            {{- end }}
+            {{- if .Values.nats.tls.clientCert }}
+            - name: BP_NATS_CERT
+              value: /etc/bp-hub/nats-tls/{{ .Values.nats.tls.certKey }}
+            - name: BP_NATS_KEY
+              value: /etc/bp-hub/nats-tls/{{ .Values.nats.tls.keyKey }}
+            {{- end }}
+            {{- end }}
             {{- else }}
             - name: BP_TUNNEL_ADDR
               value: ""
@@ -129,6 +168,16 @@ spec:
             {{- end }}
           {{- if or (ne .Values.ca.mode "off") (eq .Values.tls.mode "provided") }}
           volumeMounts:
+            {{- if include "hub.natsAuth" . }}
+            - name: nats-auth
+              mountPath: /etc/bp-hub/nats-auth
+              readOnly: true
+            {{- end }}
+            {{- if include "hub.natsTLS" . }}
+            - name: nats-tls
+              mountPath: /etc/bp-hub/nats-tls
+              readOnly: true
+            {{- end }}
             {{- if ne .Values.ca.mode "off" }}
             - name: ca
               mountPath: /etc/bp-hub/ca
@@ -178,6 +227,18 @@ spec:
               drop: ["ALL"]
       {{- if or (ne .Values.ca.mode "off") (eq .Values.tls.mode "provided") }}
       volumes:
+        {{- if include "hub.natsAuth" . }}
+        - name: nats-auth
+          secret:
+            secretName: {{ .Values.nats.auth.existingSecret }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if include "hub.natsTLS" . }}
+        - name: nats-tls
+          secret:
+            secretName: {{ .Values.nats.tls.existingSecret }}
+            defaultMode: 0400
+        {{- end }}
         {{- if ne .Values.ca.mode "off" }}
         - name: ca
           secret:

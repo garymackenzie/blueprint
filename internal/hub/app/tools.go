@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
@@ -58,6 +59,13 @@ func (t toolCaller) Tools(ctx context.Context, id *agentv1.Identity) ([]server.T
 // Call implements server.ToolCaller.
 func (t toolCaller) Call(ctx context.Context, id *agentv1.Identity, tool string, args map[string]any, timeout time.Duration) (server.ToolResult, error) {
 	res, err := t.client.Call(ctx, id, tool, args, timeout)
+	var rpcErr *jsonrpc.Error
+	if errors.As(err, &rpcErr) {
+		// The agent answered with a protocol error (unknown or disabled tool,
+		// arguments that don't fit its schema): the tool's error, not a
+		// transport failure.
+		return server.ToolResult{IsError: true, Text: rpcErr.Message}, nil
+	}
 	if err != nil {
 		return server.ToolResult{}, toolError(err)
 	}
