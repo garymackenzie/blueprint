@@ -3,11 +3,14 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/garymackenzie/blueprint/internal/hub/desiredstore"
+	"github.com/garymackenzie/blueprint/internal/hub/gitsync"
 	"github.com/garymackenzie/blueprint/internal/hub/natsbus"
 	"github.com/garymackenzie/blueprint/internal/hub/store"
 )
@@ -43,4 +46,28 @@ func newDesired(pool *pgxpool.Pool, bus *natsbus.Bus, log *slog.Logger) *desired
 		Events:  heads,
 		Logger:  log,
 	}
+}
+
+// newGitSync starts nothing: it builds the Git sync runner for the fleets
+// in the configuration file, or returns nil when Git sync is off.
+func newGitSync(path string, svc *desiredstore.Service, pool *pgxpool.Pool, reg prometheus.Registerer, log *slog.Logger) (*gitsync.Runner, error) {
+	if path == "" {
+		return nil, nil
+	}
+	cfg, err := gitsync.LoadConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	states := &store.DesiredGitSync{Pool: pool}
+	metrics := gitsync.NewMetrics(reg)
+	var syncers []*gitsync.Syncer
+	for _, fc := range cfg.Fleets {
+		remote, err := gitsync.NewGoGit(fc)
+		if err != nil {
+			return nil, fmt.Errorf("fleet %s: %w", fc.Fleet, err)
+		}
+		syncers = append(syncers, &gitsync.Syncer{Cfg: fc, Remote: remote, Revisions: svc, States: states, Log: log, Metrics: metrics})
+		log.Info("desired-state Git sync on", "fleet", fc.Fleet, "url", fc.URL, "branch", fc.Branch, "path", fc.Path, "direction", fc.Direction)
+	}
+	return gitsync.NewRunner(states, log, syncers...), nil
 }

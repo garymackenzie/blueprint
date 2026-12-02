@@ -122,7 +122,13 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	if tunnel != nil {
 		bus = tunnel.bus
 	}
-	opts.Desired = newDesired(pool, bus, log)
+	desiredSvc := newDesired(pool, bus, log)
+	opts.Desired = desiredSvc
+	gitSync, err := newGitSync(cfg.DesiredGitConfig, desiredSvc, pool, reg, log)
+	if err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("desired-state Git sync: %w", err)
+	}
 	if tunnel != nil { // agents' tools are reached through the gateway (ADR-0016)
 		opts.Tools = toolCaller{client: tunnel.tools}
 		opts.ToolAudit = toolAudit{calls: &store.ToolCalls{Pool: pool}}
@@ -143,6 +149,9 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	g.Go(func() error { return sweepSessions(gctx, sessions, sessionSweepEvery, log) })
 	if tunnel != nil {
 		g.Go(func() error { return tunnel.run(gctx) })
+	}
+	if gitSync != nil {
+		g.Go(func() error { return gitSync.Run(gctx) })
 	}
 	g.Go(func() error {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {

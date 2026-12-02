@@ -36,6 +36,9 @@
 {{- if and .Values.autoApprove (eq .Values.ca.mode "off") }}
 {{- fail "autoApprove needs ca.mode managed or external" }}
 {{- end }}
+{{- if and .Values.desiredGit.existingSecret (not .Values.desiredGit.config) }}
+{{- fail "desiredGit.existingSecret needs desiredGit.config" }}
+{{- end }}
 {{- if and (ne .Values.ca.mode "off") (not .Values.ca.existingSecret) }}
 {{- fail "ca.existingSecret is required when ca.mode is managed or external" }}
 {{- end }}
@@ -160,13 +163,17 @@ spec:
             - name: BP_TLS_HOSTNAMES
               value: {{ join "," .Values.tls.hostnames | quote }}
             {{- end }}
+            {{- if .Values.desiredGit.config }}
+            - name: BP_DESIRED_GIT
+              value: /etc/bp-hub/git-config/config.yaml
+            {{- end }}
             {{- if eq .Values.tls.mode "provided" }}
             - name: BP_TLS_CERT
               value: /etc/bp-hub/tls/tls.crt
             - name: BP_TLS_KEY
               value: /etc/bp-hub/tls/tls.key
             {{- end }}
-          {{- if or (ne .Values.ca.mode "off") (eq .Values.tls.mode "provided") }}
+          {{- if or (ne .Values.ca.mode "off") (eq .Values.tls.mode "provided") .Values.desiredGit.config }}
           volumeMounts:
             {{- if include "hub.natsAuth" . }}
             - name: nats-auth
@@ -186,6 +193,16 @@ spec:
             {{- if eq .Values.tls.mode "provided" }}
             - name: tls
               mountPath: /etc/bp-hub/tls
+              readOnly: true
+            {{- end }}
+            {{- if .Values.desiredGit.config }}
+            - name: desired-git-config
+              mountPath: /etc/bp-hub/git-config
+              readOnly: true
+            {{- end }}
+            {{- if .Values.desiredGit.existingSecret }}
+            - name: desired-git
+              mountPath: /etc/bp-hub/git
               readOnly: true
             {{- end }}
           {{- end }}
@@ -225,7 +242,7 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-      {{- if or (ne .Values.ca.mode "off") (eq .Values.tls.mode "provided") }}
+      {{- if or (ne .Values.ca.mode "off") (eq .Values.tls.mode "provided") .Values.desiredGit.config }}
       volumes:
         {{- if include "hub.natsAuth" . }}
         - name: nats-auth
@@ -249,6 +266,17 @@ spec:
         - name: tls
           secret:
             secretName: {{ .Values.tls.existingSecret }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if .Values.desiredGit.config }}
+        - name: desired-git-config
+          configMap:
+            name: {{ include "hub.fullname" . }}-desired-git
+        {{- end }}
+        {{- if .Values.desiredGit.existingSecret }}
+        - name: desired-git
+          secret:
+            secretName: {{ .Values.desiredGit.existingSecret }}
             defaultMode: 0400
         {{- end }}
       {{- end }}

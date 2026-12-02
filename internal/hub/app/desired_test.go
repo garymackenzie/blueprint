@@ -5,8 +5,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/garymackenzie/blueprint/internal/hub/desiredstore"
 )
@@ -32,5 +36,31 @@ func TestDesiredHeads(t *testing.T) {
 	}
 	if newDesired(nil, nil, slog.New(slog.DiscardHandler)).Events.(desiredHeads).publish != nil {
 		t.Error("a publisher without NATS")
+	}
+}
+
+func TestNewGitSync(t *testing.T) {
+	t.Parallel()
+	log := slog.New(slog.DiscardHandler)
+	if r, err := newGitSync("", nil, nil, prometheus.NewRegistry(), log); r != nil || err != nil {
+		t.Fatalf("off: %v %v", r, err)
+	}
+	dir := t.TempDir()
+	write := func(body string) string {
+		p := filepath.Join(dir, "git.yaml")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if _, err := newGitSync(write("fleets: [{fleet: retail, url: 'https://u:p@git.example/r.git', direction: export}]\n"), nil, nil, prometheus.NewRegistry(), log); err == nil {
+		t.Error("credentials in the URL were accepted")
+	}
+	if _, err := newGitSync(write("fleets: [{fleet: retail, url: https://git.example/r.git, direction: export, signingKeyFile: /nonexistent}]\n"), nil, nil, prometheus.NewRegistry(), log); err == nil {
+		t.Error("a missing signing key was accepted")
+	}
+	r, err := newGitSync(write("fleets: [{fleet: retail, url: https://git.example/r.git, direction: export}]\n"), nil, nil, prometheus.NewRegistry(), log)
+	if err != nil || r.Syncer("retail") == nil {
+		t.Fatalf("on: %v %v", r, err)
 	}
 }

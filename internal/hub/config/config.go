@@ -47,6 +47,9 @@ type Config struct {
 	TLS servertls.Config
 	// Tunnel is the agent gateway (ADR-0009), enabled with a CA mode.
 	Tunnel Tunnel
+	// DesiredGitConfig names the opt-in desired-state Git sync
+	// configuration file (ADR-0023); empty disables Git sync.
+	DesiredGitConfig string
 }
 
 // Tunnel configures the agent gateway listener.
@@ -120,6 +123,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&c.LogLevel, "log-level", envOr("BP_LOG_LEVEL", "info"), "debug|info|warn|error [BP_LOG_LEVEL]")
 	fs.StringVar(&c.LogFormat, "log-format", envOr("BP_LOG_FORMAT", "json"), "json|text [BP_LOG_FORMAT]")
 	fs.StringVar(&c.DevAPIToken, "dev-api-token", envOr("BP_DEV_API_TOKEN", ""), "static bearer token for /api, development only [BP_DEV_API_TOKEN]")
+	fs.StringVar(&c.DesiredGitConfig, "desired-git", envOr("BP_DESIRED_GIT", ""), "desired-state Git sync configuration file, opt-in per fleet [BP_DESIRED_GIT]")
 
 	fs.StringVar(&c.CA.Mode, "ca-mode", envOr("BP_CA_MODE", ca.ModeOff), "agent CA: off|lab|managed|external [BP_CA_MODE]")
 	fs.StringVar(&c.CA.Dir, "ca-dir", envOr("BP_CA_DIR", "/var/lib/bp-hub/ca"), "lab CA directory, created on first start [BP_CA_DIR]")
