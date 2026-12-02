@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -52,6 +53,8 @@ func registerDesiredRoutes(o Options, route func(string, http.Handler)) {
 	if o.DesiredGit != nil {
 		route("GET /api/v1/desired/{fleet}/git", with(rbac.Viewer, h.gitStatus))
 		route("POST /api/v1/desired/{fleet}/git/resolve", with(rbac.Admin, h.gitResolve))
+		// The forge's push notification: no API token, a signature instead.
+		route("POST /api/v1/desired/{fleet}/git/webhook", http.HandlerFunc(h.gitWebhook))
 	}
 }
 
@@ -72,10 +75,14 @@ type DesiredGit interface {
 	Status(ctx context.Context, fleet string) (GitSyncView, error)
 	// Resolve ends a conflict: winner is "blueprint" or "git".
 	Resolve(ctx context.Context, fleet, winner string, by desiredstore.Author) (desiredstore.GitSync, error)
+	// Webhook checks a forge's signed push notification and wakes the
+	// fleet's sync: ErrNotConfigured, or ErrBadSignature.
+	Webhook(fleet string, h http.Header, body []byte) error
 }
 
 // Errors a DesiredGit returns.
 var (
+	ErrBadSignature  = errors.New("webhook signature doesn't match")
 	ErrNotConfigured = errors.New("this fleet has no Git sync configured")
 	ErrNotConflict   = errors.New("this fleet's Git sync is not stopped on a conflict")
 )
@@ -443,4 +450,32 @@ func (h desiredHandlers) audit(w http.ResponseWriter, r *http.Request) {
 		entries = []desiredstore.AuditEntry{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+// maxWebhookBody bounds a webhook body; forges send a few KiB.
+const maxWebhookBody = 1 << 20
+
+func (h desiredHandlers) gitWebhook(w http.ResponseWriter, r *http.Request) {
+	fleet := r.PathValue("fleet")
+	if !identityLabelRE.MatchString(fleet) {
+		notFound(w)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBody))
+	if err != nil {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "body too large"})
+		return
+	}
+	switch err = h.o.DesiredGit.Webhook(fleet, r.Header, body); {
+	case errors.Is(err, ErrNotConfigured):
+		notFound(w) // the same as an unknown fleet
+	case errors.Is(err, ErrBadSignature):
+		h.o.Logger.WarnContext(r.Context(), "desired-state Git webhook with a bad signature", "fleet", fleet, "remote", r.RemoteAddr)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "bad signature"})
+	case err != nil:
+		h.o.Logger.ErrorContext(r.Context(), "desired-state Git webhook", "fleet", fleet, "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+	default:
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "sync scheduled"})
+	}
 }
