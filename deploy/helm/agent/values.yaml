@@ -43,6 +43,24 @@ watch:
 mcp:
   neverAllowWrite: false
 
+# Site relay (ADR-0019): the cluster agent carries the site's node agents'
+# connections to the hub on this port, so the hub holds about one
+# connection per site. Node agents must reach the pod IP on it (or set
+# relay.advertise to an address they can reach, e.g. a LoadBalancer).
+relay:
+  enabled: true
+  port: 8444
+  # Addresses node agents should dial (host:port); empty: the pod IP.
+  advertise: []
+  maxStreams: 64
+
+# Replicas elect one leader with a Lease; only the leader connects to the
+# hub and runs the relay, the others take over within about 15 seconds.
+replicaCount: 1
+leaderElection:
+  enabled: true
+  leaseName: bp-agent-relay
+
 image:
   repository: ghcr.io/garymackenzie/blueprint/bp-agent
   # Defaults to the chart's appVersion. Pin an immutable sha-<short> tag in production.

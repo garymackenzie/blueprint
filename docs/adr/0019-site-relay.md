@@ -100,6 +100,7 @@ The constraints that shape the design:
   - Agents that can relay say so in `Hello` (the capability `relay` and `relay_addresses`).
   - The hub chooses one: a cluster agent before a node agent, then the longest connected, then by name.
   - The choice is stored per site with an increasing **epoch**, by compare-and-set: a NATS KV bucket `site-relays`, or memory with one replica.
+  - With NATS, every replica decides from the same `site-relays` bucket (in the hub's NATS permissions) and announces each change on `bp.relay.changed`, so the replicas holding the site's agents tell them; a replica that doesn't hold the relay checks the relay agent's route before starting a grace period. **Trusted mode needs this one consistent relay per site** (vouching, the fleet and site check and revocation all assume it): the hub refuses to enable it on a fleet while relays are decided in memory by more than one replica.
   - The hub tells every agent at the site in a `SiteRelay` frame: the epoch, the relay's identity, its addresses, its mode, `you_are_relay`, and the trust mode.
   - A node agent that is told `you_are_relay` opens its listener and relay tunnel. One that loses the role closes them after its streams have moved.
 - **When Kubernetes is down,** the cluster agent's relay disappears. After 30 s (`--relay-grace`), the hub assigns an eligible node agent, which is by now connected directly. When the cluster agent comes back, it takes the role back after it has been connected for 2 minutes (`--relay-return-after`).

@@ -30,8 +30,9 @@ const relayRetry = time.Minute
 // the hub's SiteRelay says it is the site's relay.
 type siteRelay struct {
 	path   *relay.Path
-	server *relay.Server // nil unless this agent may be the relay
-	always bool          // cluster agent: run the relay whatever the hub says
+	server *relay.Server    // nil unless this agent may be the relay
+	mdns   *relay.Responder // announces the relay by mDNS while it runs; nil when off
+	always bool             // cluster agent: run the relay whatever the hub says
 	log    *slog.Logger
 
 	mu   sync.Mutex
@@ -48,10 +49,13 @@ func newSiteRelay(cfg config.Config, tun *tunnel.Client, roots *x509.CertPool, l
 	r := &siteRelay{log: log, wake: make(chan struct{}, 1)}
 	r.path = &relay.Path{
 		Configured: cfg.Relay.Addr, Claimed: cfg.Identity, ProbeInterval: cfg.Relay.ProbeInterval,
-		Reconnect: tun.Reconnect, Log: log,
+		BlindOnly: cfg.Relay.TrustNever, Reconnect: tun.Reconnect, Log: log,
 	}
-	tun.DialContext = r.path.DialContext
+	tun.DialTLS = r.path.DialTLS
 	tun.OnSessionResult = r.path.Report
+	if cfg.Relay.MDNS {
+		r.path.Discover = (&relay.Discoverer{Identity: cfg.Identity}).Find
+	}
 	if !cfg.Relay.Eligible {
 		return r
 	}
@@ -66,6 +70,9 @@ func newSiteRelay(cfg config.Config, tun *tunnel.Client, roots *x509.CertPool, l
 		advertise = hostAddresses(port)
 	}
 	tun.RelayAddresses = func() []string { return advertise }
+	if cfg.Relay.MDNS {
+		r.mdns = &relay.Responder{Identity: cfg.Identity, Addresses: advertise, Log: log}
+	}
 	if cfg.Mode == agentv1.AgentMode_AGENT_MODE_CLUSTER {
 		r.always, r.want = true, true
 	}
@@ -187,6 +194,17 @@ func (r *siteRelay) launch(ctx context.Context) *relayRun {
 	rr := &relayRun{cancel: cancel, done: make(chan struct{})}
 	go func() { // owned by rr: halt cancels and waits
 		defer close(rr.done)
+		if r.mdns != nil {
+			var wg sync.WaitGroup
+			wg.Add(1)
+			defer wg.Wait()
+			go func() { // the mDNS announcement lives as long as the relay
+				defer wg.Done()
+				if err := r.mdns.Run(ctx); err != nil {
+					r.log.WarnContext(ctx, "not announcing the site relay by mDNS", "err", err)
+				}
+			}()
+		}
 		for ctx.Err() == nil {
 			if err := r.server.Run(ctx); err != nil {
 				r.log.ErrorContext(ctx, "site relay failed; retrying", "err", err, "retry_in", relayRetry)
