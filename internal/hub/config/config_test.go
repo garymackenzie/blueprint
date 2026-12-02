@@ -161,6 +161,26 @@ func TestLoadTunnel(t *testing.T) {
 	}
 }
 
+func TestRelaySettings(t *testing.T) {
+	t.Parallel()
+	c, err := Load(nil, env(map[string]string{"BP_DATABASE_URL": "postgres://x"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Tunnel.RelayGrace != 30*time.Second || c.Tunnel.RelayReturnAfter != 2*time.Minute || c.Tunnel.RelayMaxStreams != 256 || c.Tunnel.RelayMaxPending != 32 {
+		t.Fatalf("defaults %+v", c.Tunnel)
+	}
+	c, err = Load([]string{"--relay-grace", "1m", "--relay-return-after", "5m", "--relay-max-streams", "64", "--relay-max-pending", "8"}, env(map[string]string{"BP_DATABASE_URL": "postgres://x"}))
+	if err != nil || c.Tunnel.RelayGrace != time.Minute || c.Tunnel.RelayReturnAfter != 5*time.Minute || c.Tunnel.RelayMaxStreams != 64 || c.Tunnel.RelayMaxPending != 8 {
+		t.Fatalf("flags: %+v %v", c.Tunnel, err)
+	}
+	for _, bad := range [][]string{{"--relay-grace", "0s"}, {"--relay-max-streams", "0"}, {"--relay-max-pending", "x"}} {
+		if _, err := Load(bad, env(map[string]string{"BP_DATABASE_URL": "postgres://x"})); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+}
+
 func TestLoadNATSAuth(t *testing.T) {
 	t.Parallel()
 	base := func(extra map[string]string) map[string]string {

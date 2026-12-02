@@ -23,12 +23,12 @@ import (
 // Resources implements tools.Source over the simulated state.
 func (a *Agent) Resources(match func(*agentv1.ResourceKey) bool) []*agentv1.Resource {
 	a.mu.Lock()
-	out := make([]*agentv1.Resource, 0, len(a.resources))
-	for _, r := range a.resources {
+	out := make([]*agentv1.Resource, 0, len(a.resources)+a.base.Len())
+	a.each(func(_ string, r *agentv1.Resource) {
 		if match == nil || match(r.GetKey()) {
 			out = append(out, r)
 		}
-	}
+	})
 	a.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return observe.KeyLess(out[i].GetKey(), out[j].GetKey()) })
 	return out
