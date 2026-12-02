@@ -1,0 +1,66 @@
+# yaml-language-server: $schema=../../../schemas/desired/v1alpha1.schema.json
+# The fleet-wide default for fleet "retail": every site starts from this.
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Global
+metadata: {fleet: retail}
+labels:
+  blueprint.io/approval: usually # low-risk fixes run on their own; anything bigger asks
+locks:
+  - os.sysctls[net.ipv4.ip_forward] # Kubernetes networking needs it: no scope may change it
+  - invariants[secure-boot-enabled]
+firmware:
+  HPE/ProLiant DL360 Gen11:
+    components:
+      system-rom: {class: bios, match: "System ROM", version: "U54 v2.42 (03/12/2026)"}
+      ilo: {class: bmc, versions: ["1.68 Jun 05 2026", "1.70 Sep 18 2026"]}
+    bios: {secureBoot: true, bootMode: Uefi, virtualization: {cpu: true, iommu: true}}
+  Dell/PowerEdge R660:
+    components:
+      bios: {class: bios, version: "2.4.4"}
+    bios: {secureBoot: true, bootMode: Uefi}
+os:
+  packages:
+    chrony: {}                      # installed, any version
+    openssh: {version: ">= 9.6p1"}
+    telnet: {ensure: absent}        # must NOT be installed
+  sysctls:
+    net.ipv4.ip_forward: {value: "1"}
+    vm.swappiness: {value: "10"}
+    fs.inotify.max_user_watches: {value: "524288"}
+  units:
+    chronyd.service: {enabled: true, active: true}
+    sshd.service: {enabled: true, active: true}
+kubernetes:
+  distribution: rke2
+  version: v1.33.4+rke2r1
+  config: {cni: cilium, disable: [rke2-ingress-nginx]}
+cni: {type: cilium, version: 1.18.2}
+csi:
+  longhorn: {version: 1.12.0, settings: {default-replica-count: 3}}
+operators:
+  charts:
+    cert-manager:
+      repo: https://charts.jetstack.io
+      chart: cert-manager
+      version: v1.19.1
+      namespace: cert-manager
+      values: {crds: {enabled: true}}
+workloads:
+  namespaces:
+    pos: {exclusive: true} # anything in "pos" that isn't listed here is drift
+  manifests:
+    pos-api:
+      manifest:
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata: {name: pos-api, namespace: pos}
+        spec:
+          replicas: 2
+          template:
+            spec:
+              containers:
+                - {name: api, image: "registry.example/pos-api:4.2.0"}
+                - {name: log-shipper, image: "registry.example/log-shipper:1.3.1"}
+invariants:
+  secure-boot-enabled: {}
+  no-privileged-pods: {params: {exceptNamespaces: [kube-system, longhorn-system]}}

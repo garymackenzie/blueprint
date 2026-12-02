@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=../../../../schemas/desired/v1alpha1.schema.json
+# Raspberry Pi sites boot from SD cards: swap as little as possible.
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Group
+metadata: {fleet: retail, name: raspberry-pi}
+selector:
+  matchLabels: {hardware: Raspberry Pi}
+priority: 20
+os:
+  sysctls:
+    vm.swappiness: {value: "1"}

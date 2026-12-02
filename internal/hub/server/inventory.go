@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/garymackenzie/blueprint/internal/hub/inventory"
 	"github.com/garymackenzie/blueprint/internal/hub/rbac"
+	"github.com/garymackenzie/blueprint/pkg/desired"
 )
 
 // ErrNotFound is what an InventoryReader returns for something that doesn't
@@ -130,6 +132,10 @@ func (h inventoryHandlers) setLabels(w http.ResponseWriter, r *http.Request) {
 	for k, v := range req.Labels {
 		if !labelKeyRE.MatchString(k) || len(v) > 256 {
 			badRequest(w, "label keys are 1-63 letters, digits and ._/-; values at most 256 characters")
+			return
+		}
+		if strings.HasPrefix(k, desired.LabelPrefix) && v != "" { // removing a stale one is allowed
+			badRequest(w, desired.LabelPrefix+"* labels (approval, maintenance window) belong in the desired-state files (ADR-0020)")
 			return
 		}
 	}

@@ -1,0 +1,646 @@
+{
+  "type": "object",
+  "properties": {
+    "apiVersion": {
+      "type": "string",
+      "const": "desired.blueprint.dev/v1alpha1"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "Global",
+        "Group",
+        "Site",
+        "Cluster"
+      ]
+    },
+    "metadata": {
+      "type": "object",
+      "properties": {
+        "fleet": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "site": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "fleet"
+      ],
+      "additionalProperties": false
+    },
+    "labels": {
+      "type": "object",
+      "properties": {
+        "blueprint.io/approval": {
+          "type": "string",
+          "enum": [
+            "always",
+            "usually",
+            "rarely",
+            "never"
+          ]
+        },
+        "blueprint.io/maintenance-window": {
+          "type": "string",
+          "description": "e.g. \"sat,sun 01:00-05:00 Europe/Berlin\"; several separated by \";\""
+        }
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "selector": {
+      "type": [
+        "null",
+        "object"
+      ],
+      "properties": {
+        "matchLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "matchExpressions": {
+          "type": [
+            "null",
+            "array"
+          ],
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "operator": {
+                "type": "string",
+                "enum": [
+                  "In",
+                  "NotIn",
+                  "Exists",
+                  "DoesNotExist"
+                ]
+              },
+              "values": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "key",
+              "operator"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "priority": {
+      "type": "integer"
+    },
+    "locks": {
+      "type": [
+        "null",
+        "array"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "firmware": {
+      "type": "object",
+      "additionalProperties": {
+        "type": [
+          "null",
+          "object"
+        ],
+        "properties": {
+          "remove": {
+            "type": "boolean"
+          },
+          "components": {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "null",
+                "object"
+              ],
+              "properties": {
+                "remove": {
+                  "type": "boolean"
+                },
+                "class": {
+                  "type": "string",
+                  "enum": [
+                    "bios",
+                    "bmc",
+                    "cpld",
+                    "drive",
+                    "nic",
+                    "other",
+                    "psu",
+                    "storage-controller"
+                  ]
+                },
+                "match": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "versions": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "bios": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "secureBoot": {
+                "type": [
+                  "null",
+                  "boolean"
+                ]
+              },
+              "bootMode": {
+                "type": "string"
+              },
+              "virtualization": {
+                "type": [
+                  "null",
+                  "object"
+                ],
+                "properties": {
+                  "cpu": {
+                    "type": [
+                      "null",
+                      "boolean"
+                    ]
+                  },
+                  "iommu": {
+                    "type": [
+                      "null",
+                      "boolean"
+                    ]
+                  },
+                  "sriov": {
+                    "type": [
+                      "null",
+                      "boolean"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              },
+              "powerProfile": {
+                "type": "string"
+              },
+              "attributes": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "os": {
+      "type": [
+        "null",
+        "object"
+      ],
+      "properties": {
+        "release": {
+          "type": [
+            "null",
+            "object"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "versionId": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "kernel": {
+          "type": [
+            "null",
+            "object"
+          ],
+          "properties": {
+            "args": {
+              "type": [
+                "null",
+                "array"
+              ],
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "packages": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "remove": {
+                "type": "boolean"
+              },
+              "ensure": {
+                "type": "string",
+                "enum": [
+                  "present",
+                  "absent"
+                ]
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "sysctls": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "remove": {
+                "type": "boolean"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "units": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "remove": {
+                "type": "boolean"
+              },
+              "enabled": {
+                "type": [
+                  "null",
+                  "boolean"
+                ]
+              },
+              "active": {
+                "type": [
+                  "null",
+                  "boolean"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "remove": {
+                "type": "boolean"
+              },
+              "sha256": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "kubernetes": {
+      "type": [
+        "null",
+        "object"
+      ],
+      "properties": {
+        "distribution": {
+          "type": "string",
+          "enum": [
+            "k3s",
+            "rke2"
+          ]
+        },
+        "version": {
+          "type": "string"
+        },
+        "config": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "cni": {
+      "type": [
+        "null",
+        "object"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "calico",
+            "canal",
+            "cilium",
+            "flannel"
+          ]
+        },
+        "version": {
+          "type": "string"
+        },
+        "config": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "csi": {
+      "type": "object",
+      "additionalProperties": {
+        "type": [
+          "null",
+          "object"
+        ],
+        "properties": {
+          "remove": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          },
+          "settings": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "operators": {
+      "type": [
+        "null",
+        "object"
+      ],
+      "properties": {
+        "charts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "remove": {
+                "type": "boolean"
+              },
+              "repo": {
+                "type": "string"
+              },
+              "chart": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "namespace": {
+                "type": "string"
+              },
+              "values": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "manifests": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "remove": {
+                "type": "boolean"
+              },
+              "manifest": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "ignore": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "namespaces": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "remove": {
+                "type": "boolean"
+              },
+              "exclusive": {
+                "type": [
+                  "null",
+                  "boolean"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "workloads": {
+      "type": [
+        "null",
+        "object"
+      ],
+      "properties": {
+        "charts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "remove": {
+                "type": "boolean"
+              },
+              "repo": {
+                "type": "string"
+              },
+              "chart": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "namespace": {
+                "type": "string"
+              },
+              "values": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "manifests": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "remove": {
+                "type": "boolean"
+              },
+              "manifest": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "ignore": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "namespaces": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "remove": {
+                "type": "boolean"
+              },
+              "exclusive": {
+                "type": [
+                  "null",
+                  "boolean"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "invariants": {
+      "type": "object",
+      "additionalProperties": {
+        "type": [
+          "null",
+          "object"
+        ],
+        "properties": {
+          "remove": {
+            "type": "boolean"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Blueprint desired state desired.blueprint.dev/v1alpha1",
+  "description": "One scope of a fleet's desired state (Global, Group, Site or Cluster); see ADR-0020 and ADR-0021.",
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata"
+  ],
+  "additionalProperties": false
+}
