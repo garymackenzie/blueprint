@@ -16,3 +16,9 @@ WARNING: {{ .Values.replicaCount }} replicas accept agent tunnels but nats.url i
 replicas can't route messages to each other's agents or close a stale tunnel when an agent moves.
 Set nats.url (NATS with JetStream), or run a single replica.
 {{- end }}
+{{- if and (gt (int .Values.replicaCount) 1) (include "hub.natsOn" .) (not .Values.nats.auth.existingSecret) (not .Values.nats.tls.clientCert) (not (contains "@" .Values.nats.url)) }}
+
+WARNING: the hub connects to NATS without signing in. Anyone who can reach NATS could send
+messages to agents or disrupt routing between replicas. Set nats.auth or nats.tls.clientCert,
+and give the hub only the permissions in deploy/nats/hub-permissions.conf (docs/guides/nats.md).
+{{- end }}

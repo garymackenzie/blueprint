@@ -50,6 +50,7 @@ type tunnelServer struct {
 	policies policyChanges
 	srv      *http.Server
 	ln       net.Listener
+	relayLn  net.Listener // relayed agents' tunnels (ADR-0019), same TLS
 
 	observed *store.Observed
 	ingest   *ingest.Ingestor
@@ -70,6 +71,12 @@ func (t *tunnelServer) collectors() []prometheus.Collector {
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 			Name: "bp_hub_tunnels", Help: "Agent tunnels open on this replica.",
 		}, func() float64 { return float64(gw.Connections()) }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "bp_hub_relay_tunnels", Help: "Site relay tunnels open on this replica.",
+		}, func() float64 { return float64(gw.RelayTunnels()) }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "bp_hub_relayed_tunnels", Help: "Agent tunnels on this replica that arrive through a site relay.",
+		}, func() float64 { return float64(gw.RelayedTunnels()) }),
 		prometheus.NewCounterFunc(prometheus.CounterOpts{
 			Name: "bp_hub_dropped_frames_total", Help: "Agent frames dropped because a tunnel's frame queue was full.",
 		}, func() float64 { return float64(gw.DroppedFrames()) }),
@@ -205,9 +212,10 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 	}
 	mux := http.NewServeMux()
 	mux.Handle("GET "+gateway.Path, gw)
+	mux.Handle("GET "+gateway.RelayPath, http.HandlerFunc(gw.ServeRelay))
 	log.InfoContext(ctx, "agent tunnel gateway listening", "addr", raw.Addr().String())
 	return &tunnelServer{
-		gw: gw, bus: bus, tools: tools, policies: policies, ln: tls.NewListener(raw, tlsCfg),
+		gw: gw, bus: bus, tools: tools, policies: policies, ln: tls.NewListener(raw, tlsCfg), relayLn: tls.NewListener(gw.RelayListener(), tlsCfg),
 		observed: observed, ingest: ing, workers: cfg.Tunnel.IngestWorkers, history: cfg.Tunnel.HistoryMonths,
 		stale: 3 * cfg.Tunnel.Heartbeat, log: log,
 		staleAgents: prometheus.NewGauge(prometheus.GaugeOpts{
@@ -219,7 +227,7 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 		// IdleTimeout closes keep-alive connections that never become tunnels;
 		// no ReadTimeout, which would carry over into hijacked tunnels.
 		srv: &http.Server{
-			Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second,
+			Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, ConnContext: gateway.ConnContext,
 			ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug),
 		},
 	}, nil
@@ -245,6 +253,13 @@ func (t *tunnelServer) run(ctx context.Context) error {
 	go func() {
 		if err := t.srv.Serve(t.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errc <- fmt.Errorf("tunnel server: %w", err)
+			return
+		}
+		errc <- nil
+	}()
+	go func() {
+		if err := t.srv.Serve(t.relayLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errc <- fmt.Errorf("relayed tunnels: %w", err)
 			return
 		}
 		errc <- nil

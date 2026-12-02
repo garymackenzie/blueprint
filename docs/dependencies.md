@@ -43,7 +43,7 @@ Exact versions in `web/package.json` and the lockfile; installed with `npm ci --
 | `github.com/klauspost/compress` (zstd) | P1 | Delta compression, pure Go |
 | `google.golang.org/grpc` | P0/P1 | Public hub API |
 | `github.com/open-policy-agent/opa` (rego) | P2/P3 | Invariants and policy |
-| `github.com/stmcginnis/gofish` | P1/P6 | Redfish client (evaluate first: spike) |
+| `github.com/stmcginnis/gofish` | P6 | Redfish client. Measured for #25 (ADR-0017): not used for the read-only inventory, which needs six GETs; look again for P6 updates |
 | `github.com/anthropics/anthropic-sdk-go` | P3 | Default model provider (hub only, never agent) |
 | `helm.sh/helm/v4` (library) | P2/P4 | Chart rendering and releases (hub + cluster agent) |
 
@@ -60,6 +60,7 @@ Exact versions in `web/package.json` and the lockfile; installed with `npm ci --
 | `kind` | v0.33.0 | `.github/workflows/ci.yml` |
 | `k3d` | v5.9.0 | `Makefile` (`K3D_VERSION`, `make tools-k3d`); dev fleet only |
 | `helm` (CLI) | v3 or v4 | Runner's preinstalled helm in CI; charts use `apiVersion: v2` (both) |
+| DMTF Redfish Mockup Server (Python; with `requests`, `grequests`, `multipart`) | 1.3.0 | `scripts/redfish-mockup.sh` (CI job `redfish-mockup`, #25); test only |
 | Container base | `gcr.io/distroless/static-debian12:nonroot` | `Dockerfile` |
 
 Later: `gotestsum` (optional). The local tools must be built with the same Go version as `go.mod`, or `golangci-lint` and `govulncheck` refuse to analyse the code.

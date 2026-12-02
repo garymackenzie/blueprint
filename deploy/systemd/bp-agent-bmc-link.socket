@@ -1,0 +1,23 @@
+# Link helper for the Blueprint node agent (ADR-0017): brings up the host
+# side of the BMC's Redfish Host Interface when nothing else has. Install to
+# /etc/systemd/system/ with bp-agent-bmc-link@.service, next to the BMC
+# helper, and enable:
+#   systemctl enable --now bp-agent-bmc-link.socket
+# Turn it off with BP_BMC_CONFIGURE_LINK=off, or leave it uninstalled, if
+# the operating system configures the Host Interface itself.
+[Unit]
+Description=Blueprint node agent BMC link helper socket
+Documentation=https://github.com/garymackenzie/blueprint
+
+[Socket]
+ListenStream=/run/bp-agent-bmc-link.sock
+# Only the agent's group may connect.
+SocketUser=root
+SocketGroup=bp-agent
+SocketMode=0660
+Accept=yes
+MaxConnections=1
+MaxConnectionsPerSource=1
+
+[Install]
+WantedBy=sockets.target

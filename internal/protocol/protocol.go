@@ -18,6 +18,14 @@ const ID = "blueprint.agent.v1alpha1"
 // Supported lists the protocol IDs this build speaks, most preferred first.
 func Supported() []string { return []string{ID} }
 
+// RelayID is the site relay protocol identifier (ADR-0019): negotiated in
+// RelayHello/RelayHelloAck and used as the relay tunnel's WebSocket
+// subprotocol.
+const RelayID = "blueprint.relay.v1alpha1"
+
+// RelaySupported lists the relay protocol IDs this build speaks.
+func RelaySupported() []string { return []string{RelayID} }
+
 // Sentinel errors. Callers match them with errors.Is.
 var (
 	ErrNoCommonProtocol = errors.New("no common protocol version")

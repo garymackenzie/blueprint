@@ -1,0 +1,22 @@
+{
+  "Id": "1",
+  "Manufacturer": "HPE",
+  "Model": "ProLiant DL360 Gen11",
+  "SerialNumber": "CZ2D1X0ABC",
+  "UUID": "37383638-3330-5A43-3244-315830414243",
+  "BiosVersion": "U54 v2.42 (03/12/2026)",
+  "Bios": {
+    "@odata.id": "/redfish/v1/Systems/1/Bios"
+  },
+  "SecureBoot": {
+    "@odata.id": "/redfish/v1/Systems/1/SecureBoot"
+  },
+  "Links": {
+    "ManagedBy": [
+      {
+        "@odata.id": "/redfish/v1/Managers/1"
+      }
+    ]
+  },
+  "@odata.id": "/redfish/v1/Systems/1"
+}

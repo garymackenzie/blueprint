@@ -1,0 +1,12 @@
+{
+  "Id": "Available-159-2.5.0",
+  "Name": "BIOS",
+  "Version": "2.5.0",
+  "Updateable": true,
+  "SoftwareId": "159",
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/Available-159-2.5.0"
+}
