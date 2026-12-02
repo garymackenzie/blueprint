@@ -93,6 +93,12 @@ type Options struct {
 	// Desired keeps desired-state revisions (ADR-0023). Nil disables the
 	// routes.
 	Desired DesiredStore
+	// RelayTrust keeps fleets' site relay trust modes (ADR-0019). Nil
+	// disables the routes.
+	RelayTrust RelayTrustStore
+	// Rendered serves rendered desired state and explain (#31, ADR-0024).
+	// Nil disables the routes.
+	Rendered RenderedReader
 }
 
 type principalKey struct{}
@@ -150,6 +156,8 @@ func New(o Options) http.Handler {
 	registerToolRoutes(o, route)
 	registerPolicyRoutes(o, route)
 	registerDesiredRoutes(o, route)
+	registerRelayTrustRoutes(o, route)
+	registerRenderedRoutes(o, route)
 	if o.UI != nil {
 		route("GET /", o.UI)
 	}

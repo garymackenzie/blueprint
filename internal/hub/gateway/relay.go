@@ -50,6 +50,7 @@ func relayDefaults(cfg *Config) {
 	if cfg.RelayPerSite <= 0 {
 		cfg.RelayPerSite = 2
 	}
+	registrationDefaults(cfg)
 }
 
 // relayTunnel is one site relay's tunnel, carrying its site's agents as
@@ -65,6 +66,10 @@ type relayTunnel struct {
 	sendMu   sync.Mutex
 	lastRead atomic.Int64 // unix nanoseconds
 	pending  atomic.Int32 // streams accepted but not yet authenticated tunnels
+	// registering counts open registration streams (ADR-0022).
+	registering atomic.Int32
+	trust       atomic.Int32 // agentv1.RelayTrust granted to this relay
+	evicted     bool         // closing to make room at its site (guarded by Gateway.mu)
 }
 
 func (rt *relayTunnel) send(ctx context.Context, f *relayv1.RelayFrame) error {
@@ -216,6 +221,9 @@ func (g *Gateway) ServeRelay(w http.ResponseWriter, r *http.Request) {
 	} else {
 		id, mode, fp, err = g.authenticate(r)
 	}
+	if err == nil && g.cfg.AllowRelay != nil {
+		err = g.cfg.AllowRelay(r.Context(), Conn{Identity: id, Mode: mode, Remote: r.RemoteAddr})
+	}
 	if err != nil {
 		g.cfg.Logger.WarnContext(r.Context(), "relay tunnel refused", "remote", r.RemoteAddr, "err", err)
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -249,8 +257,15 @@ func (g *Gateway) ServeRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.cfg.Logger.InfoContext(ctx, "relay connected", "relay", identityKey(id), "session", rt.info.SessionID, "remote", r.RemoteAddr)
+	if g.cfg.OnRelay != nil {
+		g.cfg.OnRelay(ctx, rt.info, true)
+	}
 	reason := g.serveRelay(ctx, rt)
-	g.unregisterRelay(rt)
+	if g.unregisterRelay(rt) && g.cfg.OnRelay != nil {
+		ectx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventTimeout)
+		g.cfg.OnRelay(ectx, rt.info, false)
+		cancel()
+	}
 	g.cfg.Logger.InfoContext(ctx, "relay disconnected", "relay", identityKey(id), "session", rt.info.SessionID, "reason", reason)
 }
 
@@ -285,13 +300,19 @@ func (g *Gateway) relayHandshake(ctx context.Context, rt *relayTunnel) error {
 		return err
 	}
 	rt.info.SessionID = newSessionID()
+	trust := agentv1.RelayTrust_RELAY_TRUST_BLIND
+	if g.cfg.RelayTrust != nil && rt.info.Mode == agentv1.AgentMode_AGENT_MODE_CLUSTER {
+		trust = g.cfg.RelayTrust(ctx, rt.info)
+	}
+	rt.trust.Store(int32(trust))
 	return rt.send(ctx, &relayv1.RelayFrame{Body: &relayv1.RelayFrame_HelloAck{HelloAck: &relayv1.RelayHelloAck{
 		ProtocolVersion:   chosen,
 		SessionId:         rt.info.SessionID,
 		InitialWindow:     g.cfg.RelayWindow,
 		MaxStreams:        uint32(g.cfg.RelayMaxStreams), //nolint:gosec // a small configured limit
 		HeartbeatInterval: durationpb.New(g.cfg.Heartbeat),
-		Trust:             agentv1.RelayTrust_RELAY_TRUST_BLIND,
+		Trust:             trust,
+		Registration:      g.cfg.Registration != nil,
 	}}})
 }
 
@@ -314,14 +335,14 @@ func (g *Gateway) registerRelay(rt *relayTunnel) bool {
 	g.relays[key] = rt
 	var site []*relayTunnel
 	for k, other := range g.relays {
-		if k != key && siteKey(other.info.Identity) == siteKey(rt.info.Identity) {
+		if k != key && !other.evicted && siteKey(other.info.Identity) == siteKey(rt.info.Identity) {
 			site = append(site, other)
 		}
 	}
 	sort.Slice(site, func(i, j int) bool { return site[i].info.Since.Before(site[j].info.Since) })
-	for len(site)+1 > g.cfg.RelayPerSite {
+	for len(site)+1 > g.cfg.RelayPerSite { // unregisterRelay removes them as they end
+		site[0].evicted = true
 		closing = append(closing, site[0])
-		delete(g.relays, identityKey(site[0].info.Identity))
 		site = site[1:]
 	}
 	g.mu.Unlock()
@@ -331,13 +352,28 @@ func (g *Gateway) registerRelay(rt *relayTunnel) bool {
 	return true
 }
 
-func (g *Gateway) unregisterRelay(rt *relayTunnel) {
+// unregisterRelay forgets a relay tunnel; it reports whether it was the
+// relay's current one.
+func (g *Gateway) unregisterRelay(rt *relayTunnel) bool {
 	key := identityKey(rt.info.Identity)
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	if g.relays[key] == rt {
 		delete(g.relays, key)
+		return true
 	}
-	g.mu.Unlock()
+	return false
+}
+
+// Relays lists the relay tunnels this replica holds.
+func (g *Gateway) Relays() []Conn {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := make([]Conn, 0, len(g.relays))
+	for _, rt := range g.relays {
+		out = append(out, rt.info)
+	}
+	return out
 }
 
 // relayList returns the relay tunnels; called with g.mu held.
@@ -403,8 +439,11 @@ func (g *Gateway) deliverRelay(rt *relayTunnel, f *relayv1.RelayFrame) error {
 	default:
 		return fmt.Errorf("%w: relay sent %T", errViolation, f.GetBody())
 	}
-	if open := f.GetOpen(); open != nil && open.GetVouch() != nil {
-		return fmt.Errorf("%w: vouching is not granted to this relay", errViolation)
+	if open := f.GetOpen(); open != nil && open.GetVouch() != nil && rt.info.Mode != agentv1.AgentMode_AGENT_MODE_CLUSTER {
+		return fmt.Errorf("%w: only a cluster agent relay may vouch", errViolation)
+	}
+	if open := f.GetOpen(); open != nil && open.GetVouch() != nil && open.GetPurpose() == relayv1.StreamPurpose_STREAM_PURPOSE_REGISTRATION {
+		return fmt.Errorf("%w: a registration stream can't be vouched for", errViolation)
 	}
 	if err := rt.mux.Deliver(f); err != nil {
 		return fmt.Errorf("%w: %w", errViolation, err)
@@ -415,13 +454,36 @@ func (g *Gateway) deliverRelay(rt *relayTunnel, f *relayv1.RelayFrame) error {
 // acceptStreams hands each new stream to the tunnel server, within the
 // relay's limits.
 func (g *Gateway) acceptStreams(ctx context.Context, rt *relayTunnel) {
+	var vouched sync.WaitGroup // vouched and registration streams
+	defer vouched.Wait()
 	for {
 		s, err := rt.mux.Accept(ctx)
 		if err != nil {
 			return
 		}
+		switch s.OpenFrame().GetPurpose() {
+		case relayv1.StreamPurpose_STREAM_PURPOSE_TUNNEL_UNSPECIFIED:
+		case relayv1.StreamPurpose_STREAM_PURPOSE_REGISTRATION:
+			vouched.Add(1)
+			go func() { // owned by acceptStreams, which waits; ends with the stream or tunnel
+				defer vouched.Done()
+				g.serveRegistration(ctx, rt, s)
+			}()
+			continue
+		default:
+			_ = s.CloseWith(relayv1.Close_CODE_REFUSED, "unknown stream purpose")
+			continue
+		}
 		if int(rt.pending.Load()) >= g.cfg.RelayMaxPending {
 			_ = s.CloseWith(relayv1.Close_CODE_REFUSED, "too many streams in their handshake")
+			continue
+		}
+		if s.OpenFrame().GetVouch() != nil {
+			vouched.Add(1)
+			go func() { // owned by acceptStreams, which waits; ends with the stream or tunnel
+				defer vouched.Done()
+				g.serveVouched(ctx, rt, s)
+			}()
 			continue
 		}
 		rt.pending.Add(1)

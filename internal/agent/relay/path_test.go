@@ -25,6 +25,13 @@ type lanRelay struct {
 	trust  agentv1.RelayTrust
 	opens  int
 	probes int
+	last   relayv1.StreamPurpose
+}
+
+func (r *lanRelay) lastPurpose() relayv1.StreamPurpose {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.last
 }
 
 func newLANRelay(t *testing.T) *lanRelay {
@@ -59,6 +66,7 @@ func (r *lanRelay) serve(c net.Conn) {
 		r.probes++
 	} else {
 		r.opens++
+		r.last = open.GetPurpose()
 	}
 	st, tr := r.status, r.trust
 	r.mu.Unlock()
@@ -189,8 +197,10 @@ func TestPathIgnoresATrustedOnlyOrDeadRelay(t *testing.T) {
 	t.Parallel()
 	r, hub := newLANRelay(t), directHub(t)
 	r.trust = agentv1.RelayTrust_RELAY_TRUST_TRUSTED
-	if got := greeting(t, newPath(r.addr()).p, hub); got != "direct" {
-		t.Fatalf("trusted relay: went %q", got)
+	blindOnly := newPath(r.addr())
+	blindOnly.p.BlindOnly = true // BP_RELAY_TRUST=never
+	if got := greeting(t, blindOnly.p, hub); got != "direct" {
+		t.Fatalf("trusted relay with BP_RELAY_TRUST=never: went %q", got)
 	}
 	// A relay host that hangs up at once. The port stays bound for the whole
 	// test: a closed listener's port could be handed to another parallel
