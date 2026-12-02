@@ -119,7 +119,12 @@ type Config struct {
 	RelayHandshake  time.Duration
 	RelayWindow     uint32
 	RelayPerSite    int
-	Now             func() time.Time
+	// AllowRelay, if set, decides whether an authenticated agent may open a
+	// relay tunnel (e.g. only cluster agents and the site's assigned relay).
+	AllowRelay func(ctx context.Context, c Conn) error
+	// OnRelay, if set, is told when a relay tunnel comes up or goes down.
+	OnRelay func(ctx context.Context, c Conn, up bool)
+	Now     func() time.Time
 }
 
 // Gateway holds this replica's tunnels.
