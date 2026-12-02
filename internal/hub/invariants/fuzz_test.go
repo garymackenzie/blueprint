@@ -11,6 +11,9 @@ import (
 // fuzzKinds are the kinds the built-in rules read, as observed objects.
 var fuzzKinds = [][2]string{
 	{"v1", "Pod"},
+	{nodeAPIVersion, "FirmwareStatus"},
+	{nodeAPIVersion, "BIOSSettings"},
+	{nodeAPIVersion, "FirmwareComponent"},
 }
 
 // allParams enables every built-in rule with params that pass its
@@ -26,6 +29,7 @@ func FuzzRules(f *testing.F) {
 	for _, seed := range []string{
 		`{}`, `[]`, `null`, `{"spec":{"containers":[{"name":"a","securityContext":{"privileged":true}}]}}`,
 		`{"spec":{"containers":[{"resources":{"limits":{"cpu":1}}}],"hostPID":"yes"}}`, `{"spec":{"containers":[null]}}`,
+		`{"state":"available","secureBoot":{"enabled":false},"status":{"health":"Critical"}}`,
 	} {
 		f.Add(seed)
 	}
