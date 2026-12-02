@@ -1,0 +1,11 @@
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Group
+metadata: {fleet: lab, name: small}
+selector:
+  matchExpressions: [{key: size, operator: In, values: [s, xs]}]
+priority: 20
+csi:
+  longhorn: {settings: {default-replica-count: 2}}   # free-form map merged
+os:
+  sysctls:
+    vm.swappiness: {value: "1"}
