@@ -1,0 +1,12 @@
+{
+  "Id": "Installed-159-2.4.4",
+  "Name": "BIOS",
+  "Version": "2.4.4",
+  "Updateable": true,
+  "SoftwareId": "159",
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/Installed-159-2.4.4"
+}

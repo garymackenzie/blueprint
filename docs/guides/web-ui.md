@@ -86,7 +86,7 @@ Click an agent card to see everything it reports.
 ![Cluster agent: workloads](../images/ui-agent-cluster.webp)
 
 - **The layer tabs** follow how Blueprint thinks about a site, bottom to top:
-  - **Firmware**;
+  - **Firmware** (on HPE and Dell servers: every firmware version the BMC knows, and the BIOS settings that matter);
   - **OS** (release, kernel, packages, services, settings);
   - **Kubernetes** (nodes, the k3s or RKE2 install);
   - **CNI / CSI** (networking, storage classes, Longhorn volumes);
@@ -95,6 +95,7 @@ Click an agent card to see everything it reports.
 - **Kind chips** narrow to one kind, for example `Pod` or `SystemdUnit`.
 - **Search** matches names and namespaces.
 - **Click a row** to open its details.
+- **The firmware line**, on a node agent, says whether the firmware could be read: a summary (vendor, model, BMC firmware, how many components) when it could; a grey "not available" with the reason when there's nothing to read (a Raspberry Pi has no BMC); amber, with the reason and detail, when the BMC was there but couldn't be read. What each reason means and what to do: [node agent guide](node-agent.md#firmware-on-hpe-and-dell-servers).
 
 A node agent's **OS** tab:
 
