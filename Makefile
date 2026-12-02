@@ -135,6 +135,10 @@ ui-check: ## Typecheck, test, audit and build the web UI (CI runs this)
 ui-dev: ## Run the web UI with hot reload against a hub on localhost:8080 (make dev-up)
 	cd web && npm ci --ignore-scripts --no-audit && npm run dev
 
+.PHONY: redfish-mockup
+redfish-mockup: ## Run the firmware collector against DMTF's Redfish Mockup Server (pinned; needs python3, openssl) (#25)
+	./scripts/redfish-mockup.sh
+
 .PHONY: inventory-images
 inventory-images: ## Run bp-agent inventory in SLE BCI 16, Tumbleweed and Ubuntu images; check driver and packages (#24)
 	./scripts/inventory-images.sh
