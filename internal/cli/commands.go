@@ -19,6 +19,32 @@ import (
 // ErrHub is returned when the hub refuses a request.
 var ErrHub = errors.New("hub")
 
+// HubError is the hub refusing a request: its message, and for some
+// routes a code and details (the desired-state API, ADR-0023). It is
+// ErrHub.
+type HubError struct {
+	Status   int           `json:"-"`
+	Message  string        `json:"error"`
+	Code     string        `json:"code"`
+	Head     int64         `json:"head"`
+	Scopes   []string      `json:"scopes"`
+	Problems []problemJSON `json:"problems"`
+}
+
+// problemJSON is one desired-state problem as the hub reports it.
+type problemJSON struct {
+	File string `json:"file"`
+	Line int    `json:"line"`
+	Col  int    `json:"col"`
+	Path string `json:"path"`
+	Msg  string `json:"msg"`
+}
+
+func (e *HubError) Error() string { return fmt.Sprintf("%v: %s", ErrHub, terminalSafe(e.Message)) }
+
+// Is makes errors.Is(err, ErrHub) true.
+func (e *HubError) Is(target error) bool { return target == ErrHub }
+
 // client calls the hub's admin API.
 type client struct {
 	base, token string
@@ -61,14 +87,14 @@ func (c *client) do(ctx context.Context, method, path string, body, out any) err
 		return fmt.Errorf("reading hub response: %w", err)
 	}
 	if resp.StatusCode >= 300 {
-		var e struct{ Error string }
-		if json.Unmarshal(data, &e) != nil || e.Error == "" {
-			e.Error = http.StatusText(resp.StatusCode)
+		e := &HubError{Status: resp.StatusCode}
+		if json.Unmarshal(data, e) != nil || e.Message == "" {
+			e.Message = http.StatusText(resp.StatusCode)
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
-			e.Error += " (set --token or BP_API_TOKEN)"
+			e.Message += " (set --token or BP_API_TOKEN)"
 		}
-		return fmt.Errorf("%w: %s", ErrHub, e.Error)
+		return e
 	}
 	if out != nil && len(data) > 0 {
 		if err := json.Unmarshal(data, out); err != nil {
@@ -190,6 +216,7 @@ type registrationView struct {
 	Mode      string    `json:"mode"`
 	Identity  identity  `json:"identity"`
 	CreatedAt time.Time `json:"created_at"`
+	ViaRelay  string    `json:"via_relay"`
 	Facts     struct {
 		Serial   string   `json:"serial"`
 		Hostname string   `json:"hostname"`
@@ -219,12 +246,16 @@ func registrationsList(e env, args []string) error {
 		if hw == "" && len(r.Facts.MACs) > 0 {
 			hw = r.Facts.MACs[0]
 		}
+		via := r.ViaRelay
+		if via == "" {
+			via = "direct"
+		}
 		rows = append(rows, []string{
-			r.ID, r.Mode, r.Identity.String(), r.Facts.Hostname, hw,
+			r.ID, r.Mode, r.Identity.String(), r.Facts.Hostname, hw, via,
 			e.now().Sub(r.CreatedAt).Round(time.Minute).String(), r.Reason,
 		})
 	}
-	return table(e.out, "ID\tMODE\tIDENTITY (SUGGESTED)\tHOSTNAME\tSERIAL/MAC\tAGE\tREASON", rows)
+	return table(e.out, "ID\tMODE\tIDENTITY (SUGGESTED)\tHOSTNAME\tSERIAL/MAC\tVIA\tAGE\tREASON", rows)
 }
 
 func registrationsDecide(e env, args []string, approve bool) error {

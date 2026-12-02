@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/garymackenzie/blueprint/internal/hub/invariants"
 	"github.com/garymackenzie/blueprint/pkg/desired"
 )
 
@@ -42,6 +43,24 @@ func desiredCmd(e env, sub string, args []string) error {
 		return desiredRender(e, args)
 	case "explain":
 		return desiredExplain(e, args)
+	case "push":
+		return desiredPush(e, args)
+	case "pull":
+		return desiredPull(e, args)
+	case "log":
+		return desiredLog(e, args)
+	case "show":
+		return desiredShow(e, args)
+	case "diff":
+		return desiredDiff(e, args)
+	case "revert":
+		return desiredRevert(e, args)
+	case "pending":
+		return desiredPending(e, args)
+	case "apply-pending":
+		return desiredDecide(e, args, true)
+	case "reject-pending":
+		return desiredDecide(e, args, false)
 	default:
 		return fmt.Errorf("%w: unknown command %q", ErrUsage, strings.TrimSpace("desired "+sub))
 	}
@@ -144,7 +163,7 @@ func desiredExplain(e env, args []string) error {
 		if target[2] != "" {
 			q.Set("cluster", target[2])
 		}
-		u := "/api/v1/desired/" + url.PathEscape(target[0]) + "/" + url.PathEscape(target[1]) + "/explain?" + q.Encode()
+		u := "/api/v1/desired/" + url.PathEscape(target[0]) + "/sites/" + url.PathEscape(target[1]) + "/explain?" + q.Encode()
 		if err = e.hub.do(e.ctx, http.MethodGet, u, nil, &view); err != nil {
 			return err
 		}
@@ -168,7 +187,8 @@ func desiredExplain(e env, args []string) error {
 }
 
 // loadSet reads the YAML files at paths (directories are walked) into a
-// validated set.
+// validated set, with every invariant checked against the hub's built-in
+// library (ADR-0025).
 func loadSet(paths []string) (*desired.Set, error) {
 	if len(paths) == 0 {
 		return nil, fmt.Errorf("%w: give one or more files or directories", ErrUsage)
@@ -188,7 +208,9 @@ func loadSet(paths []string) (*desired.Set, error) {
 		docs, probs = append(docs, ds...), append(probs, ps...)
 	}
 	set, ps := desired.NewSet(docs)
-	if probs = append(probs, ps...); probs.Err() != nil {
+	probs = append(probs, ps...)
+	probs = append(probs, set.CheckInvariants(invariants.Builtin())...)
+	if probs.Err() != nil {
 		return nil, problemsError(probs)
 	}
 	if len(docs) == 0 {

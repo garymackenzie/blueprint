@@ -65,6 +65,10 @@ with - for no cluster):
   bp tool-policy set SCOPE                  SCOPE is FLEET, FLEET/SITE or an AGENT (admin); the
          [--disable a,b] [--allow-write[=false]] most specific wins; a setting not given is kept
   bp tool-policy clear SCOPE                the policy above it applies again (admin)
+  bp relay-trust list [-o json]             site relay trust mode per fleet (ADR-0019)
+  bp relay-trust get FLEET [-o json]        a fleet's mode and its changes
+  bp relay-trust set FLEET blind|trusted    trusted: cluster agent relays vouch for their site's
+                                            agents instead of each authenticating end to end (admin)
 
 Access (ADR-0014; the first admin token: bp-hub admin-token create):
   bp api-token create --name N              create an API token for a person or tool
@@ -81,6 +85,22 @@ Desired state (ADR-0020, ADR-0021, ADR-0024; validate and render use local files
   bp desired explain FLEET/SITE[/CLUSTER] PATH  every scope that set, overrode, removed or
          [FILE|DIR... [--label k=v]...]       locked a value, from the hub's current revision,
          [-o json]                            or from local files when given
+
+Desired-state revisions on the hub (ADR-0023):
+  bp desired push DIR -m MESSAGE            validate, show the changes, create a revision
+         [--parent N] [--dry-run]             (operator; parent: what bp desired pull saved)
+  bp desired pull --fleet F DIR             write a revision's files (default: the head)
+         [--revision N]
+  bp desired log --fleet F [--limit 20]     the fleet's revisions, newest first [-o json]
+  bp desired show --fleet F [REV]           a revision: who, why, when, its files
+         [--file PATH] [-o json]              (--file prints one)
+  bp desired diff --fleet F [FROM [TO]]     what changed (default: the head and its parent)
+  bp desired diff DIR                       local files against the head
+  bp desired revert --fleet F REV [-m MSG]  a new revision with REV's files (operator)
+  bp desired pending --fleet F [--all]      revisions held for an admin (Git imports
+                                              that set approval: never)
+  bp desired apply-pending --fleet F REV    make a held revision the head (admin)
+  bp desired reject-pending --fleet F REV   refuse it (admin)
 
 Other:
   bp version
@@ -219,6 +239,8 @@ func dispatch(e env, rest []string) error {
 		return policySet(e, rest[2:])
 	case cmd == "tool-policy" && sub == "clear":
 		return policyClear(e, rest[2:])
+	case cmd == "relay-trust":
+		return relayTrust(e, sub, rest)
 	case cmd == "audit" && sub == "tool-calls":
 		return auditToolCalls(e, rest[2:])
 	case cmd == "sites" && sub == "list":

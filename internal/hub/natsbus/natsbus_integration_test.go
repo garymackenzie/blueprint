@@ -521,3 +521,37 @@ func TestPolicyChanged(t *testing.T) {
 		}
 	}
 }
+
+func TestDesiredHead(t *testing.T) {
+	url := natsURL(t)
+	ctx := context.Background()
+	log := slog.New(slog.DiscardHandler)
+	ns := natstest.Namespace(t, url, "des-")
+	a, err := Connect(ctx, url, "a", log, Namespace(ns))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := Connect(ctx, url, "b", log, Namespace(ns))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	type msg struct{ fleet, payload string }
+	got := make(chan msg, 1)
+	if err = b.OnDesiredHead(func(_ context.Context, fleet string, p []byte) { got <- msg{fleet, string(p)} }); err != nil {
+		t.Fatal(err)
+	}
+	_ = b.nc.Flush()
+	if err = a.PublishDesiredHead("retail", []byte(`{"revision":7}`)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case m := <-got:
+		if m.fleet != "retail" || m.payload != `{"revision":7}` {
+			t.Fatalf("got %+v", m)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("head change not heard")
+	}
+}

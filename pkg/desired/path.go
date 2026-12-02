@@ -43,6 +43,20 @@ func (p Path) String() string {
 	return b.String()
 }
 
+// MarshalText encodes p as its text form, so JSON shows
+// "os.sysctls[vm.swappiness]".
+func (p Path) MarshalText() ([]byte, error) { return []byte(p.String()), nil }
+
+// UnmarshalText parses p's text form.
+func (p *Path) UnmarshalText(b []byte) error {
+	q, err := ParsePath(string(b))
+	if err != nil {
+		return err
+	}
+	*p = q
+	return nil
+}
+
 // Child returns p extended by seg, without sharing p's backing array.
 func (p Path) Child(seg string) Path {
 	out := make(Path, len(p), len(p)+1)

@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -88,6 +89,10 @@ func TestServeStartsMigratesAndShutsDown(t *testing.T) {
 	}
 	if code, body := get("/api/v1/whoami", viewer); code != http.StatusOK || !strings.Contains(body, `"role":"viewer"`) {
 		t.Fatalf("whoami with an API token: %d %s", code, body)
+	}
+	// The desired-state API is served (ADR-0023); this fleet has no revision.
+	if code, body := get(fmt.Sprintf("/api/v1/desired/it-%d", time.Now().UnixNano()), viewer); code != http.StatusNotFound || !strings.Contains(body, `"not_found"`) {
+		t.Fatalf("desired head of a new fleet: %d %s", code, body)
 	}
 	if code, _ := get("/api/v1/api-tokens", viewer); code != http.StatusForbidden {
 		t.Fatalf("viewer on an admin route: %d", code)
