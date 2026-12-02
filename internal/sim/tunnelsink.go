@@ -63,7 +63,13 @@ type TunnelSink struct {
 	// path's probe and minimum-direct times for tests.
 	Relay        bool
 	RelayTimings RelayTimings
-	Log          *slog.Logger
+	// RegisterThroughRelay, with Relay, sends registration and renewal the
+	// way a real agent does: through the relay path (ADR-0022). It needs an
+	// https HubURL. NoDirect refuses node agents' direct dials to the hub's
+	// API and gateway, as at a site where only the relay reaches the hub.
+	RegisterThroughRelay bool
+	NoDirect             bool
+	Log                  *slog.Logger
 
 	mu      sync.Mutex
 	clients map[string]*tunnel.Client // by simulated identity key
@@ -71,6 +77,8 @@ type TunnelSink struct {
 	paths   map[string]*relay.Path    // by simulated identity key, with Relay
 	dropped atomic.Uint64
 	sent    atomic.Uint64
+	blocked atomic.Uint64 // direct dials refused (NoDirect)
+	renew   chan struct{} // closed by RenewNow
 }
 
 func simKey(id *agentv1.Identity) string {
@@ -137,20 +145,19 @@ func (s *TunnelSink) Run(ctx context.Context, agents []*Agent, ready chan<- stru
 			}
 		}
 	}
-	for _, r := range relays {
-		r.start(gctx)
-		defer r.stop()
+	hubs, err := s.registrationHubs(hub, agents, paths)
+	if err != nil {
+		return err
 	}
-	for _, p := range paths {
-		g.Go(func() error { return p.Run(gctx) })
-	}
+	defer startRelays(gctx, g, relays, paths)()
 	for i, a := range agents {
 		c, ts := clients[simKey(a.Identity())], servers[i]
 		g.Go(func() error { return ts.Run(gctx) })
 		m := &identity.Manager{
-			Store: s.store(a), Hub: hub, Mode: a.Mode(), Token: tokens[a.Identity().GetSite()],
+			Store: s.store(a), Hub: hubs[i], Mode: a.Mode(), Token: tokens[a.Identity().GetSite()],
 			Facts: simFacts(a), Log: s.Log, Backoff: identity.Backoff{Min: time.Second, Max: 10 * time.Second},
 			OnIdentity: func(st identity.State) { c.SetCredentials(credentials(st, len(s.HubCA) > 0)) },
+			Sleep:      s.sleep,
 		}
 		g.Go(func() error {
 			if r := relays[a.Identity().GetSite()]; r != nil && a.Mode() == agentv1.AgentMode_AGENT_MODE_CLUSTER {
