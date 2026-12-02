@@ -1,0 +1,23 @@
+{
+  "Id": "Bios",
+  "AttributeRegistry": "BiosAttributeRegistryU54.v1_2_42",
+  "@Redfish.Settings": {
+    "SettingsObject": {
+      "@odata.id": "/redfish/v1/Systems/1/Bios/Settings"
+    }
+  },
+  "Attributes": {
+    "AdminEmail": "ops@example.com",
+    "AdminName": "Ops",
+    "BootMode": "Uefi",
+    "IntelProcVtd": "Enabled",
+    "PowerRegulator": "DynamicPowerSavings",
+    "ProcHyperthreading": "Enabled",
+    "ProcVirtualization": "Enabled",
+    "SecureBootStatus": "Enabled",
+    "ServerAssetTag": "STORE-0042",
+    "Sriov": "Enabled",
+    "WorkloadProfile": "GeneralPowerEfficientCompute"
+  },
+  "@odata.id": "/redfish/v1/Systems/1/Bios"
+}

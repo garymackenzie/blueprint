@@ -1,0 +1,12 @@
+{
+  "Id": "Installed-101548-23.0.4__NIC.Integrated.1-1-1",
+  "Name": "Broadcom Adv. Dual 25Gb Ethernet - 00:00:5E:00:53:10",
+  "Version": "23.0.4",
+  "Updateable": true,
+  "SoftwareId": "101548",
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/Installed-101548-23.0.4__NIC.Integrated.1-1-1"
+}

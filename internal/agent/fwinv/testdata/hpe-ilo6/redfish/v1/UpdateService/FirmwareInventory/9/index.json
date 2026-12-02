@@ -1,0 +1,16 @@
+{
+  "Id": "9",
+  "Name": "HPE MR416i-o Gen11",
+  "Version": "52.26.3-5379",
+  "Updateable": true,
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "Oem": {
+    "Hpe": {
+      "DeviceContext": "Slot 3"
+    }
+  },
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/9"
+}

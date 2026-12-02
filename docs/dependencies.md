@@ -60,6 +60,7 @@ Exact versions in `web/package.json` and the lockfile; installed with `npm ci --
 | `kind` | v0.33.0 | `.github/workflows/ci.yml` |
 | `k3d` | v5.9.0 | `Makefile` (`K3D_VERSION`, `make tools-k3d`); dev fleet only |
 | `helm` (CLI) | v3 or v4 | Runner's preinstalled helm in CI; charts use `apiVersion: v2` (both) |
+| DMTF Redfish Mockup Server (Python; with `requests`, `grequests`, `multipart`) | 1.3.0 | `scripts/redfish-mockup.sh` (CI job `redfish-mockup`, #25); test only |
 | Container base | `gcr.io/distroless/static-debian12:nonroot` | `Dockerfile` |
 
 Later: `gotestsum` (optional). The local tools must be built with the same Go version as `go.mod`, or `golangci-lint` and `govulncheck` refuse to analyse the code.
