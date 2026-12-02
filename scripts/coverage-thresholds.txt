@@ -25,6 +25,7 @@ internal/agent/app                     80
 internal/sim                           85     db
 pkg/desired                            85
 internal/hub/drift                     90
+internal/hub/render                    90
 internal/hub/fingerprint               90
 internal/hub/policy                    90
 internal/hub/risk                      90

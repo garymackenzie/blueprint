@@ -116,6 +116,7 @@ Both parts are built from **one Go codebase** into a single static binary with t
   Groups pick their sites with label selectors on site labels. Every collection is a set of named entries; a more specific layer overrides by key, `ensure: absent` says something must not exist, `remove: true` stops managing an inherited entry, `locks:` stop lower layers changing a value, and two equally ranked groups that disagree are an error ([ADR-0020](adr/0020-desired-state-layers-and-merge.md)). Operators write YAML checked against a versioned JSON Schema generated from the Go types in `pkg/desired` ([ADR-0021](adr/0021-desired-state-authoring-format-and-schema.md)); examples are in `examples/desired/`. The policy labels `blueprint.io/approval` and `blueprint.io/maintenance-window` are carried on the layer files.
 
   Layers are immutable revisions with author, message and parent. They can be exported to Git for backup or review; Git is never the way changes are delivered.
+- **Renderer:** merges the layers into one checklist per cluster (and per site for nodes without a cluster): the objects agents report, the fields to compare and how, and which file set each value. Node-level items apply to every node of the target; Helm charts are compared at release level (the helm-controller `HelmChart`) until chart templating arrives with the artifact cache (P5); values agents can't see are listed as not checked. Each checklist has a SHA-256 digest so unchanged targets are skipped ([ADR-0024](adr/0024-render-desired-state-into-comparable-items.md)).
 - **Drift Engine:** compares the rendered desired state with the observed state, layer by layer, and produces a `DriftReport` of `{layer, resource, path, expected, actual}` entries plus any failed invariants. It also produces a normalised **drift fingerprint** so the same drift on different clusters can be grouped.
 - **UI and CLI:**
   - fleet map;
@@ -326,9 +327,9 @@ blueprint/
   internal/agent/{tunnel,relay,mcp,policy,spool}
   internal/agent/node/{os,firmware,k8sinstall}
   internal/agent/cluster/{state,tools,ownership}
-  internal/hub/{gateway,store,drift,planner,policy,rollout,change,artifacts,provision,audit}
+  internal/hub/{gateway,store,render,drift,planner,policy,rollout,change,artifacts,provision,audit}
   internal/hub/planner/providers/{anthropic,openaicompat}
-  pkg/desired/                                 # layer model + renderer (shared)
+  pkg/desired/                                 # layer model, validation and merge (shared)
   policies/                                    # default Rego
   deploy/{helm,images}
   web/   sim/   evals/
