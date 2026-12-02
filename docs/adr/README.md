@@ -21,5 +21,6 @@
 | [0017](0017-firmware-inventory-via-redfish-host-interface.md) | Read firmware inventory through the Redfish Host Interface, from two socket-activated helpers | accepted |
 | [0018](0018-nats-security-and-route-expiry.md) | Secure the hub's NATS connection and expire agent routes | accepted |
 | [0019](0019-site-relay.md) | Site relay: a blind forwarder by default, a trusted cluster-agent relay per fleet on request | accepted |
+| [0022](0022-registration-through-the-site-relay.md) | Carry registration and renewal through the site relay, blind | accepted |
 
 New ADR: copy [`0000-template.md`](0000-template.md), take the next number, add a row here.

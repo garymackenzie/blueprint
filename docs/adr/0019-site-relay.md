@@ -153,7 +153,7 @@ In order:
 
 - **ADR-0009's "explicit list of identities a relay may carry" is replaced by this ADR.** In blind mode a relay carries nothing on its own authority. In trusted mode it vouches only within its own site, under the hub's checks above.
 - **Two endpoints, two subprotocols.** The relay protocol is versioned like the agent protocol (`buf breaking` in CI).
-- **Registration and renewal** (`/v1/register`, `/v1/renew`) still go from each node agent straight to the hub's API. A site where only the relay can reach the hub needs those calls carried by the relay too: a follow-up issue.
+- **Registration and renewal** (`/v1/register`, `/v1/renew`) are carried by the relay as well, blind, as registration streams (ADR-0022, #136).
 - **The hub must keep the NATS permission list** (#62's `deploy/nats/hub-account.conf`) in step with the new `site-relays` bucket.
 - **How we'd know this was wrong:**
   - hub memory per agent becomes the limit at the P9 scale tests (move more fleets to trusted mode, or revisit the default);
@@ -166,3 +166,7 @@ In order:
 - **A fleet's trust mode** applies at once on the hub replica where it was changed and within 30 s on the others. Agents already relayed blind move to vouched at their next reconnect; leaving trusted mode closes every vouched stream at once, so those agents reconnect blind.
 - **The relay pings vouched node agents** on the LAN at the hub's heartbeat interval, as the gateway pings direct tunnels (the hub doesn't ping a vouched stream; the relay tunnel's own pings cover the WAN).
 - **Simulator and chaos test:** `bp-sim --relay` runs the real relay and path code; `TestRelayChaos` kills a relay carrying 20 node agents and sees them all back online in about 30 s (target 2 minutes). `TestTrustedRelayEndToEnd` checks that a trusted fleet's node agents end up vouched for.
+
+## Update 2026-12-02: registration and renewal through the relay (#136)
+
+- A relay tunnel also carries **registration streams** (`StreamPurpose = REGISTRATION`): a node agent's own HTTPS to the hub's registration API, always blind, even when the relay is trusted. A brand-new agent can therefore enrol, and any agent renew or recover, at a site where only the relay reaches the hub. The design, limits and security argument are in ADR-0022.
