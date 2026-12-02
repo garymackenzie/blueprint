@@ -145,11 +145,16 @@ func TestHubPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("site-relays bucket: %v", err)
 	}
-	if _, err = relaysA.CompareAndSet(ctx, "secure", "s", relays.Assignment{Epoch: 1, Relay: id}, 0); err != nil {
+	_, rev, err := relaysA.Get(ctx, "secure", "s") // the server may keep it from an earlier run
+	if err != nil {
+		t.Fatalf("reading a site relay: %v", err)
+	}
+	if _, err = relaysA.CompareAndSet(ctx, "secure", "s", relays.Assignment{Epoch: 1, Relay: id}, rev); err != nil {
 		t.Fatalf("storing a site relay: %v", err)
 	}
-	if got, _, err := relaysA.Get(ctx, "secure", "s"); err != nil || got.Epoch != 1 {
-		t.Fatalf("reading a site relay: %+v %v", got, err)
+	stored, _, err := relaysA.Get(ctx, "secure", "s")
+	if err != nil || stored.Epoch != 1 {
+		t.Fatalf("reading a site relay: %+v %v", stored, err)
 	}
 	announced := make(chan struct{}, 1)
 	relaysB, err := b.SiteRelays(ctx)
