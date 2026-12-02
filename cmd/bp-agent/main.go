@@ -19,6 +19,7 @@ import (
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/app"
+	"github.com/garymackenzie/blueprint/internal/agent/bmc"
 	"github.com/garymackenzie/blueprint/internal/agent/config"
 	"github.com/garymackenzie/blueprint/internal/agent/priv"
 	"github.com/garymackenzie/blueprint/internal/logging"
@@ -30,8 +31,10 @@ const usage = `usage: bp-agent <command> [flags]
 commands:
   node      run the node agent (systemd service on each host)
   cluster   run the cluster agent (Deployment in Kubernetes)
-  inventory print this host's OS inventory (what the node agent reports) as JSON
+  inventory print this host's OS inventory (what the node agent reports) as JSON;
+            --firmware prints the firmware report from the BMC helper instead
   priv      privileged helper for the node agent (run by systemd, not by hand)
+  bmc       BMC helper for the node agent: firmware inventory over Redfish (run by systemd)
   version   print version and exit
 
 Run "bp-agent <command> --help" for flags.`
@@ -53,6 +56,18 @@ func run(args []string) int {
 	case "cluster":
 		mode = agentv1.AgentMode_AGENT_MODE_CLUSTER
 	case "inventory":
+		if len(args) > 1 && args[1] == "--firmware" {
+			// The firmware report from the BMC helper (ADR-0017).
+			sock, set := os.LookupEnv("BP_BMC_SOCKET")
+			if !set {
+				sock = bmc.DefaultSocket
+			}
+			if err := app.PrintFirmware(context.Background(), os.Stdout, sock); err != nil {
+				fmt.Fprintln(os.Stderr, "bp-agent:", err)
+				return 1
+			}
+			return 0
+		}
 		// The node agent's OS inventory as JSON (labs, debugging, CI).
 		sock, set := os.LookupEnv("BP_PRIV_SOCKET")
 		if !set {
@@ -68,6 +83,14 @@ func run(args []string) int {
 		// on bp-agent-priv.socket with the connection as stdout.
 		if err := app.ServePrivileged(context.Background(), os.Stdout, os.Getenv); err != nil {
 			fmt.Fprintln(os.Stderr, "bp-agent priv:", err)
+			return 1
+		}
+		return 0
+	case "bmc":
+		// The BMC helper (ADR-0017), started by systemd per connection on
+		// bp-agent-bmc.socket with the connection as stdout.
+		if err := bmc.Serve(context.Background(), os.Stdout, bmc.Sources{Root: os.DirFS("/"), Getenv: os.Getenv}); err != nil {
+			fmt.Fprintln(os.Stderr, "bp-agent bmc:", err)
 			return 1
 		}
 		return 0

@@ -45,6 +45,12 @@ const (
 	ReasonBMCError           = "bmc-error"
 )
 
+// Access paths to the BMC.
+const (
+	AccessHostInterface = "host-interface"
+	AccessRelay         = "relay"
+)
+
 // Component classes.
 const (
 	ClassBIOS              = "bios"

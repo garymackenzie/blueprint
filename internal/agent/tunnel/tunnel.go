@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"sync"
@@ -106,6 +107,10 @@ type Client struct {
 	Log   *slog.Logger
 	// MinBackoff and MaxBackoff bound reconnect delays (default 1s and 5m).
 	MinBackoff, MaxBackoff time.Duration
+	// DialContext, if set, opens the connection the tunnel runs over (TLS to
+	// the hub still happens inside it), e.g. a stream through the site relay
+	// (ADR-0019). HTTPS_PROXY is not used then. Default: a TCP connection.
+	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Sleep and Jitter are replaceable in tests.
 	Sleep  func(ctx context.Context, d time.Duration) error
 	Jitter func(max time.Duration) time.Duration
@@ -276,24 +281,58 @@ func (c *Client) dial(ctx context.Context, heard *atomic.Int64) (*websocket.Conn
 	if roots == nil {
 		roots = c.credentials().HubRoots
 	}
+	return DialHub(ctx, DialConfig{
+		URL: c.URL, Subprotocol: protocol.ID, RootCAs: roots, Compression: websocket.CompressionNoContextTakeover,
+		Certificate: func() *tls.Certificate { cr := c.credentials(); return &cr.Certificate },
+		DialContext: c.DialContext,
+		OnPing:      func() { heard.Store(time.Now().UnixNano()) },
+	})
+}
+
+// DialConfig configures DialHub.
+type DialConfig struct {
+	// URL is the gateway endpoint, e.g. wss://hub:8443/v1/tunnel.
+	URL string
+	// Subprotocol is the WebSocket subprotocol the hub must accept.
+	Subprotocol string
+	// RootCAs are trusted for the hub's certificate; nil means the system roots.
+	RootCAs *x509.CertPool
+	// Certificate returns the agent's current client certificate.
+	Certificate func() *tls.Certificate
+	Compression websocket.CompressionMode
+	// DialContext, if set, opens the underlying connection (no proxy then).
+	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	// OnPing runs when the hub pings.
+	OnPing func()
+}
+
+// DialHub opens a WebSocket to the hub over mutual TLS with the agent's
+// certificate, honouring HTTPS_PROXY (http:// proxies only) unless
+// DialContext is set. Used by the tunnel and by the site relay.
+func DialHub(ctx context.Context, cfg DialConfig) (*websocket.Conn, error) {
 	tlsCfg := &tls.Config{
 		MinVersion: tls.VersionTLS12,
-		RootCAs:    roots,
+		RootCAs:    cfg.RootCAs,
 		NextProtos: []string{"http/1.1"},
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-			cr := c.credentials()
-			return &cr.Certificate, nil
+			return cfg.Certificate(), nil
 		},
 	}
 	tr := &http.Transport{Proxy: refuseHTTPS(http.ProxyFromEnvironment), TLSClientConfig: tlsCfg, ForceAttemptHTTP2: false}
+	if cfg.DialContext != nil {
+		tr.Proxy, tr.DialContext = nil, cfg.DialContext
+	}
+	defer tr.CloseIdleConnections()
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	ws, resp, err := websocket.Dial(dctx, c.URL, &websocket.DialOptions{
+	ws, resp, err := websocket.Dial(dctx, cfg.URL, &websocket.DialOptions{
 		HTTPClient:      &http.Client{Transport: tr},
-		Subprotocols:    []string{protocol.ID},
-		CompressionMode: websocket.CompressionNoContextTakeover,
+		Subprotocols:    []string{cfg.Subprotocol},
+		CompressionMode: cfg.Compression,
 		OnPingReceived: func(context.Context, []byte) bool {
-			heard.Store(time.Now().UnixNano())
+			if cfg.OnPing != nil {
+				cfg.OnPing()
+			}
 			return true // reply with a pong
 		},
 	})
@@ -306,9 +345,9 @@ func (c *Client) dial(ctx context.Context, heard *atomic.Int64) (*websocket.Conn
 		}
 		return nil, fmt.Errorf("dialling hub: %w", err)
 	}
-	if ws.Subprotocol() != protocol.ID {
+	if ws.Subprotocol() != cfg.Subprotocol {
 		_ = ws.Close(websocket.StatusPolicyViolation, "subprotocol")
-		return nil, fmt.Errorf("hub did not accept subprotocol %s", protocol.ID)
+		return nil, fmt.Errorf("hub did not accept subprotocol %s", cfg.Subprotocol)
 	}
 	return ws, nil
 }
