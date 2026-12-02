@@ -1,0 +1,572 @@
+{
+  "id": {
+    "fleet": "lab",
+    "site": "site-a",
+    "cluster": "c1"
+  },
+  "status": "ok",
+  "digest": "94d06916510f9ffe4a268fd39df4b54afb0d43802bf79ea536e9e3495fe3b20c",
+  "body": {
+    "scopes": [
+      "Global",
+      "Group edge",
+      "Group small",
+      "Site site-a",
+      "Cluster site-a/c1"
+    ],
+    "labels": {
+      "blueprint.io/approval": "always",
+      "blueprint.io/maintenance-window": "sat 01:00-05:00 Europe/Berlin"
+    },
+    "items": [
+      {
+        "key": {
+          "kind": "ConfigMap",
+          "namespace": "kube-system",
+          "name": "cilium-config"
+        },
+        "layer": 4,
+        "ensure": "present",
+        "expect": [
+          {
+            "path": "data.enable-ipv6",
+            "op": "equal",
+            "value": "false",
+            "from": "cni.config.enable-ipv6",
+            "setBy": {
+              "scope": "Global",
+              "file": "global.yaml",
+              "line": 23
+            }
+          },
+          {
+            "path": "data.mtu",
+            "op": "equal",
+            "value": "1450",
+            "from": "cni.config.mtu",
+            "setBy": {
+              "scope": "Cluster site-a/c1",
+              "file": "sites/site-a.yaml",
+              "line": 19
+            }
+          }
+        ],
+        "from": "cni.config",
+        "setBy": {
+          "scope": "Cluster site-a/c1",
+          "file": "sites/site-a.yaml",
+          "line": 19
+        }
+      },
+      {
+        "key": {
+          "kind": "Namespace",
+          "name": "shop"
+        },
+        "layer": 6,
+        "ensure": "present",
+        "from": "workloads.namespaces.shop",
+        "setBy": {
+          "scope": "Group edge",
+          "file": "groups/edge.yaml",
+          "line": 18
+        }
+      },
+      {
+        "key": {
+          "group": "apps",
+          "kind": "DaemonSet",
+          "namespace": "kube-system",
+          "name": "cilium"
+        },
+        "layer": 4,
+        "ensure": "present",
+        "expect": [
+          {
+            "path": "spec.template.spec.containers[name=cilium-agent].image",
+            "op": "imageTag",
+            "value": "1.18.2",
+            "from": "cni.version",
+            "setBy": {
+              "scope": "Global",
+              "file": "global.yaml",
+              "line": 23
+            }
+          }
+        ],
+        "from": "cni",
+        "setBy": {
+          "scope": "Cluster site-a/c1",
+          "file": "sites/site-a.yaml",
+          "line": 19
+        }
+      },
+      {
+        "key": {
+          "group": "apps",
+          "kind": "DaemonSet",
+          "namespace": "longhorn-system",
+          "name": "longhorn-manager"
+        },
+        "layer": 4,
+        "ensure": "present",
+        "expect": [
+          {
+            "path": "spec.template.spec.containers[name=longhorn-manager].image",
+            "op": "imageTag",
+            "value": "1.12.0",
+            "from": "csi.longhorn.version",
+            "setBy": {
+              "scope": "Global",
+              "file": "global.yaml",
+              "line": 25
+            }
+          }
+        ],
+        "unchecked": [
+          {
+            "from": "csi.longhorn.settings.default-replica-count",
+            "reason": "the cluster agent doesn't report Longhorn settings (settings.longhorn.io) yet"
+          }
+        ],
+        "from": "csi.longhorn",
+        "setBy": {
+          "scope": "Group small",
+          "file": "groups/small.yaml",
+          "line": 8
+        }
+      },
+      {
+        "key": {
+          "group": "apps",
+          "kind": "Deployment",
+          "namespace": "shop",
+          "name": "api"
+        },
+        "layer": 6,
+        "ensure": "present",
+        "expect": [
+          {
+            "path": "spec.template.spec.containers[name=api].image",
+            "op": "equal",
+            "value": "registry.example/api:1.1",
+            "from": "workloads.manifests.api.manifest.spec.template.spec.containers",
+            "setBy": {
+              "scope": "Cluster site-a/c1",
+              "file": "sites/site-a.yaml",
+              "line": 27
+            }
+          },
+          {
+            "path": "spec.template.spec.containers[name=log].image",
+            "op": "equal",
+            "value": "registry.example/log:1.0",
+            "from": "workloads.manifests.api.manifest.spec.template.spec.containers",
+            "setBy": {
+              "scope": "Cluster site-a/c1",
+              "file": "sites/site-a.yaml",
+              "line": 27
+            }
+          }
+        ],
+        "ignore": [
+          "spec.replicas"
+        ],
+        "from": "workloads.manifests.api",
+        "setBy": {
+          "scope": "Cluster site-a/c1",
+          "file": "sites/site-a.yaml",
+          "line": 29
+        }
+      },
+      {
+        "key": {
+          "group": "helm.cattle.io",
+          "kind": "HelmChart",
+          "namespace": "kube-system",
+          "name": "cert-manager"
+        },
+        "layer": 5,
+        "ensure": "present",
+        "expect": [
+          {
+            "path": "spec.chart",
+            "op": "equal",
+            "value": "cert-manager",
+            "from": "operators.charts.cert-manager.chart",
+            "setBy": {
+              "scope": "Global",
+              "file": "global.yaml",
+              "line": 28
+            }
+          },
+          {
+            "path": "spec.repo",
+            "op": "equal",
+            "value": "https://charts.jetstack.io",
+            "from": "operators.charts.cert-manager.repo",
+            "setBy": {
+              "scope": "Global",
+              "file": "global.yaml",
+              "line": 28
+            }
+          },
+          {
+            "path": "spec.version",
+            "op": "equal",
+            "value": "v1.19.2",
+            "from": "operators.charts.cert-manager.version",
+            "setBy": {
+              "scope": "Site site-a",
+              "file": "sites/site-a.yaml",
+              "line": 11
+            }
+          },
+          {
+            "path": "spec.targetNamespace",
+            "op": "equal",
+            "value": "cert-manager",
+            "from": "operators.charts.cert-manager.namespace",
+            "setBy": {
+              "scope": "Global",
+              "file": "global.yaml",
+              "line": 28
+            }
+          }
+        ],
+        "from": "operators.charts.cert-manager",
+        "setBy": {
+          "scope": "Site site-a",
+          "file": "sites/site-a.yaml",
+          "line": 11
+        }
+      },
+      {
+        "key": {
+          "group": "node.blueprint.dev",
+          "kind": "BIOSSettings",
+          "name": "bios"
+        },
+        "nodes": "each",
+        "hardware": {
+          "vendor": "Dell",
+          "model": "PowerEdge R660"
+        },
+        "layer": 1,
+        "ensure": "present",
+        "expect": [
+          {
+            "path": "secureBoot.enabled",
+            "op": "equal",
+            "value": true,
+            "from": "firmware[Dell/PowerEdge R660].bios.secureBoot",
+            "setBy": {
+              "scope": "Global",
+              "file": "global.yaml",
+              "line": 12
+            }
+          }
+        ],
+        "from": "firmware[Dell/PowerEdge R660].bios",
+        "setBy": {
+          "scope": "Global",
+          "file": "global.yaml",
+          "line": 12
+        }
+      },
+      {
+        "key": {
+          "group": "node.blueprint.dev",
+          "kind": "FirmwareComponent"
+        },
+        "match": {
+          "class": "bios"
+        },
+        "nodes": "each",
+        "hardware": {
+          "vendor": "Dell",
+          "model": "PowerEdge R660"
+        },
+        "layer": 1,
+        "ensure": "present",
+        "expect": [
+          {
+            "path": "version",
+            "op": "equal",
+            "value": "2.5.0",
+            "from": "firmware[Dell/PowerEdge R660].components.bios.version",
+            "setBy": {
+              "scope": "Group edge",
+              "file": "groups/edge.yaml",
+              "line": 10
+            }
+          }
+        ],
+        "from": "firmware[Dell/PowerEdge R660].components.bios",
+        "setBy": {
+          "scope": "Group edge",
+          "file": "groups/edge.yaml",
+          "line": 10
+        }
+      },
+      {
+        "key": {
+          "group": "node.blueprint.dev",
+          "kind": "Kernel",
+          "name": "kernel"
+        },
+        "nodes": "each",
+        "layer": 2,
+        "ensure": "present",
+        "expect": [
+          {
+            "path": "cmdline",
+            "op": "containsAll",
+            "value": [
+              "quiet",
+              "console=ttyS0"
+            ],
+            "from": "os.kernel.args",
+            "setBy": {
+              "scope": "Group edge",
+              "file": "groups/edge.yaml",
+              "line": 12
+            }
+          }
+        ],
+        "from": "os.kernel",
+        "setBy": {
+          "scope": "Group edge",
+          "file": "groups/edge.yaml",
+          "line": 12
+        }
+      },
+      {
+        "key": {
+          "group": "node.blueprint.dev",
+          "kind": "KubernetesDistribution",
+          "name": "rke2"
+        },
+        "nodes": "each",
+        "layer": 3,
+        "ensure": "present",
+        "expect": [
+          {
+            "path": "version",
+            "op": "version",
+            "order": "kubernetes",
+            "value": "v1.34.0+rke2r1",
+            "from": "kubernetes.version",
+            "setBy": {
+              "scope": "Cluster site-a/c1",
+              "file": "sites/site-a.yaml",
+              "line": 18
+            }
+          },
+          {
+            "path": "config.disable",
+            "op": "equal",
+            "value": [
+              "rke2-ingress-nginx"
+            ],
+            "from": "kubernetes.config.disable",
+            "setBy": {
+              "scope": "Global",
+              "file": "global.yaml",
+              "line": 22
+            }
+          }
+        ],
+        "from": "kubernetes",
+        "setBy": {
+          "scope": "Cluster site-a/c1",
+          "file": "sites/site-a.yaml",
+          "line": 18
+        }
+      },
+      {
+        "key": {
+          "group": "node.blueprint.dev",
+          "kind": "Package",
+          "name": "chrony"
+        },
+        "nodes": "each",
+        "layer": 2,
+        "ensure": "present",
+        "from": "os.packages.chrony",
+        "setBy": {
+          "scope": "Global",
+          "file": "global.yaml",
+          "line": 16
+        }
+      },
+      {
+        "key": {
+          "group": "node.blueprint.dev",
+          "kind": "Package",
+          "name": "openssh"
+        },
+        "nodes": "each",
+        "layer": 2,
+        "ensure": "present",
+        "expect": [
+          {
+            "path": "versions",
+            "op": "version",
+            "order": "rpm",
+            "value": "\u003e= 9.6p1",
+            "from": "os.packages.openssh.version",
+            "setBy": {
+              "scope": "Global",
+              "file": "global.yaml",
+              "line": 17
+            }
+          }
+        ],
+        "from": "os.packages.openssh",
+        "setBy": {
+          "scope": "Global",
+          "file": "global.yaml",
+          "line": 17
+        }
+      },
+      {
+        "key": {
+          "group": "node.blueprint.dev",
+          "kind": "Package",
+          "name": "tcpdump"
+        },
+        "nodes": "each",
+        "layer": 2,
+        "ensure": "present",
+        "expect": [
+          {
+            "path": "versions",
+            "op": "version",
+            "order": "rpm",
+            "value": "\u003e= 4.99",
+            "from": "os.packages.tcpdump.version",
+            "setBy": {
+              "scope": "Site site-a",
+              "file": "sites/site-a.yaml",
+              "line": 8
+            }
+          }
+        ],
+        "from": "os.packages.tcpdump",
+        "setBy": {
+          "scope": "Site site-a",
+          "file": "sites/site-a.yaml",
+          "line": 8
+        }
+      },
+      {
+        "key": {
+          "group": "node.blueprint.dev",
+          "kind": "Package",
+          "name": "telnet"
+        },
+        "nodes": "each",
+        "layer": 2,
+        "ensure": "absent",
+        "from": "os.packages.telnet",
+        "setBy": {
+          "scope": "Group edge",
+          "file": "groups/edge.yaml",
+          "line": 14
+        }
+      },
+      {
+        "key": {
+          "group": "node.blueprint.dev",
+          "kind": "Sysctl",
+          "name": "net.ipv4.ip_forward"
+        },
+        "nodes": "each",
+        "layer": 2,
+        "ensure": "present",
+        "expect": [
+          {
+            "path": "configured",
+            "op": "equal",
+            "value": "1",
+            "from": "os.sysctls[net.ipv4.ip_forward].value",
+            "setBy": {
+              "scope": "Global",
+              "file": "global.yaml",
+              "line": 20
+            }
+          }
+        ],
+        "from": "os.sysctls[net.ipv4.ip_forward]",
+        "setBy": {
+          "scope": "Global",
+          "file": "global.yaml",
+          "line": 20
+        }
+      },
+      {
+        "key": {
+          "group": "node.blueprint.dev",
+          "kind": "Sysctl",
+          "name": "vm.swappiness"
+        },
+        "nodes": "each",
+        "layer": 2,
+        "ensure": "present",
+        "expect": [
+          {
+            "path": "configured",
+            "op": "equal",
+            "value": "1",
+            "from": "os.sysctls[vm.swappiness].value",
+            "setBy": {
+              "scope": "Group small",
+              "file": "groups/small.yaml",
+              "line": 11
+            }
+          }
+        ],
+        "from": "os.sysctls[vm.swappiness]",
+        "setBy": {
+          "scope": "Group small",
+          "file": "groups/small.yaml",
+          "line": 11
+        }
+      },
+      {
+        "key": {
+          "group": "storage.k8s.io",
+          "kind": "CSIDriver",
+          "name": "driver.longhorn.io"
+        },
+        "layer": 4,
+        "ensure": "present",
+        "from": "csi.longhorn",
+        "setBy": {
+          "scope": "Group small",
+          "file": "groups/small.yaml",
+          "line": 8
+        }
+      }
+    ],
+    "exclusiveNamespaces": [
+      "shop"
+    ],
+    "invariants": {
+      "no-privileged-pods": {
+        "params": {
+          "exceptNamespaces": [
+            "kube-system",
+            "longhorn-system"
+          ]
+        },
+        "setBy": {
+          "scope": "Site site-a",
+          "file": "sites/site-a.yaml",
+          "line": 13
+        }
+      }
+    }
+  }
+}

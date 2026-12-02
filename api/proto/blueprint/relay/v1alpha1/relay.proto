@@ -49,6 +49,18 @@ message RelayHelloAck {
   google.protobuf.Duration heartbeat_interval = 5;
   // The trust mode the hub grants this relay now (TrustUpdate changes it).
   blueprint.agent.v1alpha1.RelayTrust trust = 6;
+  // The hub accepts registration streams (ADR-0022). Without it the relay
+  // refuses node agents that ask to register or renew through it.
+  bool registration = 7;
+}
+
+// StreamPurpose says what a stream carries (ADR-0022).
+enum StreamPurpose {
+  // An agent's tunnel: blind (its own TLS) or vouched (framed messages).
+  STREAM_PURPOSE_TUNNEL_UNSPECIFIED = 0;
+  // An agent's HTTPS to the hub's registration API (/v1/register*,
+  // /v1/renew): always blind, never vouched, whatever the trust mode.
+  STREAM_PURPOSE_REGISTRATION = 1;
 }
 
 // Open starts a stream (relay → hub). Stream IDs are chosen by the relay,
@@ -59,7 +71,10 @@ message Open {
   string lan_remote = 2;
   // Set only in trusted mode: the relay checked this agent's certificate and
   // speaks for it. Without it the stream carries the agent's own TLS.
+  // Never set on a registration stream.
   Vouch vouch = 3;
+  // What the stream carries.
+  StreamPurpose purpose = 4;
 }
 
 // Vouch is what a trusted relay asserts about a node agent it authenticated.
@@ -124,6 +139,9 @@ message LanOpen {
   bool blind_only = 2;
   // Only asking whether the relay is ready; the relay answers and closes.
   bool probe = 3;
+  // What the connection will carry. A registration connection is always
+  // carried blind (ADR-0022).
+  StreamPurpose purpose = 4;
 }
 
 // LanReply is the relay's answer to LanOpen, uvarint length-prefixed.
@@ -136,7 +154,8 @@ message LanReply {
     STATUS_BUSY = 2;
     // The relay has no tunnel to the hub right now.
     STATUS_NO_UPSTREAM = 3;
-    // The relay won't carry this node (e.g. trusted only, node is blind only).
+    // The relay won't carry this node (e.g. trusted only, node is blind only,
+    // or the hub doesn't accept registration through relays).
     STATUS_REFUSED = 4;
   }
   Status status = 1;
