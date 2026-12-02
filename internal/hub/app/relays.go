@@ -424,3 +424,9 @@ func shareRelays(ctx context.Context, a *relayAssigner, bus *natsbus.Bus) error 
 	a.remoteUp = func(ctx context.Context, id *agentv1.Identity) bool { return bus.Reachable(ctx, id) == nil }
 	return sr.OnAnnounce(a.announced)
 }
+
+// relaysConsistent reports whether every replica decides site relays from
+// one store: a single replica (no NATS), or the shared NATS bucket.
+func (t *tunnelServer) relaysConsistent() bool {
+	return t.bus == nil || t.assigner.shared
+}
