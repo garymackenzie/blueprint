@@ -201,11 +201,16 @@ func (c *Conn) Write(ctx context.Context, msg jsonrpc.Message) error {
 	if len(data) > MaxMessage {
 		return fmt.Errorf("%w: %d bytes", ErrTooLarge, len(data))
 	}
+	// Touch before sending: once send hands the message over, the peer can
+	// act on it (answer it, or decide the stream is idle) before send
+	// returns, and a later touch would record the wrong time (#202). A failed
+	// attempt counts as use too; after one the SDK writes nothing more, so a
+	// broken stream still goes idle and is closed.
+	c.touch()
 	if err = c.send(ctx, &agentv1.McpMessage{StreamId: c.stream, Jsonrpc: data}); err != nil {
 		return fmt.Errorf("sending mcp message: %w", err)
 	}
 	c.sent.Add(1)
-	c.touch()
 	return nil
 }
 
