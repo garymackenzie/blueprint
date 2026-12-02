@@ -66,6 +66,8 @@ message Frame {
     McpMessage mcp = 20;
     // Which MCP tools the agent may expose, from hub to agent (ADR-0016).
     ToolPolicy tool_policy = 21;
+    // Which agent is the site's relay, from hub to agent (ADR-0019).
+    SiteRelay site_relay = 22;
     // Signed write instruction from hub to agent. Defined in phase 4.
     ActionEnvelope action = 30;
   }
@@ -85,6 +87,9 @@ message Hello {
   string resume_session_id = 5;
   // Last state generation the agent believes the hub has acknowledged.
   uint64 last_generation = 6;
+  // Where node agents at the site can reach this agent's relay listener
+  // ("host:port"), when it offers the capability "relay" (ADR-0019).
+  repeated string relay_addresses = 7;
 }
 
 // HelloAck is the hub's reply to Hello.
@@ -240,4 +245,34 @@ message ToolPolicy {
 // Fields are defined in phase 4; numbers 1–15 are reserved for them.
 message ActionEnvelope {
   reserved 1 to 15;
+}
+
+// RelayTrust is how a site relay carries other agents' traffic (ADR-0019).
+enum RelayTrust {
+  RELAY_TRUST_UNSPECIFIED = 0;
+  // Each agent's own mutual-TLS tunnel runs end to end through the relay,
+  // which only forwards bytes. The default.
+  RELAY_TRUST_BLIND = 1;
+  // The relay (a cluster agent only) checks each agent's certificate and
+  // vouches for it. Opt in per fleet.
+  RELAY_TRUST_TRUSTED = 2;
+}
+
+// SiteRelay tells an agent which agent is its site's relay (ADR-0019). The
+// hub sends it on connect and whenever the assignment changes. Addresses are
+// hints only: the end-to-end hub handshake (blind) or the relay's
+// endorsement (trusted) decides whether a relay is genuine.
+message SiteRelay {
+  // Increases with every assignment change for the site; an agent ignores a
+  // SiteRelay older than the one it holds.
+  uint64 epoch = 1;
+  // The relay's identity; unset when the site has no relay (connect directly).
+  Identity relay = 2;
+  // Where to reach it ("host:port").
+  repeated string addresses = 3;
+  AgentMode relay_mode = 4;
+  // The receiving agent is the relay: it opens its listener and relay tunnel.
+  bool you_are_relay = 5;
+  // The trust mode the relay uses for the site now.
+  RelayTrust trust = 6;
 }

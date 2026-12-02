@@ -123,13 +123,20 @@ func newHarness(t *testing.T, heartbeat time.Duration, tweak ...func(*Config)) *
 	}
 	mux := http.NewServeMux()
 	mux.Handle(Path, h.gw)
+	mux.HandleFunc(RelayPath, h.gw.ServeRelay)
 	h.srv = httptest.NewUnstartedServer(mux)
+	h.srv.Config.ConnContext = ConnContext
 	h.srv.TLS = &tls.Config{
 		MinVersion: tls.VersionTLS12, ClientAuth: tls.RequestClientCert,
 		Certificates: []tls.Certificate{{Certificate: chain, PrivateKey: key, Leaf: leaf}},
 	}
 	h.srv.StartTLS()
-	t.Cleanup(h.srv.Close)
+	relayed := make(chan struct{})
+	go func() { // relayed tunnels: same server, same TLS (as the hub's tunnel server)
+		defer close(relayed)
+		_ = h.srv.Config.Serve(tls.NewListener(h.gw.RelayListener(), h.srv.TLS))
+	}()
+	t.Cleanup(func() { h.srv.Close(); _ = h.gw.RelayListener().Close(); <-relayed })
 	h.roots = x509.NewCertPool()
 	h.roots.AddCert(root.Cert)
 	return h
@@ -144,7 +151,13 @@ type agent struct {
 // newAgent issues an agent certificate from ca and registers it in the directory.
 func (h *harness) newAgent(ca *pki.CA, node string, register bool) agent {
 	h.t.Helper()
-	id := &agentv1.Identity{Fleet: "lab", Site: "bench", Node: node}
+	return h.newAgentAt(ca, "bench", node, register)
+}
+
+// newAgentAt is newAgent at another site.
+func (h *harness) newAgentAt(ca *pki.CA, site, node string, register bool) agent {
+	h.t.Helper()
+	id := &agentv1.Identity{Fleet: "lab", Site: site, Node: node}
 	key, err := pki.NewKey()
 	if err != nil {
 		h.t.Fatal(err)

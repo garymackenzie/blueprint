@@ -31,11 +31,15 @@ helm install hub deploy/helm/hub \
 | `database.existingSecretKey` | `database-url` | Key in that Secret |
 | `database.url` | `""` | Fallback: chart creates a Secret (avoid real credentials in values files) |
 | `log.level` / `log.format` | `info` / `json` | |
+| `nats.url` | `""` | NATS with JetStream; required for more than one replica |
+| `nats.auth.existingSecret` + `credsKey` or `nkeyKey` | `""` | Secret with the hub's NATS creds file or nkey seed |
+| `nats.tls.existingSecret` / `caKey` | `""` / `ca.crt` | Secret with the CA of the NATS server's certificate (a cert-manager Secret works) |
+| `nats.tls.clientCert` | `false` | Also present `tls.crt`/`tls.key` from that Secret (mutual TLS) |
 | `podDisruptionBudget.enabled` | `true` | Only rendered when `replicaCount > 1` |
 
 The hardened defaults are: non-root user 65532, read-only root filesystem, all capabilities dropped, `RuntimeDefault` seccomp, and no service-account token mounted.
 
-For more than one replica, set `nats.url` to a NATS server with JetStream (ADR-0004). The hub serves the web UI on the same port as the API: see the [web UI guide](../../../docs/guides/web-ui.md).
+For more than one replica, set `nats.url` to a NATS server with JetStream (ADR-0004), and sign the hub in with `nats.auth` or a client certificate (`nats.tls`), limited to the permissions in [`deploy/nats/hub-permissions.conf`](../../nats/hub-permissions.conf): see [Securing NATS](../../../docs/guides/nats.md). The hub serves the web UI on the same port as the API: see the [web UI guide](../../../docs/guides/web-ui.md).
 
 ## First admin token
 

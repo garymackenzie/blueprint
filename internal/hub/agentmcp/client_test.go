@@ -6,15 +6,18 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"google.golang.org/protobuf/proto"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/tools"
 	"github.com/garymackenzie/blueprint/internal/hub/gateway"
+	"github.com/garymackenzie/blueprint/internal/protocol/mcptunnel"
 )
 
 var (
@@ -49,15 +52,18 @@ func (f *fakeTunnels) Connected(id *agentv1.Identity) bool { return f.agent(id) 
 
 type noArgs struct{}
 
-// slowTool blocks until released or cancelled, recording a cancellation.
+// slowTool blocks until released or cancelled, recording a cancellation
+// and how many calls started.
 type slowTool struct {
 	release   chan struct{}
 	cancelled chan struct{}
+	started   atomic.Int32
 }
 
 func (s *slowTool) tool() tools.Tool {
 	return tools.Tool{Name: "slow", Class: tools.ReadOnly, Add: func(srv *mcp.Server) {
 		mcp.AddTool(srv, &mcp.Tool{Name: "slow"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ noArgs) (*mcp.CallToolResult, map[string]any, error) {
+			s.started.Add(1)
 			select {
 			case <-s.release:
 			case <-ctx.Done():
@@ -170,10 +176,12 @@ func TestCallsReuseOneSessionPerAgent(t *testing.T) {
 	if got := e.tunnels.agent(agentID).Sessions(); got != 1 {
 		t.Fatalf("agent sessions = %d, want 1", got)
 	}
-	// An unknown tool is the tool's error, not a transport failure.
-	res, err = e.client.Call(ctx, agentID, "nope", nil, 0)
-	if err == nil && !res.IsError {
-		t.Fatal("unknown tool succeeded")
+	// An unknown tool is a JSON-RPC error from the agent, not a transport
+	// failure: the hub API reports it as the tool's error.
+	_, err = e.client.Call(ctx, agentID, "nope", nil, 0)
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) || !strings.Contains(rpcErr.Message, "unknown tool") {
+		t.Fatalf("unknown tool: %v", err)
 	}
 }
 
@@ -291,39 +299,78 @@ func TestLocalRouter(t *testing.T) {
 	}
 }
 
-// endsFirstCall ends the stream instead of forwarding the first tool call,
-// as an agent would if it closed the session just then.
+// endsFirstCall ends the stream when the first tool call is sent, as an
+// agent would if it closed the session just then. With deliver, the call
+// reaches the agent first; without, the tunnel refuses it.
 type endsFirstCall struct {
 	*LocalRouter
-	once sync.Once
+	deliver bool
+	once    sync.Once
 }
 
 func (r *endsFirstCall) SendMCP(ctx context.Context, id *agentv1.Identity, m *agentv1.McpMessage) error {
-	ended := false
+	first := false
 	if strings.Contains(string(m.GetJsonrpc()), `"tools/call"`) {
-		r.once.Do(func() {
-			ended = true
-			r.Deliver(id, &agentv1.McpMessage{StreamId: m.GetStreamId(), End: true})
-		})
+		r.once.Do(func() { first = true })
 	}
-	if ended {
-		return nil
+	if !first {
+		return r.LocalRouter.SendMCP(ctx, id, m)
 	}
-	return r.LocalRouter.SendMCP(ctx, id, m)
+	var err error
+	if r.deliver {
+		err = r.LocalRouter.SendMCP(ctx, id, m)
+	}
+	r.Deliver(id, &agentv1.McpMessage{StreamId: m.GetStreamId(), End: true})
+	if !r.deliver {
+		return mcptunnel.ErrClosed
+	}
+	return err
 }
 
-func TestCallRetriesOnceWhenTheStreamCloses(t *testing.T) {
+// A call is retried on a new session only if it never left this replica: once
+// the agent may have it, running it again could repeat a change (#62).
+func TestRetryAfterTheStreamCloses(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t)
-	r := &endsFirstCall{LocalRouter: e.router}
-	c := New(Config{Router: r})
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	go func() { _ = c.Run(ctx) }()
-	waitFor(t, "client running", func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.ctx != nil })
-	res, err := c.Call(ctx, agentID, "whoami", nil, 0)
-	if err != nil || site(t, res) != "lyon" {
-		t.Fatalf("call after the stream closed: %v %v", res, err)
+	tests := []struct {
+		name        string
+		deliver     bool
+		wantRetried bool
+	}{
+		{name: "the call never left: retried", deliver: false, wantRetried: true},
+		{name: "the agent got the call: not retried", deliver: true, wantRetried: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			c := New(Config{Router: &endsFirstCall{LocalRouter: e.router, deliver: tt.deliver}})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go func() { _ = c.Run(ctx) }()
+			waitFor(t, "client running", func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.ctx != nil })
+			done := make(chan error, 1)
+			go func() {
+				_, err := c.Call(ctx, agentID, "slow", nil, 2*time.Second)
+				done <- err
+			}()
+			if tt.wantRetried {
+				// The retry reaches the agent and blocks there until released.
+				waitFor(t, "the retried call to start", func() bool { return e.slow.started.Load() == 1 })
+				if c.Sessions() != 1 {
+					t.Fatalf("sessions = %d, want the reopened one", c.Sessions())
+				}
+				return
+			}
+			err := <-done
+			if !errors.Is(err, mcp.ErrConnectionClosed) {
+				t.Fatalf("err = %v, want ErrConnectionClosed", err)
+			}
+			waitFor(t, "the call to reach the agent", func() bool { return e.slow.started.Load() >= 1 })
+			time.Sleep(50 * time.Millisecond)
+			if n := e.slow.started.Load(); n != 1 {
+				t.Fatalf("the tool ran %d times, want once", n)
+			}
+		})
 	}
 }
 

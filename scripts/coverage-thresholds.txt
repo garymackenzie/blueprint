@@ -5,6 +5,7 @@
 internal/version                       90
 internal/protocol                      90
 internal/protocol/mcptunnel            90
+internal/protocol/relaymux             88
 internal/pki                           90
 internal/logging                       90
 internal/hub/config                    90
@@ -32,6 +33,7 @@ internal/hub/ingest                    85
 internal/agent/envelope                90
 internal/agent/policy                  90
 internal/agent/tunnel                  75
+internal/agent/relay                   85
 internal/agent/observe                 90
 internal/agent/observe/k8s             85
 internal/agent/osinv                   90

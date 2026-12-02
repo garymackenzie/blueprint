@@ -50,6 +50,7 @@ type tunnelServer struct {
 	policies policyChanges
 	srv      *http.Server
 	ln       net.Listener
+	relayLn  net.Listener // relayed agents' tunnels (ADR-0019), same TLS
 
 	observed *store.Observed
 	ingest   *ingest.Ingestor
@@ -70,6 +71,12 @@ func (t *tunnelServer) collectors() []prometheus.Collector {
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 			Name: "bp_hub_tunnels", Help: "Agent tunnels open on this replica.",
 		}, func() float64 { return float64(gw.Connections()) }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "bp_hub_relay_tunnels", Help: "Site relay tunnels open on this replica.",
+		}, func() float64 { return float64(gw.RelayTunnels()) }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "bp_hub_relayed_tunnels", Help: "Agent tunnels on this replica that arrive through a site relay.",
+		}, func() float64 { return float64(gw.RelayedTunnels()) }),
 		prometheus.NewCounterFunc(prometheus.CounterOpts{
 			Name: "bp_hub_dropped_frames_total", Help: "Agent frames dropped because a tunnel's frame queue was full.",
 		}, func() float64 { return float64(gw.DroppedFrames()) }),
@@ -118,6 +125,10 @@ func agentFrames(bus func() *natsbus.Bus, local *agentmcp.LocalRouter, ing *inge
 	}
 }
 
+// routeTTL is how long an agent route outlives its last refresh: three
+// re-validation intervals (#62).
+func routeTTL(revalidate time.Duration) time.Duration { return 3 * revalidate }
+
 // newTunnel builds the gateway (ADR-0009), or nil when it is disabled or
 // there is no agent CA. hubTLS is the hub's own TLS config, if any.
 func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authority *pki.CA, hubTLS *tls.Config, pool *pgxpool.Pool) (*tunnelServer, error) {
@@ -154,7 +165,9 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 	local := &agentmcp.LocalRouter{}
 	gcfg.OnFrame = agentFrames(func() *natsbus.Bus { return bus }, local, ing, log)
 	if cfg.Tunnel.NATSURL != "" {
-		if bus, err = natsbus.Connect(ctx, cfg.Tunnel.NATSURL, cfg.Tunnel.ReplicaID, log, natsbus.Namespace(cfg.Tunnel.NATSNamespace)); err != nil {
+		if bus, err = natsbus.Connect(ctx, cfg.Tunnel.NATSURL, cfg.Tunnel.ReplicaID, log,
+			natsbus.Namespace(cfg.Tunnel.NATSNamespace), natsbus.RouteTTL(routeTTL(cfg.Tunnel.Revalidate)),
+			natsbus.Auth(natsbus.AuthConfig(cfg.Tunnel.NATSAuth))); err != nil {
 			_ = raw.Close()
 			return nil, err
 		}
@@ -199,9 +212,10 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 	}
 	mux := http.NewServeMux()
 	mux.Handle("GET "+gateway.Path, gw)
+	mux.Handle("GET "+gateway.RelayPath, http.HandlerFunc(gw.ServeRelay))
 	log.InfoContext(ctx, "agent tunnel gateway listening", "addr", raw.Addr().String())
 	return &tunnelServer{
-		gw: gw, bus: bus, tools: tools, policies: policies, ln: tls.NewListener(raw, tlsCfg),
+		gw: gw, bus: bus, tools: tools, policies: policies, ln: tls.NewListener(raw, tlsCfg), relayLn: tls.NewListener(gw.RelayListener(), tlsCfg),
 		observed: observed, ingest: ing, workers: cfg.Tunnel.IngestWorkers, history: cfg.Tunnel.HistoryMonths,
 		stale: 3 * cfg.Tunnel.Heartbeat, log: log,
 		staleAgents: prometheus.NewGauge(prometheus.GaugeOpts{
@@ -213,7 +227,7 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 		// IdleTimeout closes keep-alive connections that never become tunnels;
 		// no ReadTimeout, which would carry over into hijacked tunnels.
 		srv: &http.Server{
-			Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second,
+			Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, ConnContext: gateway.ConnContext,
 			ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug),
 		},
 	}, nil
@@ -221,12 +235,13 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 
 // run serves tunnels and re-validates them until ctx ends, then closes them.
 func (t *tunnelServer) run(ctx context.Context) error {
-	errc := make(chan error, 4)
+	errc := make(chan error, 5)
 	go func() { errc <- t.gw.Run(ctx) }()
 	toolsDone := make(chan struct{}) // the MCP client closes its sessions through the bus
 	go func() { defer close(toolsDone); _ = t.tools.Run(ctx) }()
 	go func() { errc <- t.housekeeping(ctx) }()
 	if t.bus != nil {
+		go func() { errc <- t.bus.RefreshRoutes(ctx) }()
 		go func() {
 			err := t.bus.ConsumeState(ctx, t.workers, t.ingest.Handle)
 			if err != nil {
@@ -238,6 +253,13 @@ func (t *tunnelServer) run(ctx context.Context) error {
 	go func() {
 		if err := t.srv.Serve(t.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errc <- fmt.Errorf("tunnel server: %w", err)
+			return
+		}
+		errc <- nil
+	}()
+	go func() {
+		if err := t.srv.Serve(t.relayLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errc <- fmt.Errorf("relayed tunnels: %w", err)
 			return
 		}
 		errc <- nil

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -85,6 +86,8 @@ type Conn struct {
 	done      chan struct{}
 	closeOnce sync.Once
 	peerEnded bool // set before done is closed by PeerClosed
+
+	sent atomic.Uint64 // messages handed to send without error
 
 	mu       sync.Mutex
 	lastUsed time.Time
@@ -201,6 +204,7 @@ func (c *Conn) Write(ctx context.Context, msg jsonrpc.Message) error {
 	if err = c.send(ctx, &agentv1.McpMessage{StreamId: c.stream, Jsonrpc: data}); err != nil {
 		return fmt.Errorf("sending mcp message: %w", err)
 	}
+	c.sent.Add(1)
 	c.touch()
 	return nil
 }
@@ -244,6 +248,11 @@ func (c *Conn) PeerClosed() {
 		}
 	})
 }
+
+// Sent is how many messages Write has handed to the send function without
+// an error. Once a request was handed over, the peer may have received it,
+// even if the stream then closed: the hub doesn't retry it (#62).
+func (c *Conn) Sent() uint64 { return c.sent.Load() }
 
 // Done is closed when the stream closes.
 func (c *Conn) Done() <-chan struct{} { return c.done }
