@@ -42,6 +42,20 @@ func desiredCmd(e env, sub string, args []string) error {
 		return desiredPush(e, args)
 	case "pull":
 		return desiredPull(e, args)
+	case "log":
+		return desiredLog(e, args)
+	case "show":
+		return desiredShow(e, args)
+	case "diff":
+		return desiredDiff(e, args)
+	case "revert":
+		return desiredRevert(e, args)
+	case "pending":
+		return desiredPending(e, args)
+	case "apply-pending":
+		return desiredDecide(e, args, true)
+	case "reject-pending":
+		return desiredDecide(e, args, false)
 	default:
 		return fmt.Errorf("%w: unknown command %q", ErrUsage, strings.TrimSpace("desired "+sub))
 	}
