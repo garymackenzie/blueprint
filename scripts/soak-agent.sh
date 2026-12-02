@@ -95,7 +95,7 @@ kc() { kubectl --context "${ctx}" "$@"; }
 setup_node() {
   echo "--- installing the node agent (systemd units from deploy/systemd)"
   sudo install -m 0755 "${bin}/bp-agent" /usr/local/bin/bp-agent
-  sudo systemd-sysusers deploy/systemd/bp-agent.sysusers.conf
+  sudo systemd-sysusers "${PWD}/deploy/systemd/bp-agent.sysusers.conf" # older systemd wants an absolute path
   sudo install -m 0644 deploy/systemd/bp-agent-node.service deploy/systemd/bp-agent-priv.socket \
     deploy/systemd/bp-agent-priv@.service /etc/systemd/system/
   sudo install -d -m 0755 /etc/blueprint
