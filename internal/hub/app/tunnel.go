@@ -53,6 +53,9 @@ type tunnelServer struct {
 	srv      *http.Server
 	ln       net.Listener
 	relayLn  net.Listener // relayed agents' tunnels (ADR-0019), same TLS
+	// registration serves relays' registration streams in process (ADR-0022);
+	// nil when they are forwarded or not accepted.
+	registration *relayRegistration
 
 	observed *store.Observed
 	ingest   *ingest.Ingestor
@@ -161,7 +164,12 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 		Anchor: authority.Cert, Directory: agentDirectory{store: &store.Registrations{Pool: pool}},
 		Logger: log, Heartbeat: cfg.Tunnel.Heartbeat, Revalidate: cfg.Tunnel.Revalidate,
 		RelayMaxStreams: cfg.Tunnel.RelayMaxStreams, RelayMaxPending: cfg.Tunnel.RelayMaxPending,
+		RelayMaxRegistration: cfg.Tunnel.RelayMaxRegistration,
 	}
+	// hubTLS, not tlsCfg: a relayed registration must meet the certificate
+	// the agent checks for its registration URL, never the gateway's own.
+	var serveRegistration *relayRegistration
+	gcfg.Registration, serveRegistration = registrationBackend(cfg.Tunnel, hubTLS, log)
 	observed := &store.Observed{Pool: pool}
 	ing := &ingest.Ingestor{Store: observed, Log: log, Frames: ingest.NewFramesCounter()}
 	var bus *natsbus.Bus
@@ -228,7 +236,8 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 	log.InfoContext(ctx, "agent tunnel gateway listening", "addr", raw.Addr().String())
 	return &tunnelServer{
 		gw: gw, assigner: assigner, bus: bus, tools: tools, policies: policies, ln: tls.NewListener(raw, tlsCfg), relayLn: tls.NewListener(gw.RelayListener(), tlsCfg),
-		observed: observed, ingest: ing, workers: cfg.Tunnel.IngestWorkers, history: cfg.Tunnel.HistoryMonths,
+		registration: serveRegistration,
+		observed:     observed, ingest: ing, workers: cfg.Tunnel.IngestWorkers, history: cfg.Tunnel.HistoryMonths,
 		stale: 3 * cfg.Tunnel.Heartbeat, log: log,
 		staleAgents: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "bp_hub_stale_agents", Help: "Agents not heard from within three heartbeat intervals.",
@@ -247,8 +256,17 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 
 // run serves tunnels and re-validates them until ctx ends, then closes them.
 func (t *tunnelServer) run(ctx context.Context) error {
-	errc := make(chan error, 7)
+	errc := make(chan error, 8)
 	go func() { errc <- t.gw.Run(ctx) }()
+	if t.registration != nil {
+		go func() {
+			if err := t.registration.run(ctx); err != nil {
+				errc <- fmt.Errorf("relayed registration: %w", err)
+				return
+			}
+			errc <- nil
+		}()
+	}
 	go func() { errc <- t.assigner.Run(ctx) }()
 	toolsDone := make(chan struct{}) // the MCP client closes its sessions through the bus
 	go func() { defer close(toolsDone); _ = t.tools.Run(ctx) }()
