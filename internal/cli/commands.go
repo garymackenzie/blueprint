@@ -190,6 +190,7 @@ type registrationView struct {
 	Mode      string    `json:"mode"`
 	Identity  identity  `json:"identity"`
 	CreatedAt time.Time `json:"created_at"`
+	ViaRelay  string    `json:"via_relay"`
 	Facts     struct {
 		Serial   string   `json:"serial"`
 		Hostname string   `json:"hostname"`
@@ -219,12 +220,16 @@ func registrationsList(e env, args []string) error {
 		if hw == "" && len(r.Facts.MACs) > 0 {
 			hw = r.Facts.MACs[0]
 		}
+		via := r.ViaRelay
+		if via == "" {
+			via = "direct"
+		}
 		rows = append(rows, []string{
-			r.ID, r.Mode, r.Identity.String(), r.Facts.Hostname, hw,
+			r.ID, r.Mode, r.Identity.String(), r.Facts.Hostname, hw, via,
 			e.now().Sub(r.CreatedAt).Round(time.Minute).String(), r.Reason,
 		})
 	}
-	return table(e.out, "ID\tMODE\tIDENTITY (SUGGESTED)\tHOSTNAME\tSERIAL/MAC\tAGE\tREASON", rows)
+	return table(e.out, "ID\tMODE\tIDENTITY (SUGGESTED)\tHOSTNAME\tSERIAL/MAC\tVIA\tAGE\tREASON", rows)
 }
 
 func registrationsDecide(e env, args []string, approve bool) error {
