@@ -106,8 +106,8 @@ func (b *builder) csi(drivers map[string]*desired.CSIDriver) {
 	}
 }
 
-// apps turns the operators or workloads section into HelmChart and
-// namespace items in that section's layer.
+// apps turns the operators or workloads section into HelmChart, manifest
+// and namespace items in that section's layer.
 func (b *builder) apps(section string, a *desired.Apps) {
 	if a == nil {
 		return
@@ -115,6 +115,9 @@ func (b *builder) apps(section string, a *desired.Apps) {
 	layer, base := desired.SectionLayer(section), desired.Path{section}
 	for _, release := range sortedKeys(a.Charts) {
 		b.chart(layer, base.Child("charts").Child(release), release, a.Charts[release])
+	}
+	for _, id := range sortedKeys(a.Manifests) {
+		b.manifest(layer, base.Child("manifests").Child(id), a.Manifests[id])
 	}
 	for _, ns := range sortedKeys(a.Namespaces) {
 		b.add(b.item(Key{Kind: "Namespace", Name: ns}, layer, base.Child("namespaces").Child(ns)))
