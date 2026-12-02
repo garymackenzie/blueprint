@@ -79,6 +79,12 @@ Desired state (ADR-0020, ADR-0021; local files, no hub):
          [--cluster C] [--label k=v]...       which file set each value (--label: the
                                             site's labels, for group selectors)
 
+Desired-state revisions on the hub (ADR-0023):
+  bp desired push DIR -m MESSAGE            validate, show the changes, create a revision
+         [--parent N] [--dry-run]             (operator; parent: what bp desired pull saved)
+  bp desired pull --fleet F DIR             write a revision's files (default: the head)
+         [--revision N]
+
 Other:
   bp version
 
