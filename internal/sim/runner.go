@@ -221,6 +221,7 @@ func (r *Runner) WriteMetrics(w io.Writer) error {
 	}
 	if ts, ok := r.sink.(*TunnelSink); ok {
 		fmt.Fprintf(b, "# TYPE bp_sim_tunnels_connected gauge\nbp_sim_tunnels_connected %d\n", ts.Connected())
+		fmt.Fprintf(b, "# TYPE bp_sim_tunnels_relayed gauge\nbp_sim_tunnels_relayed %d\n", ts.Relayed())
 		fmt.Fprintf(b, "# TYPE bp_sim_frames_sent_total counter\nbp_sim_frames_sent_total %d\n", ts.Sent())
 		fmt.Fprintf(b, "# TYPE bp_sim_frames_dropped_total counter\nbp_sim_frames_dropped_total %d\n", ts.Dropped())
 	}

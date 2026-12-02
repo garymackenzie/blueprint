@@ -180,11 +180,11 @@ func TestTickAndDriftChangeStateAndGeneration(t *testing.T) {
 		t.Fatal("node agents have no pods to churn")
 	}
 
-	df, err := node.Drift(agentv1.Layer_LAYER_OS, "Sysctl", "", "kernel", func(m map[string]any) { m["vm.swappiness"] = "60" })
+	df, err := node.Drift(agentv1.Layer_LAYER_OS, "Sysctl", "", "vm.swappiness", func(m map[string]any) { m["live"] = "60" })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(df.GetDelta().GetChanges()[0].GetResource().GetJson()), `"vm.swappiness":"60"`) {
+	if !strings.Contains(string(df.GetDelta().GetChanges()[0].GetResource().GetJson()), `"live":"60"`) {
 		t.Fatalf("drift not applied: %s", df.GetDelta().GetChanges()[0].GetResource().GetJson())
 	}
 	if _, err := node.Drift(agentv1.Layer_LAYER_OS, "Sysctl", "", "missing", func(map[string]any) {}); err == nil {

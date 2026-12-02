@@ -38,6 +38,9 @@ type fakeHub struct {
 	serials  []string
 	live     *websocket.Conn
 	refuse   bool // answer 503 to relay tunnels
+	trust    agentv1.RelayTrust
+	vouches  []*relayv1.Vouch
+	revoke   bool // close vouched streams as revoked at Hello
 }
 
 func newFakeHub(t *testing.T) *fakeHub {
@@ -148,7 +151,7 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 	if send(ctx, &relayv1.RelayFrame{Body: &relayv1.RelayFrame_HelloAck{HelloAck: &relayv1.RelayHelloAck{
 		ProtocolVersion: protocol.RelayID, SessionId: "s", InitialWindow: 8 << 10, MaxStreams: 16,
-		HeartbeatInterval: durationpb.New(time.Second), Trust: agentv1.RelayTrust_RELAY_TRUST_BLIND,
+		HeartbeatInterval: durationpb.New(time.Second), Trust: h.trustGranted(),
 	}}}) != nil {
 		return
 	}
@@ -159,6 +162,10 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 			s, err := mux.Accept(context.WithoutCancel(ctx))
 			if err != nil {
 				return
+			}
+			if s.OpenFrame().GetVouch() != nil {
+				go h.vouched(s)
+				continue
 			}
 			go func() { _, _ = io.Copy(s, s); _ = s.Close() }()
 		}
@@ -194,4 +201,50 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+func (h *fakeHub) trustGranted() agentv1.RelayTrust {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.trust == agentv1.RelayTrust_RELAY_TRUST_UNSPECIFIED {
+		return agentv1.RelayTrust_RELAY_TRUST_BLIND
+	}
+	return h.trust
+}
+
+// vouched plays the hub for a vouched stream: HelloAck to Hello (or a
+// revocation), then every frame echoed back.
+func (h *fakeHub) vouched(s *relaymux.Stream) {
+	h.mu.Lock()
+	h.vouches = append(h.vouches, s.OpenFrame().GetVouch())
+	revoke := h.revoke
+	h.mu.Unlock()
+	for {
+		msg, err := relaymux.ReadFrame(s, 4<<20)
+		if err != nil {
+			return
+		}
+		f := &agentv1.Frame{}
+		if proto.Unmarshal(msg, f) != nil {
+			return
+		}
+		if f.GetHello() == nil {
+			_ = relaymux.WriteFrame(s, msg)
+			continue
+		}
+		if revoke {
+			_ = s.CloseWith(relayv1.Close_CODE_REVOKED, "agent revoked")
+			return
+		}
+		ack, _ := proto.Marshal(&agentv1.Frame{Seq: 1, Origin: f.GetOrigin(), Body: &agentv1.Frame_HelloAck{HelloAck: &agentv1.HelloAck{
+			ProtocolVersion: protocol.ID, SessionId: "v1", HeartbeatInterval: durationpb.New(time.Second),
+		}}})
+		_ = relaymux.WriteFrame(s, ack)
+	}
+}
+
+func (h *fakeHub) vouchList() []*relayv1.Vouch {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]*relayv1.Vouch(nil), h.vouches...)
 }
