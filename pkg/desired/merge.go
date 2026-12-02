@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -146,31 +145,25 @@ type resolver struct {
 	rank    map[*Doc]int // position in the chain: higher is more specific
 	locks   []lock
 	probs   ValidationErrors
+	idx     *index
 }
 
 // Chain returns the documents that apply to t, most general first:
 // Global, the matching Groups by ascending priority (then name), the Site,
 // then the Cluster. Groups of equal priority share a step.
 func (s *Set) Chain(t Target) [][]*Doc {
-	var global, site, cluster []*Doc
+	x := s.index()
+	global, site := x.global, x.sites[t.Site]
+	var cluster []*Doc
+	if t.Cluster != "" {
+		cluster = x.clusters[[2]string{t.Site, t.Cluster}]
+	}
 	var groups []*Doc
-	for i := range s.Docs {
-		d := &s.Docs[i]
-		switch {
-		case d.Kind == KindGlobal:
-			global = append(global, d)
-		case d.Kind == KindGroup && d.Selector != nil && d.Selector.Matches(t.SiteLabels):
-			groups = append(groups, d)
-		case d.Kind == KindSite && d.Metadata.Name == t.Site:
-			site = append(site, d)
-		case d.Kind == KindCluster && t.Cluster != "" && d.Metadata.Site == t.Site && d.Metadata.Name == t.Cluster:
-			cluster = append(cluster, d)
+	for _, g := range x.groups {
+		if g.Selector.Matches(t.SiteLabels) {
+			groups = append(groups, g)
 		}
 	}
-	sort.Slice(groups, func(i, j int) bool {
-		a, b := groups[i], groups[j]
-		return a.Priority < b.Priority || a.Priority == b.Priority && a.Metadata.Name < b.Metadata.Name
-	})
 	var steps [][]*Doc
 	if len(global) > 0 {
 		steps = append(steps, global)
@@ -196,18 +189,19 @@ func (s *Set) Chain(t Target) [][]*Doc {
 // stop lower scopes, and equal-priority groups that disagree are an error.
 // The set should have passed NewSet.
 func (s *Set) Resolve(t Target) (*Effective, ValidationErrors) {
-	r := &resolver{result: map[string]any{}, explain: map[string]*Doc{}, rank: map[*Doc]int{}}
+	x := s.index()
+	r := &resolver{result: map[string]any{}, explain: map[string]*Doc{}, rank: map[*Doc]int{}, idx: x}
 	eff := &Effective{Fleet: s.Fleet, Site: t.Site, Cluster: t.Cluster, Explain: map[string]ScopeRef{}}
 	for _, step := range s.Chain(t) {
 		trees := make([]map[string]any, len(step))
 		for i, d := range step {
-			trees[i] = tree(d)
+			trees[i] = x.trees[d]
 			r.rank[d] = len(r.rank)
 			eff.Scopes = append(eff.Scopes, scopeName(d))
 		}
-		r.conflicts(step, trees)
-		for i, d := range step {
-			r.checkLocks(d, trees[i])
+		r.conflicts(step)
+		for _, d := range step {
+			r.checkLocks(d)
 		}
 		for i, d := range step {
 			r.merge(r.result, trees[i], nil, d)
@@ -244,10 +238,10 @@ func fileOf(d *Doc) string {
 
 // conflicts reports equal-priority groups that set the same path
 // differently, once per pair.
-func (r *resolver) conflicts(step []*Doc, trees []map[string]any) {
-	ls := make([][]leaf, len(trees))
-	for i, t := range trees {
-		ls[i] = leaves(t, nil, nil)
+func (r *resolver) conflicts(step []*Doc) {
+	ls := make([][]leaf, len(step))
+	for i, d := range step {
+		ls[i] = r.idx.leaves[d]
 	}
 	for i := range step {
 		for j := i + 1; j < len(step); j++ {
@@ -286,8 +280,8 @@ func shorter(a, b Path) Path {
 
 // checkLocks reports what d sets or removes under, at or above a lock
 // from a more general scope, once per lock.
-func (r *resolver) checkLocks(d *Doc, t map[string]any) {
-	ls := leaves(t, nil, nil)
+func (r *resolver) checkLocks(d *Doc) {
+	ls := r.idx.leaves[d]
 	for _, l := range r.locks {
 		for _, lf := range ls {
 			if lf.value != "{}" && overlap(lf.path, l.path) {
@@ -323,17 +317,8 @@ func (r *resolver) addLocks(d *Doc) {
 }
 
 func exists(t map[string]any, p Path) bool {
-	var cur any = t
-	for _, seg := range p {
-		m, ok := cur.(map[string]any)
-		if !ok {
-			return false
-		}
-		if cur, ok = m[seg]; !ok {
-			return false
-		}
-	}
-	return true
+	_, ok := lookup(t, p)
+	return ok
 }
 
 // merge merges src (from document d) into dst at path p.

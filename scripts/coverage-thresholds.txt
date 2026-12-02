@@ -26,6 +26,7 @@ internal/sim                           85     db
 pkg/desired                            85
 internal/hub/drift                     90
 internal/hub/invariants                90
+internal/hub/render                    90
 internal/hub/fingerprint               90
 internal/hub/policy                    90
 internal/hub/risk                      90
@@ -35,6 +36,7 @@ internal/agent/envelope                90
 internal/agent/policy                  90
 internal/agent/tunnel                  75
 internal/agent/relay                   85
+internal/agent/elect                   85
 internal/agent/observe                 90
 internal/agent/observe/k8s             85
 internal/agent/osinv                   90
@@ -49,5 +51,6 @@ internal/agent/tools                   90
 internal/hub/rbac                      90
 internal/hub/inventory                 90
 internal/hub/gateway                   75
+internal/hub/relays                     90
 # Default for any other package that has tests:
 *                                      60

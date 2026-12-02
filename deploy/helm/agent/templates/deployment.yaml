@@ -12,10 +12,14 @@ metadata:
   labels:
     {{- include "agent.labels" . | nindent 4 }}
 spec:
-  # One active agent per cluster; leader election for HA arrives with the relay (#22).
-  replicas: 1
+  # Extra replicas are warm standbys: a Lease picks the one that connects (ADR-0019).
+  replicas: {{ .Values.replicaCount }}
   strategy:
+    {{- if and .Values.leaderElection.enabled (gt (int .Values.replicaCount) 1) }}
+    type: RollingUpdate
+    {{- else }}
     type: Recreate
+    {{- end }}
   selector:
     matchLabels:
       {{- include "agent.selectorLabels" . | nindent 6 }}
@@ -86,6 +90,35 @@ spec:
             - name: BP_ALLOW_INSECURE_HUB
               value: "true"
             {{- end }}
+            - name: BP_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: BP_POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: BP_POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            {{- if .Values.leaderElection.enabled }}
+            - name: BP_LEADER_ELECTION
+              value: "true"
+            - name: BP_LEASE_NAME
+              value: {{ .Values.leaderElection.leaseName | quote }}
+            {{- end }}
+            {{- if .Values.relay.enabled }}
+            - name: BP_RELAY_LISTEN
+              value: ":{{ .Values.relay.port }}"
+            - name: BP_RELAY_ADVERTISE
+              value: {{ if .Values.relay.advertise }}{{ join "," .Values.relay.advertise | quote }}{{ else }}"$(BP_POD_IP):{{ .Values.relay.port }}"{{ end }}
+            - name: BP_RELAY_MAX_STREAMS
+              value: {{ .Values.relay.maxStreams | quote }}
+            {{- else }}
+            - name: BP_RELAY_ELIGIBLE
+              value: "false"
+            {{- end }}
             - name: BP_HTTP_ADDR
               value: ":{{ .Values.metricsPort }}"
             - name: BP_LOG_LEVEL
@@ -96,6 +129,11 @@ spec:
             - name: metrics
               containerPort: {{ .Values.metricsPort }}
               protocol: TCP
+            {{- if .Values.relay.enabled }}
+            - name: relay
+              containerPort: {{ .Values.relay.port }}
+              protocol: TCP
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz

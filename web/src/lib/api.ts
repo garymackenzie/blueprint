@@ -53,10 +53,30 @@ export interface Agent {
   syncing: boolean;
   resync_reason?: string;
   resources: number;
+  // How the agent last reached the hub (ADR-0019), and through which relay.
+  path?: AgentPathKind;
+  via?: SiteAgentRef;
+}
+
+export type AgentPathKind = "direct" | "relayed" | "vouched";
+
+export interface SiteAgentRef {
+  cluster?: string;
+  node?: string;
+}
+
+export interface SiteRelay {
+  agent?: SiteAgentRef;
+  mode?: "cluster" | "node";
+  trust: "blind" | "trusted";
+  epoch: number;
+  since: string;
+  lost?: boolean;
 }
 
 export interface SiteDetail extends Site {
   agent_list: Agent[];
+  relay?: SiteRelay;
 }
 
 export interface Resource {
