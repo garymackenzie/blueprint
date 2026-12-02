@@ -50,6 +50,7 @@ func relayDefaults(cfg *Config) {
 	if cfg.RelayPerSite <= 0 {
 		cfg.RelayPerSite = 2
 	}
+	registrationDefaults(cfg)
 }
 
 // relayTunnel is one site relay's tunnel, carrying its site's agents as
@@ -65,8 +66,10 @@ type relayTunnel struct {
 	sendMu   sync.Mutex
 	lastRead atomic.Int64 // unix nanoseconds
 	pending  atomic.Int32 // streams accepted but not yet authenticated tunnels
-	trust    atomic.Int32 // agentv1.RelayTrust granted to this relay
-	evicted  bool         // closing to make room at its site (guarded by Gateway.mu)
+	// registering counts open registration streams (ADR-0022).
+	registering atomic.Int32
+	trust       atomic.Int32 // agentv1.RelayTrust granted to this relay
+	evicted     bool         // closing to make room at its site (guarded by Gateway.mu)
 }
 
 func (rt *relayTunnel) send(ctx context.Context, f *relayv1.RelayFrame) error {
@@ -309,6 +312,7 @@ func (g *Gateway) relayHandshake(ctx context.Context, rt *relayTunnel) error {
 		MaxStreams:        uint32(g.cfg.RelayMaxStreams), //nolint:gosec // a small configured limit
 		HeartbeatInterval: durationpb.New(g.cfg.Heartbeat),
 		Trust:             trust,
+		Registration:      g.cfg.Registration != nil,
 	}}})
 }
 
@@ -438,6 +442,9 @@ func (g *Gateway) deliverRelay(rt *relayTunnel, f *relayv1.RelayFrame) error {
 	if open := f.GetOpen(); open != nil && open.GetVouch() != nil && rt.info.Mode != agentv1.AgentMode_AGENT_MODE_CLUSTER {
 		return fmt.Errorf("%w: only a cluster agent relay may vouch", errViolation)
 	}
+	if open := f.GetOpen(); open != nil && open.GetVouch() != nil && open.GetPurpose() == relayv1.StreamPurpose_STREAM_PURPOSE_REGISTRATION {
+		return fmt.Errorf("%w: a registration stream can't be vouched for", errViolation)
+	}
 	if err := rt.mux.Deliver(f); err != nil {
 		return fmt.Errorf("%w: %w", errViolation, err)
 	}
@@ -447,12 +454,25 @@ func (g *Gateway) deliverRelay(rt *relayTunnel, f *relayv1.RelayFrame) error {
 // acceptStreams hands each new stream to the tunnel server, within the
 // relay's limits.
 func (g *Gateway) acceptStreams(ctx context.Context, rt *relayTunnel) {
-	var vouched sync.WaitGroup
+	var vouched sync.WaitGroup // vouched and registration streams
 	defer vouched.Wait()
 	for {
 		s, err := rt.mux.Accept(ctx)
 		if err != nil {
 			return
+		}
+		switch s.OpenFrame().GetPurpose() {
+		case relayv1.StreamPurpose_STREAM_PURPOSE_TUNNEL_UNSPECIFIED:
+		case relayv1.StreamPurpose_STREAM_PURPOSE_REGISTRATION:
+			vouched.Add(1)
+			go func() { // owned by acceptStreams, which waits; ends with the stream or tunnel
+				defer vouched.Done()
+				g.serveRegistration(ctx, rt, s)
+			}()
+			continue
+		default:
+			_ = s.CloseWith(relayv1.Close_CODE_REFUSED, "unknown stream purpose")
+			continue
 		}
 		if int(rt.pending.Load()) >= g.cfg.RelayMaxPending {
 			_ = s.CloseWith(relayv1.Close_CODE_REFUSED, "too many streams in their handshake")
