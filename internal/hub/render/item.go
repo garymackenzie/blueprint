@@ -145,7 +145,9 @@ func (it *Item) sortKey() string {
 // same effective state always gives the same items (ADR-0024).
 func Items(eff *desired.Effective) []Item {
 	b := newBuilder(eff)
+	b.firmware(eff.Spec.Firmware)
 	b.os(eff.Spec.OS)
+	b.kubernetes(eff.Spec.Kubernetes)
 	slices.SortFunc(b.items, func(x, y Item) int { return strings.Compare(x.sortKey(), y.sortKey()) })
 	return b.items
 }
