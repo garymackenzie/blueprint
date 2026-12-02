@@ -1,0 +1,18 @@
+{
+  "id": {
+    "fleet": "lab",
+    "site": "site-bad",
+    "cluster": "c1"
+  },
+  "status": "invalid",
+  "digest": "58c47ced7c5f9ede347eb030ede1e8a15da236aec8b91cfa5bf76484d27779de",
+  "problems": [
+    {
+      "file": "sites/site-bad.yaml",
+      "line": 6,
+      "col": 27,
+      "path": "os.sysctls[net.ipv4.ip_forward].value",
+      "msg": "locked by global.yaml:7 (os.sysctls[net.ipv4.ip_forward])"
+    }
+  ]
+}

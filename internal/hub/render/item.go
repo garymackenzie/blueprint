@@ -150,8 +150,10 @@ func (it *Item) sortKey() string {
 // entries that give no item because nothing reports them, both sorted, so
 // the same effective state always gives the same result (ADR-0024).
 func Items(eff *desired.Effective) ([]Item, []Unchecked) {
-	b := newBuilder(eff)
-	s := &eff.Spec
+	return newBuilder(eff).build(&eff.Spec)
+}
+
+func (b *builder) build(s *desired.Spec) ([]Item, []Unchecked) {
 	b.firmware(s.Firmware)
 	b.os(s.OS)
 	b.kubernetes(s.Kubernetes)
