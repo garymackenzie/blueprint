@@ -1,0 +1,16 @@
+{
+  "Id": "10",
+  "Name": "HPE 960GB SATA 6G Mixed Use SSD",
+  "Version": "HPG3",
+  "Updateable": true,
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "Oem": {
+    "Hpe": {
+      "DeviceContext": "Slot 3 Port 1 Box 1 Bay 1"
+    }
+  },
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/10"
+}

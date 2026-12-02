@@ -1,0 +1,12 @@
+{
+  "Id": "Installed-103108-52.26.0-5179__RAID.SL.1-1",
+  "Name": "PERC H755 Front",
+  "Version": "52.26.0-5179",
+  "Updateable": true,
+  "SoftwareId": "103108",
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/Installed-103108-52.26.0-5179__RAID.SL.1-1"
+}

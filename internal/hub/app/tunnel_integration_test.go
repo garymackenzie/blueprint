@@ -463,11 +463,22 @@ func TestAgentTunnelClientEndToEnd(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("no renewal")
 	}
-	// The old key is now retired at the hub, so being connected again means
-	// the client reconnected with the renewed certificate.
+	// The old key is now retired at the hub: re-validation closes any tunnel
+	// still using it, and the client reconnects with the renewed certificate.
+	// Connected can briefly report the old tunnel just as it is being
+	// closed, so a send can fail with a closed connection: retry until one
+	// goes out on the reconnected tunnel.
 	time.Sleep(500 * time.Millisecond) // past a re-validation of any old tunnel
-	waitUntil("tunnel up with the renewed certificate", tun.Connected)
-	if err = tun.Send(ctx, &agentv1.Frame{Body: &agentv1.Frame_Ack{Ack: &agentv1.Ack{Seq: 1}}}); err != nil {
-		t.Fatalf("send over renewed tunnel: %v", err)
+	end := time.Now().Add(20 * time.Second)
+	for {
+		waitUntil("tunnel up with the renewed certificate", tun.Connected)
+		err = tun.Send(ctx, &agentv1.Frame{Body: &agentv1.Frame_Ack{Ack: &agentv1.Ack{Seq: 1}}})
+		if err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("send over renewed tunnel: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
