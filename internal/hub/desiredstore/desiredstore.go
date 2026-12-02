@@ -119,6 +119,7 @@ const (
 	ActionPush          = "push"
 	ActionRevert        = "revert"
 	ActionImport        = "import"
+	ActionHoldPending   = "hold-pending"
 	ActionApplyPending  = "apply-pending"
 	ActionRejectPending = "reject-pending"
 	ActionSupersede     = "supersede-pending"
