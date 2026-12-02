@@ -1,0 +1,16 @@
+{
+  "Id": "8",
+  "Name": "HPE Ethernet 10/25Gb 2-port SFP28 BCM57414 OCP3 Adapter",
+  "Version": "228.1.111.0",
+  "Updateable": true,
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "Oem": {
+    "Hpe": {
+      "DeviceContext": "OCP 3.0 Slot 10"
+    }
+  },
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/8"
+}
