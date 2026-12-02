@@ -1,0 +1,12 @@
+{
+  "Id": "Installed-0-00.1D.7D__PSU.Slot.1",
+  "Name": "PWR SPLY,800W,RDNT,LTON",
+  "Version": "00.1D.7D",
+  "Updateable": true,
+  "SoftwareId": "0",
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/Installed-0-00.1D.7D__PSU.Slot.1"
+}

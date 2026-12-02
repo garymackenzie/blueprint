@@ -1,0 +1,16 @@
+{
+  "Id": "5",
+  "Name": "Power Management Controller FW Bootloader",
+  "Version": "1.1",
+  "Updateable": true,
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "Oem": {
+    "Hpe": {
+      "DeviceContext": "System Board"
+    }
+  },
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/5"
+}

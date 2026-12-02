@@ -1,0 +1,17 @@
+{
+  "Id": "Settings",
+  "Attributes": {
+    "AdminEmail": "ops@example.com",
+    "AdminName": "Ops",
+    "BootMode": "Uefi",
+    "IntelProcVtd": "Enabled",
+    "PowerRegulator": "DynamicPowerSavings",
+    "ProcHyperthreading": "Enabled",
+    "ProcVirtualization": "Enabled",
+    "SecureBootStatus": "Enabled",
+    "ServerAssetTag": "STORE-0042",
+    "Sriov": "Enabled",
+    "WorkloadProfile": "Virtualization-MaxPerformance"
+  },
+  "@odata.id": "/redfish/v1/Systems/1/Bios/Settings"
+}

@@ -60,6 +60,7 @@ The project owner also decided that which tools are exposed must be controlled f
 
 ### Hub: client and routing (#21 PR 2)
 
+- **No repeated calls:** if a session closes while a call is in flight, the hub opens a new session and tries again only when the call never left this replica; a call the agent may have received is reported as failed, never sent twice (ADR-0018).
 - **Opening a session:** a call can start on any replica. That replica opens a stream and publishes its frames to `bp.agent.to.<identity>`, which already reaches the replica holding the tunnel (ADR-0009).
 - **Replies:** the holding replica publishes the agent's MCP frames on `bp.mcp.reply.<stream_id>`, with the agent's **verified identity in a header**. The caller listens on that subject and drops any reply whose identity isn't the agent it called, so an agent can't answer in another agent's stream.
 - **Session reuse:** the hub keeps an open session per agent while it is in use, and opens a new one after the agent reconnects or ends the stream.

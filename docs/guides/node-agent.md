@@ -79,6 +79,64 @@ A tiny helper reads those for it:
 
 Without the helper, everything else still works, and those sections show as **unavailable**, with the reason, in the `OSRelease` details. To run without it: don't enable `bp-agent-priv.socket`, or set `BP_PRIV_SOCKET=` (empty).
 
+## Firmware on HPE and Dell servers
+
+On a server with a BMC (HPE iLO 5/6, Dell iDRAC 9/10), the agent also reports the **firmware layer**: every firmware version the BMC knows (BIOS, BMC, network cards, RAID, drives, power supplies, CPLD), and the BIOS settings that matter (Secure Boot, virtualisation, power profile, and whether a change is waiting for a reboot). It reads them every 6 hours through the server's private link to its BMC, the Redfish Host Interface, so no management network is needed. The design is in [ADR-0017](../adr/0017-firmware-inventory-via-redfish-host-interface.md).
+
+Another tiny helper does it, the same way as the privileged helper:
+- **It holds the BMC account, and only it.** The agent never sees the password, and the hub never gets it.
+- **It can only reach the BMC's private link**, and it can't change anything on the machine.
+
+To set it up on a server:
+
+1. On the BMC, create a user with the **read-only** role (iLO: "Login" privilege only; iDRAC: "Read Only").
+2. Give it to the helper as a systemd credential, either plain:
+
+   ```bash
+   sudo install -d -m 0700 /etc/credstore
+   printf '%s:%s' blueprint-ro 'the-password' | sudo install -m 0600 /dev/stdin /etc/credstore/bp-agent.bmc
+   ```
+
+   or encrypted, sealed to the machine's TPM where it has one:
+
+   ```bash
+   sudo install -d -m 0700 /etc/credstore.encrypted
+   printf '%s:%s' blueprint-ro 'the-password' | sudo systemd-creds encrypt --name=bp-agent.bmc - /etc/credstore.encrypted/bp-agent.bmc
+   ```
+
+3. Install and enable the helper, and the link helper that switches on the private link if nothing else does:
+
+   ```bash
+   sudo install -m 0644 deploy/systemd/bp-agent-bmc.socket 'deploy/systemd/bp-agent-bmc@.service' \
+     deploy/systemd/bp-agent-bmc-link.socket 'deploy/systemd/bp-agent-bmc-link@.service' /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now bp-agent-bmc.socket bp-agent-bmc-link.socket
+   ```
+
+**The private link.** The BMC appears to the operating system as an extra network card (iDRAC's USB NIC, iLO's virtual NIC). If nothing has set it up, the link helper does, and touches nothing else:
+- It works only on the card the server's SMBIOS table names, and only if that card has no address on the BMC's subnet yet.
+- If NetworkManager, wicked or systemd-networkd looks after that card, it leaves it alone and says so (`host-interface-managed-elsewhere`). Give the card a connection there instead (on SL Micro, NetworkManager usually takes it and gets an address from the BMC by itself).
+- It adds one address on the BMC's subnet (the one SMBIOS gives, a fixed link-local address, or one from the BMC's DHCP server), no other routes, and never changes the default route.
+- `BP_BMC_CONFIGURE_LINK=off` turns it off.
+
+**What the firmware layer shows** (`FirmwareStatus` in the agent's resources):
+
+| State | Reason | Meaning |
+|---|---|---|
+| available | | Read; the components and BIOS settings are listed |
+| not available | `no-bmc` | The machine has no BMC (a Raspberry Pi, a VM). Nothing to do |
+| not available | `helper-not-installed` | Install the helper (step 3) |
+| not available | `no-credentials` | Add the BMC account (step 2) |
+| not available | `disabled` | `BP_BMC_ACCESS=off`, or `BP_BMC_SOCKET` is empty |
+| degraded | `auth-failed` | The BMC refused the account; the last components are kept |
+| degraded | `host-interface-managed-elsewhere` | Another network manager looks after the BMC's card and it has no address on the BMC's subnet: configure it there |
+| degraded | `host-interface-config-failed` | The link helper couldn't set up the card; the `link` field says why |
+| degraded | `host-interface-down` | The BMC's private link isn't reachable: turn on the Host Interface (iLO: "Virtual NIC"; iDRAC: "OS to iDRAC Pass-through", USB NIC) |
+| degraded | `tls-verify-failed` | The certificate didn't match `BP_BMC_TLS_PIN` or `BP_BMC_CA_FILE` |
+| degraded | `bmc-error` | The BMC answered with an error or was busy; tried again next time |
+
+`sudo bp-agent inventory --firmware` asks the helper and prints the report.
+
 ## See what a machine would report
 
 `bp-agent inventory` prints the inventory as JSON, with no hub needed. It's useful when setting up a new kind of machine:
@@ -120,6 +178,13 @@ All go in `/etc/blueprint/agent.env`:
 | `BP_INVENTORY_INTERVAL` | `5m` | How often to read the OS (at least `1m`) |
 | `BP_MANAGED_PATHS` | k3s/RKE2 config and registries, sysctl, modules-load, local units, chrony | Files reported by fingerprint, for example `/etc/chrony.conf,/etc/sysctl.d/*.conf` |
 | `BP_PRIV_SOCKET` | `/run/bp-agent-priv.sock` | The helper's socket; empty turns the helper off |
+| `BP_FIRMWARE_INTERVAL` | `6h` | How often to read the firmware (at least `10m`) |
+| `BP_BMC_SOCKET` | `/run/bp-agent-bmc.sock` | The BMC helper's socket; empty turns firmware inventory off |
+| `BP_BMC_LINK_SOCKET` | `/run/bp-agent-bmc-link.sock` | The link helper's socket; empty turns it off |
+| `BP_BMC_CONFIGURE_LINK` | `auto` | `off` stops the link helper from configuring the BMC's private link |
+| `BP_BMC_ACCESS` | `auto` | `auto` or `host-interface` (the Redfish Host Interface), `relay` (not yet: P6), `off` |
+| `BP_BMC_ENDPOINT` | from SMBIOS | The BMC's Redfish address, if the server's SMBIOS table is wrong, e.g. `https://169.254.1.1` |
+| `BP_BMC_CA_FILE`, `BP_BMC_TLS_PIN` | | Verify the BMC's certificate against a CA, or its public key's SHA-256; required for an endpoint outside the Host Interface |
 | `BP_MCP_NEVER_ALLOW_WRITE` | `false` | Site lock: keep read-write tools off whatever the hub's tool policy says ([ADR-0016](../adr/0016-mcp-tools-over-the-tunnel.md)) |
 | `BP_RELAY_MODE` | `auto` | `auto`: reach the hub through the site relay when there is one; `direct`: always connect to the hub ([ADR-0019](../adr/0019-site-relay.md)) |
 | `BP_RELAY_ADDR` | | Relay addresses (`host:port`, comma-separated), tried before the one the hub names |
