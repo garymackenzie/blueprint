@@ -1,0 +1,23 @@
+# BMC helper for the Blueprint node agent (ADR-0017): reads the server's
+# firmware inventory from its BMC over the Redfish Host Interface. Install to
+# /etc/systemd/system/ with bp-agent-bmc@.service on HPE and Dell servers and
+# enable:
+#   systemctl enable --now bp-agent-bmc.socket
+# Without it the agent reports the firmware layer as "not available".
+[Unit]
+Description=Blueprint node agent BMC helper socket
+Documentation=https://github.com/garymackenzie/blueprint
+
+[Socket]
+ListenStream=/run/bp-agent-bmc.sock
+# Only the agent's group may connect.
+SocketUser=root
+SocketGroup=bp-agent
+SocketMode=0660
+# One short-lived helper per request.
+Accept=yes
+MaxConnections=2
+MaxConnectionsPerSource=1
+
+[Install]
+WantedBy=sockets.target

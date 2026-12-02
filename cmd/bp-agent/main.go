@@ -19,6 +19,7 @@ import (
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/app"
+	"github.com/garymackenzie/blueprint/internal/agent/bmc"
 	"github.com/garymackenzie/blueprint/internal/agent/config"
 	"github.com/garymackenzie/blueprint/internal/agent/priv"
 	"github.com/garymackenzie/blueprint/internal/logging"
@@ -32,6 +33,7 @@ commands:
   cluster   run the cluster agent (Deployment in Kubernetes)
   inventory print this host's OS inventory (what the node agent reports) as JSON
   priv      privileged helper for the node agent (run by systemd, not by hand)
+  bmc       BMC helper for the node agent: firmware inventory over Redfish (run by systemd)
   version   print version and exit
 
 Run "bp-agent <command> --help" for flags.`
@@ -68,6 +70,14 @@ func run(args []string) int {
 		// on bp-agent-priv.socket with the connection as stdout.
 		if err := app.ServePrivileged(context.Background(), os.Stdout, os.Getenv); err != nil {
 			fmt.Fprintln(os.Stderr, "bp-agent priv:", err)
+			return 1
+		}
+		return 0
+	case "bmc":
+		// The BMC helper (ADR-0017), started by systemd per connection on
+		// bp-agent-bmc.socket with the connection as stdout.
+		if err := bmc.Serve(context.Background(), os.Stdout, bmc.Sources{Root: os.DirFS("/"), Getenv: os.Getenv}); err != nil {
+			fmt.Fprintln(os.Stderr, "bp-agent bmc:", err)
 			return 1
 		}
 		return 0
