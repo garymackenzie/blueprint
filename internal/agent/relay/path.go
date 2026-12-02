@@ -3,6 +3,8 @@ package relay
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,6 +17,7 @@ import (
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	relayv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/relay/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/tunnel"
+	"github.com/garymackenzie/blueprint/internal/pki"
 )
 
 // Path timings (ADR-0019 §6).
@@ -54,13 +57,22 @@ type Path struct {
 	Configured []string
 	// Direct turns the relay off (BP_RELAY_MODE=direct).
 	Direct bool
+	// BlindOnly refuses trusted relays (BP_RELAY_TRUST=never): this agent
+	// is never vouched for, only carried end to end.
+	BlindOnly bool
 	// Claimed is the identity sent in the preamble, for the relay's logs.
 	Claimed *agentv1.Identity
 	// ProbeInterval is how often a direct agent probes the relay (default 1m).
 	ProbeInterval time.Duration
+	// MinDirect is how long an agent that fell back stays direct at least
+	// (default 2m).
+	MinDirect time.Duration
 	// Reconnect makes the tunnel reconnect now (tunnel.Client.Reconnect).
 	Reconnect func()
-	Log       *slog.Logger
+	// Discover, if set, finds relays when none is configured or named by
+	// the hub (mDNS, Discoverer.Find). Its answers are hints like any other.
+	Discover func(ctx context.Context) []string
+	Log      *slog.Logger
 
 	// Replaceable in tests.
 	Now    func() time.Time
@@ -85,6 +97,9 @@ func (p *Path) init() {
 	p.once.Do(func() {
 		if p.ProbeInterval <= 0 {
 			p.ProbeInterval = DefaultProbeInterval
+		}
+		if p.MinDirect <= 0 {
+			p.MinDirect = minDirect
 		}
 		if p.Log == nil {
 			p.Log = slog.New(slog.DiscardHandler)
@@ -177,36 +192,48 @@ func (p *Path) DialContext(ctx context.Context, network, addr string) (net.Conn,
 	local, ready := p.local, p.localReady
 	addrs, down, fails := p.addresses(), p.down, p.fails
 	p.mu.Unlock()
-
 	if !p.Direct && local != nil && ready != nil && ready() {
 		if c, err := local(ctx, network, addr); err == nil {
 			p.setVia(RouteLocal)
 			return c, nil
 		}
 	}
-	if !p.Direct && local == nil && !down && len(addrs) > 0 {
-		for try := 0; try < 2; try++ {
-			if try > 0 || fails > 0 {
-				if err := p.Sleep(ctx, p.Jitter(retryJitter)); err != nil {
-					return nil, err
-				}
-			}
-			for _, a := range addrs {
-				c, err := p.dialRelay(ctx, a)
-				if err == nil {
-					p.setVia(a)
-					return c, nil
-				}
-				p.Log.DebugContext(ctx, "relay not usable", "relay", a, "err", err)
-			}
+	if !p.Direct && local == nil && !down {
+		if len(addrs) == 0 && p.Discover != nil {
+			addrs = p.Discover(ctx)
 		}
-		p.fallBack("relay unreachable")
-		if err := p.Sleep(ctx, p.Jitter(fallbackJitter)); err != nil {
-			return nil, err
+		if len(addrs) > 0 {
+			c, err := p.tryRelays(ctx, addrs, fails)
+			if c != nil || err != nil {
+				return c, err
+			}
 		}
 	}
 	p.setVia(RouteDirect)
 	return p.Dial(ctx, network, addr)
+}
+
+// tryRelays tries the relays twice (the retry after a random delay). If
+// none works it marks the relay down and waits a random fallback delay,
+// returning no connection and no error: the caller goes direct.
+func (p *Path) tryRelays(ctx context.Context, addrs []string, fails int) (net.Conn, error) {
+	for try := 0; try < 2; try++ {
+		if try > 0 || fails > 0 {
+			if err := p.Sleep(ctx, p.Jitter(retryJitter)); err != nil {
+				return nil, err
+			}
+		}
+		for _, a := range addrs {
+			c, err := p.dialRelay(ctx, a)
+			if err == nil {
+				p.setVia(a)
+				return c, nil
+			}
+			p.Log.DebugContext(ctx, "relay not usable", "relay", a, "err", err)
+		}
+	}
+	p.fallBack("relay unreachable")
+	return nil, p.Sleep(ctx, p.Jitter(fallbackJitter))
 }
 
 func (p *Path) setVia(v string) {
@@ -268,7 +295,7 @@ func (p *Path) probeOnce(ctx context.Context) {
 	local, ready := p.local, p.localReady
 	addrs := p.addresses()
 	waiting := p.via == RouteDirect && (p.down || (local != nil && ready != nil))
-	early := p.down && p.Now().Sub(p.downSince) < minDirect
+	early := p.down && p.Now().Sub(p.downSince) < p.MinDirect
 	p.mu.Unlock()
 	if p.Direct || !waiting || early {
 		return
@@ -277,6 +304,9 @@ func (p *Path) probeOnce(ctx context.Context) {
 	if local != nil {
 		ok = ready != nil && ready()
 	} else {
+		if len(addrs) == 0 && p.Discover != nil {
+			addrs = p.Discover(ctx)
+		}
 		for _, a := range addrs {
 			if p.probe(ctx, a) == nil {
 				ok = true
@@ -305,28 +335,29 @@ func (p *Path) probeOnce(ctx context.Context) {
 
 // dialRelay connects to a relay and completes the preamble.
 func (p *Path) dialRelay(ctx context.Context, addr string) (net.Conn, error) {
-	c, br, err := p.lanOpen(ctx, addr, &relayv1.LanOpen{Claimed: p.Claimed, BlindOnly: true})
+	c, br, trust, err := p.lanOpen(ctx, addr, &relayv1.LanOpen{Claimed: p.Claimed, BlindOnly: p.BlindOnly})
 	if err != nil {
 		return nil, err
 	}
-	return &bufConn{Conn: c, r: br}, nil
+	return &bufConn{Conn: c, r: br, trusted: trust == agentv1.RelayTrust_RELAY_TRUST_TRUSTED}, nil
 }
 
 // probe asks a relay whether it is ready.
 func (p *Path) probe(ctx context.Context, addr string) error {
-	c, _, err := p.lanOpen(ctx, addr, &relayv1.LanOpen{Claimed: p.Claimed, Probe: true})
+	c, _, _, err := p.lanOpen(ctx, addr, &relayv1.LanOpen{Claimed: p.Claimed, Probe: true, BlindOnly: p.BlindOnly})
 	if err == nil {
 		_ = c.Close()
 	}
 	return err
 }
 
-func (p *Path) lanOpen(ctx context.Context, addr string, open *relayv1.LanOpen) (net.Conn, *bufio.Reader, error) {
+func (p *Path) lanOpen(ctx context.Context, addr string, open *relayv1.LanOpen) (net.Conn, *bufio.Reader, agentv1.RelayTrust, error) {
+	none := agentv1.RelayTrust_RELAY_TRUST_UNSPECIFIED
 	dctx, cancel := context.WithTimeout(ctx, lanDialTimeout)
 	defer cancel()
 	c, err := p.Dial(dctx, "tcp", addr)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, none, err
 	}
 	_ = c.SetDeadline(time.Now().Add(lanDialTimeout))
 	br := bufio.NewReaderSize(c, 512)
@@ -339,21 +370,85 @@ func (p *Path) lanOpen(ctx context.Context, addr string, open *relayv1.LanOpen) 
 	if err == nil && reply.GetStatus() != relayv1.LanReply_STATUS_READY {
 		err = fmt.Errorf("%w: %s %s", errNotReady, reply.GetStatus(), reply.GetMessage())
 	}
-	if err == nil && reply.GetTrust() != agentv1.RelayTrust_RELAY_TRUST_BLIND {
-		err = fmt.Errorf("%w: relay offers %s; this agent only uses blind relays", errNotReady, reply.GetTrust())
+	if err == nil {
+		switch t := reply.GetTrust(); {
+		case t == agentv1.RelayTrust_RELAY_TRUST_BLIND:
+		case t == agentv1.RelayTrust_RELAY_TRUST_TRUSTED && !p.BlindOnly:
+		default:
+			err = fmt.Errorf("%w: relay offers %s, which this agent doesn't use", errNotReady, t)
+		}
 	}
 	if err != nil {
 		_ = c.Close()
-		return nil, nil, err
+		return nil, nil, none, err
 	}
 	_ = c.SetDeadline(time.Time{})
-	return c, br, nil
+	return c, br, reply.GetTrust(), nil
 }
 
 // bufConn reads what the preamble reader buffered before the connection.
+// trusted is set when the relay will vouch for this agent: TLS then goes
+// to the relay, not the hub (DialTLS).
 type bufConn struct {
 	net.Conn
-	r *bufio.Reader
+	r       *bufio.Reader
+	trusted bool
 }
 
 func (c *bufConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// DialTLS opens the tunnel's connection with its TLS (the tunnel's
+// DialTLS): to the hub, through a blind relay or directly; or, when a
+// trusted relay will vouch for this agent, to the relay, which must prove
+// it is a cluster agent of this agent's fleet and site (ADR-0019 §3).
+func (p *Path) DialTLS(ctx context.Context, network, addr string, hub *tls.Config) (net.Conn, error) {
+	c, err := p.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	cfg := hub
+	if bc, ok := c.(*bufConn); ok && bc.trusted {
+		cfg = p.relayTLS(hub)
+	}
+	tc := tls.Client(c, cfg)
+	if err = tc.HandshakeContext(ctx); err != nil {
+		_ = c.Close()
+		return nil, fmt.Errorf("TLS with %s: %w", p.Via(), err)
+	}
+	return tc, nil
+}
+
+// relayTLS is the TLS configuration for a trusted relay: the agent's own
+// client certificate, and the relay's endorsed serving certificate checked
+// against the agent's own Blueprint CA instead of web PKI.
+func (p *Path) relayTLS(hub *tls.Config) *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13, ServerName: pki.RelayServerName, NextProtos: []string{"http/1.1"},
+		GetClientCertificate: hub.GetClientCertificate,
+		// The relay's certificate isn't from a public CA: VerifyConnection
+		// checks its endorsement instead.
+		InsecureSkipVerify: true, //nolint:gosec // verified by VerifyConnection below
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			own, err := hub.GetClientCertificate(nil)
+			if err != nil || own == nil || len(cs.PeerCertificates) == 0 {
+				return errors.New("relay TLS: missing certificates")
+			}
+			chain := make([]*x509.Certificate, 0, len(own.Certificate))
+			for _, der := range own.Certificate {
+				cert, perr := x509.ParseCertificate(der)
+				if perr != nil {
+					return perr
+				}
+				chain = append(chain, cert)
+			}
+			id, err := pki.VerifyRelayServingCert(cs.PeerCertificates[0], pki.Anchors(chain), time.Now())
+			if err != nil {
+				return err
+			}
+			if id.GetFleet() != p.Claimed.GetFleet() || id.GetSite() != p.Claimed.GetSite() {
+				return fmt.Errorf("%w: relay %s/%s is not at this site", pki.ErrNotEndorsed, id.GetFleet(), id.GetSite())
+			}
+			return nil
+		},
+	}
+}
