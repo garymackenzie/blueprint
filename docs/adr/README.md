@@ -23,6 +23,8 @@
 | [0019](0019-site-relay.md) | Site relay: a blind forwarder by default, a trusted cluster-agent relay per fleet on request | accepted |
 | [0020](0020-desired-state-layers-and-merge.md) | Layer desired state as named entries merged by explicit overrides | accepted |
 | [0021](0021-desired-state-authoring-format-and-schema.md) | Author desired state in YAML, with Go types as the source of the JSON Schema | accepted |
+| [0023](0023-desired-state-revisions-and-git-sync.md) | Keep desired state as immutable revisions, with opt-in two-way Git sync | accepted |
+| [0024](0024-render-desired-state-into-comparable-items.md) | Render each target's desired state into checkable items, on the hub, with Helm compared at release level | accepted |
 | [0025](0025-invariants-as-built-in-go-rules.md) | Write invariants as built-in Go rules with typed params, and never let missing data pass | accepted |
 
 New ADR: copy [`0000-template.md`](0000-template.md), take the next number, add a row here.

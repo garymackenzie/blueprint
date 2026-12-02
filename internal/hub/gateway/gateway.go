@@ -66,6 +66,9 @@ type Conn struct {
 	// (ADR-0019).
 	Via        *agentv1.Identity
 	ViaSession string
+	// Vouched is true when the relay authenticated the agent and vouches
+	// for it (trusted mode), rather than the agent's own TLS end to end.
+	Vouched bool
 }
 
 // Events is told about tunnels coming and going (NATS in production).
@@ -119,7 +122,16 @@ type Config struct {
 	RelayHandshake  time.Duration
 	RelayWindow     uint32
 	RelayPerSite    int
-	Now             func() time.Time
+	// AllowRelay, if set, decides whether an authenticated agent may open a
+	// relay tunnel (e.g. only cluster agents and the site's assigned relay).
+	AllowRelay func(ctx context.Context, c Conn) error
+	// OnRelay, if set, is told when a relay tunnel comes up or goes down.
+	OnRelay func(ctx context.Context, c Conn, up bool)
+	// RelayTrust, if set, is the trust mode granted to a cluster agent's
+	// relay tunnel when it connects (default blind); SetRelayTrust changes
+	// it later.
+	RelayTrust func(ctx context.Context, c Conn) agentv1.RelayTrust
+	Now        func() time.Time
 }
 
 // Gateway holds this replica's tunnels.
@@ -138,9 +150,19 @@ type Gateway struct {
 	relayLn *relayListener
 }
 
+// frameConn is what a tunnel runs over: an agent's WebSocket, or a stream
+// a trusted relay vouches for (vouchedConn).
+type frameConn interface {
+	Read(ctx context.Context) (websocket.MessageType, []byte, error)
+	Write(ctx context.Context, typ websocket.MessageType, data []byte) error
+	Ping(ctx context.Context) error
+	Close(code websocket.StatusCode, reason string) error
+	CloseNow() error
+}
+
 type tunnel struct {
 	info   Conn
-	ws     *websocket.Conn
+	ws     frameConn
 	cancel context.CancelCauseFunc
 	keyFP  string
 
@@ -416,7 +438,7 @@ func closeReason(err error) string {
 	return s
 }
 
-func (g *Gateway) pingLoop(ctx context.Context, ws *websocket.Conn, busy func() bool) error {
+func (g *Gateway) pingLoop(ctx context.Context, ws frameConn, busy func() bool) error {
 	tick := time.NewTicker(g.cfg.Heartbeat)
 	defer tick.Stop()
 	missed := 0

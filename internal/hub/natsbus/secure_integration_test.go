@@ -17,6 +17,7 @@ import (
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/hub/gateway"
 	"github.com/garymackenzie/blueprint/internal/hub/ingest"
+	"github.com/garymackenzie/blueprint/internal/hub/relays"
 	"github.com/garymackenzie/blueprint/internal/protocol/mcptunnel"
 )
 
@@ -138,6 +139,38 @@ func TestHubPermissions(t *testing.T) {
 	if _, err = b.StateLag(ctx); err != nil {
 		t.Fatalf("lag: %v", err)
 	}
+
+	// Site relays (ADR-0019): the bucket, compare-and-set and announcements.
+	relaysA, err := a.SiteRelays(ctx)
+	if err != nil {
+		t.Fatalf("site-relays bucket: %v", err)
+	}
+	_, rev, err := relaysA.Get(ctx, "secure", "s") // the server may keep it from an earlier run
+	if err != nil {
+		t.Fatalf("reading a site relay: %v", err)
+	}
+	if _, err = relaysA.CompareAndSet(ctx, "secure", "s", relays.Assignment{Epoch: 1, Relay: id}, rev); err != nil {
+		t.Fatalf("storing a site relay: %v", err)
+	}
+	stored, _, err := relaysA.Get(ctx, "secure", "s")
+	if err != nil || stored.Epoch != 1 {
+		t.Fatalf("reading a site relay: %+v %v", stored, err)
+	}
+	announced := make(chan struct{}, 1)
+	relaysB, err := b.SiteRelays(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = relaysB.OnAnnounce(func(context.Context, string, string) { announced <- struct{}{} }); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err = relaysA.Announce("secure", "s"); err != nil {
+		t.Fatal(err)
+	}
+	wait(ctx, t, announced, "site relay announcement")
 
 	// Disconnect removes the route.
 	a.Disconnected(ctx, c, "bye")
