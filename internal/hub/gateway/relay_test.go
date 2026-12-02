@@ -499,7 +499,9 @@ func TestRelayPolicyHooks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if conns := h.gw.Relays(); len(conns) != 1 || conns[0].Identity.GetNode() != "relay" {
+	// The relay tunnel registers just after its RelayHelloAck is sent.
+	waitFor(t, func() bool { return len(h.gw.Relays()) == 1 })
+	if conns := h.gw.Relays(); conns[0].Identity.GetNode() != "relay" {
 		t.Fatalf("relays = %v", conns)
 	}
 	_ = r.ws.CloseNow()
