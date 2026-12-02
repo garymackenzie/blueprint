@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -123,13 +124,16 @@ type adminRegistrationJSON struct {
 	Facts          factsJSON           `json:"facts"`
 	DecidedBy      string              `json:"decided_by,omitempty"`
 	CreatedAt      time.Time           `json:"created_at"`
+	// ViaRelay is the site relay the registration arrived through, if any
+	// (ADR-0022): a hint, not proof.
+	ViaRelay string `json:"via_relay,omitempty"`
 }
 
 func adminView(r registration.Registration) adminRegistrationJSON {
 	f := r.Facts
 	return adminRegistrationJSON{
 		ID: r.ID, Status: r.Status, Reason: r.Reason, Mode: modeString(r.Mode), Identity: identityView(r.Identity),
-		KeyFingerprint: r.KeyFingerprint, TokenID: r.TokenID, DecidedBy: r.DecidedBy, CreatedAt: r.CreatedAt,
+		KeyFingerprint: r.KeyFingerprint, TokenID: r.TokenID, DecidedBy: r.DecidedBy, CreatedAt: r.CreatedAt, ViaRelay: r.Via,
 		Facts: factsJSON{
 			Serial: f.Serial, Manufacturer: f.Manufacturer, Model: f.Model, Hostname: f.Hostname,
 			MACs: f.MACs, TPMEndorsementKey: f.TPMEndorsementKey, Cluster: f.Cluster,
@@ -179,6 +183,9 @@ type tokenResponseJSON struct {
 func (h *regHandlers) apiError(w http.ResponseWriter, r *http.Request, err error) {
 	code, msg := http.StatusInternalServerError, "internal error"
 	switch {
+	case errors.Is(err, registration.ErrMisdirected):
+		// Never 403: that tells a renewing agent to discard its identity.
+		code, msg = http.StatusMisdirectedRequest, registration.ErrMisdirected.Error()
 	case errors.Is(err, registration.ErrRenewalProof):
 		code, msg = http.StatusForbidden, registration.ErrRenewalProof.Error()
 	case errors.Is(err, registration.ErrKeyReuse):
@@ -258,7 +265,7 @@ func (h *regHandlers) register(w http.ResponseWriter, r *http.Request) {
 	}
 	f := body.Facts
 	res, err := h.reg.Register(r.Context(), registration.RegisterRequest{
-		Token: body.Token, Mode: parseMode(body.Mode), CSR: body.CSR,
+		Token: body.Token, Mode: parseMode(body.Mode), CSR: body.CSR, Via: relayFrom(r.Context()),
 		Facts: registration.Facts{
 			Serial: f.Serial, Manufacturer: f.Manufacturer, Model: f.Model, Hostname: f.Hostname,
 			MACs: f.MACs, TPMEndorsementKey: f.TPMEndorsementKey, Cluster: f.Cluster,
@@ -305,7 +312,7 @@ func (h *regHandlers) renew(w http.ResponseWriter, r *http.Request) {
 		h.apiError(w, r, err)
 		return
 	}
-	chain, err := h.reg.Renew(r.Context(), registration.RenewRequest{CSR: body.CSR, Signature: body.Signature})
+	chain, err := h.reg.Renew(r.Context(), registration.RenewRequest{CSR: body.CSR, Signature: body.Signature, Via: relayFrom(r.Context())})
 	if errors.Is(err, registration.ErrStaleKey) {
 		// A valid but superseded key: a retry or a copy of the key. Worth a look.
 		h.o.Logger.WarnContext(r.Context(), "renewal with a superseded key: possible copied key", "detail", err.Error())
@@ -439,11 +446,7 @@ func registerRegistrationRoutes(o Options, route func(string, http.Handler)) {
 	if o.Registrar == nil {
 		return
 	}
-	h := &regHandlers{o: o, reg: o.Registrar}
-	route("POST /v1/register", http.HandlerFunc(h.register))
-	route("POST /v1/register/status", http.HandlerFunc(h.status))
-	route("POST /v1/register/certificate", http.HandlerFunc(h.certificate))
-	route("POST /v1/renew", http.HandlerFunc(h.renew))
+	h := registerMachineRoutes(o, route)
 
 	// Registration isn't fleet-scoped yet: all-fleets admins only (ADR-0014).
 	admin := func(pattern string, f http.HandlerFunc) {
@@ -456,4 +459,43 @@ func registerRegistrationRoutes(o Options, route func(string, http.Handler)) {
 	admin("POST /api/v1/registrations/{id}/reject", h.reject)
 	admin("POST /api/v1/inventory", h.importInventory)
 	admin("POST /api/v1/agents/revoke", h.revokeAgent)
+}
+
+// registerMachineRoutes adds the machine-facing registration routes, the
+// only ones a relayed registration stream may reach (ADR-0022).
+func registerMachineRoutes(o Options, route func(string, http.Handler)) *regHandlers {
+	h := &regHandlers{o: o, reg: o.Registrar}
+	route("POST /v1/register", http.HandlerFunc(h.register))
+	route("POST /v1/register/status", http.HandlerFunc(h.status))
+	route("POST /v1/register/certificate", http.HandlerFunc(h.certificate))
+	route("POST /v1/renew", http.HandlerFunc(h.renew))
+	return h
+}
+
+// MachineHandler serves only the machine-facing registration routes
+// (/v1/register, /v1/register/status, /v1/register/certificate and
+// /v1/renew), for registration streams a site relay carries (ADR-0022):
+// everything else, the admin API and the UI included, is 404. o.Registrar
+// must be set.
+func MachineHandler(o Options) http.Handler {
+	if o.Logger == nil {
+		o.Logger = slog.New(slog.DiscardHandler)
+	}
+	mux := http.NewServeMux()
+	registerMachineRoutes(o, func(pattern string, h http.Handler) { mux.Handle(pattern, h) })
+	return logRequests(o.Logger, mux)
+}
+
+type relayKey struct{}
+
+// WithRelay marks a request's context as carried by a site relay: via is
+// the relay tunnel's authenticated identity (ADR-0022).
+func WithRelay(ctx context.Context, via *agentv1.Identity) context.Context {
+	return context.WithValue(ctx, relayKey{}, via)
+}
+
+// relayFrom is the relay a request came through, or nil for a direct one.
+func relayFrom(ctx context.Context) *agentv1.Identity {
+	via, _ := ctx.Value(relayKey{}).(*agentv1.Identity)
+	return via
 }

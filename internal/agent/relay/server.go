@@ -72,13 +72,28 @@ type Server struct {
 	up      *upstream // the current relay tunnel, nil while down
 	addr    net.Addr  // where the LAN listener listens, once it does
 	once    sync.Once
+	trust   trustState // trusted mode: serving certificate, refusals
 }
 
 type upstream struct {
-	ws     *websocket.Conn
-	mux    *relaymux.Mux
-	sendMu sync.Mutex
-	trust  atomic.Int32 // agentv1.RelayTrust granted by the hub
+	ws       *websocket.Conn
+	mux      *relaymux.Mux
+	sendMu   sync.Mutex
+	trust    atomic.Int32 // agentv1.RelayTrust granted by the hub
+	interval time.Duration
+}
+
+// heartbeat is the hub's heartbeat interval (default 30s).
+func (u *upstream) heartbeat() time.Duration {
+	if u.interval <= 0 {
+		return 30 * time.Second
+	}
+	return u.interval
+}
+
+// trusted reports whether the hub lets this relay vouch now.
+func (u *upstream) trusted() bool {
+	return agentv1.RelayTrust(u.trust.Load()) == agentv1.RelayTrust_RELAY_TRUST_TRUSTED
 }
 
 func (u *upstream) send(ctx context.Context, f *relayv1.RelayFrame) error {
@@ -290,6 +305,7 @@ func (s *Server) session(ctx context.Context) error {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
+	up.interval = interval
 	sctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	up.mux = relaymux.New(sctx, relaymux.Config{
@@ -397,18 +413,34 @@ func (s *Server) serveLAN(ctx context.Context, c net.Conn) {
 		s.Log.DebugContext(ctx, "relay connection without a preamble", "remote", c.RemoteAddr().String(), "err", err)
 		return
 	}
-	reply := func(st relayv1.LanReply_Status, msg string) bool {
-		return WriteReply(c, &relayv1.LanReply{Status: st, Trust: agentv1.RelayTrust_RELAY_TRUST_BLIND, Message: msg}) == nil
-	}
 	s.mu.Lock()
 	up := s.up
 	s.mu.Unlock()
+	// Trusted when the hub trusts this relay, unless the node refuses to
+	// be vouched for (BP_RELAY_TRUST=never): it is then carried blind.
+	trust := agentv1.RelayTrust_RELAY_TRUST_BLIND
+	if up != nil && up.trusted() && !open.GetBlindOnly() {
+		trust = agentv1.RelayTrust_RELAY_TRUST_TRUSTED
+	}
+	reply := func(st relayv1.LanReply_Status, msg string) bool {
+		return WriteReply(c, &relayv1.LanReply{Status: st, Trust: trust, Message: msg}) == nil
+	}
 	switch {
 	case up == nil:
 		reply(relayv1.LanReply_STATUS_NO_UPSTREAM, "no tunnel to the hub")
 		return
 	case open.GetProbe():
 		reply(relayv1.LanReply_STATUS_READY, "")
+		return
+	case trust == agentv1.RelayTrust_RELAY_TRUST_TRUSTED:
+		if up.mux.Streams() >= s.MaxStreams {
+			reply(relayv1.LanReply_STATUS_BUSY, "stream limit reached")
+			return
+		}
+		if reply(relayv1.LanReply_STATUS_READY, "") {
+			_ = c.SetDeadline(time.Time{})
+			s.serveTrusted(ctx, c, br, up)
+		}
 		return
 	}
 	st, err := up.mux.Open(ctx, &relayv1.Open{LanRemote: c.RemoteAddr().String()})

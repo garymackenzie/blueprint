@@ -95,7 +95,7 @@ func (r *Registrations) RevokeToken(ctx context.Context, id string, at time.Time
 }
 
 const regColumns = `id::text, key_fingerprint, public_key, mode, token_id, facts, status::text, reason,
-	fleet_id, COALESCE(site_id,''), COALESCE(cluster_id,''), COALESCE(node_id,''), COALESCE(decided_by,''), created_at`
+	fleet_id, COALESCE(site_id,''), COALESCE(cluster_id,''), COALESCE(node_id,''), COALESCE(decided_by,''), created_at, COALESCE(via_relay,'')`
 
 func scanRegistration(row pgx.Row) (registration.Registration, error) {
 	var (
@@ -105,7 +105,7 @@ func scanRegistration(row pgx.Row) (registration.Registration, error) {
 		fleet, site, clusterID, nodeID string
 	)
 	if err := row.Scan(&reg.ID, &reg.KeyFingerprint, &reg.PublicKey, &mode, &reg.TokenID, &facts, &status, &reg.Reason,
-		&fleet, &site, &clusterID, &nodeID, &reg.DecidedBy, &reg.CreatedAt); err != nil {
+		&fleet, &site, &clusterID, &nodeID, &reg.DecidedBy, &reg.CreatedAt, &reg.Via); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return reg, registration.ErrNotFound
 		}
@@ -289,11 +289,11 @@ func insertRegistration(ctx context.Context, tx pgx.Tx, tok registration.Token, 
 		return registration.Registration{}, fmt.Errorf("encoding facts: %w", err)
 	}
 	return scanRegistration(tx.QueryRow(ctx, `INSERT INTO registrations
-		(key_fingerprint, public_key, mode, token_id, serial, macs, facts, status, reason, fleet_id, site_id, cluster_id, node_id, decided_by)
-		VALUES ($1,$2,$3,$4,$5,$6::macaddr[],$7,$8::registration_status,$9,$10,$11,$12,$13,$14)
+		(key_fingerprint, public_key, mode, token_id, serial, macs, facts, status, reason, fleet_id, site_id, cluster_id, node_id, decided_by, via_relay)
+		VALUES ($1,$2,$3,$4,$5,$6::macaddr[],$7,$8::registration_status,$9,$10,$11,$12,$13,$14,$15)
 		RETURNING `+regColumns,
 		nr.KeyFingerprint, nr.PublicKey, modeName(nr.Mode), tok.ID, nullIfEmpty(nr.Facts.Serial), nr.Facts.MACs, facts,
-		string(status), d.Reason, tok.Fleet, nullIfEmpty(id.GetSite()), nullIfEmpty(id.GetCluster()), nullIfEmpty(id.GetNode()), decidedBy))
+		string(status), d.Reason, tok.Fleet, nullIfEmpty(id.GetSite()), nullIfEmpty(id.GetCluster()), nullIfEmpty(id.GetNode()), decidedBy, nullIfEmpty(nr.Via)))
 }
 
 // Registration looks up a registration by ID.

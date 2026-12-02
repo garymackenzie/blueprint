@@ -127,6 +127,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		opts.Tools = toolCaller{client: tunnel.tools}
 		opts.ToolAudit = toolAudit{calls: &store.ToolCalls{Pool: pool}}
 		opts.Policies = policyAPI{store: &store.ToolPolicies{Pool: pool}, changes: tunnel.policies}
+		opts.RelayTrust = relayTrustAPI{store: &store.RelayTrust{Pool: pool}, consistent: tunnel.relaysConsistent, changed: tunnel.assigner.trustChanged}
 	}
 	srv := &http.Server{
 		Handler:           server.New(opts),
