@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=../../../../schemas/desired/v1alpha1.schema.json
+# A regional override: Asian sites running K3s.
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Group
+metadata: {fleet: retail, name: asia-k3s}
+selector:
+  matchLabels: {region: asia}
+  matchExpressions:
+    - {key: k8s, operator: In, values: [k3s]}
+priority: 10
+labels:
+  blueprint.io/maintenance-window: "sat,sun 01:00-05:00 Asia/Tokyo"
+kubernetes:
+  distribution: k3s
+  version: v1.33.4+k3s1
+  config: {flannel-backend: none, disable: [traefik, servicelb]}
+csi:
+  longhorn: {settings: {default-replica-count: 2}} # smaller sites: two replicas
