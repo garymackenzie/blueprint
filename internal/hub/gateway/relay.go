@@ -65,6 +65,7 @@ type relayTunnel struct {
 	sendMu   sync.Mutex
 	lastRead atomic.Int64 // unix nanoseconds
 	pending  atomic.Int32 // streams accepted but not yet authenticated tunnels
+	evicted  bool         // closing to make room at its site (guarded by Gateway.mu)
 }
 
 func (rt *relayTunnel) send(ctx context.Context, f *relayv1.RelayFrame) error {
@@ -216,6 +217,9 @@ func (g *Gateway) ServeRelay(w http.ResponseWriter, r *http.Request) {
 	} else {
 		id, mode, fp, err = g.authenticate(r)
 	}
+	if err == nil && g.cfg.AllowRelay != nil {
+		err = g.cfg.AllowRelay(r.Context(), Conn{Identity: id, Mode: mode, Remote: r.RemoteAddr})
+	}
 	if err != nil {
 		g.cfg.Logger.WarnContext(r.Context(), "relay tunnel refused", "remote", r.RemoteAddr, "err", err)
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -249,8 +253,15 @@ func (g *Gateway) ServeRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.cfg.Logger.InfoContext(ctx, "relay connected", "relay", identityKey(id), "session", rt.info.SessionID, "remote", r.RemoteAddr)
+	if g.cfg.OnRelay != nil {
+		g.cfg.OnRelay(ctx, rt.info, true)
+	}
 	reason := g.serveRelay(ctx, rt)
-	g.unregisterRelay(rt)
+	if g.unregisterRelay(rt) && g.cfg.OnRelay != nil {
+		ectx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventTimeout)
+		g.cfg.OnRelay(ectx, rt.info, false)
+		cancel()
+	}
 	g.cfg.Logger.InfoContext(ctx, "relay disconnected", "relay", identityKey(id), "session", rt.info.SessionID, "reason", reason)
 }
 
@@ -314,14 +325,14 @@ func (g *Gateway) registerRelay(rt *relayTunnel) bool {
 	g.relays[key] = rt
 	var site []*relayTunnel
 	for k, other := range g.relays {
-		if k != key && siteKey(other.info.Identity) == siteKey(rt.info.Identity) {
+		if k != key && !other.evicted && siteKey(other.info.Identity) == siteKey(rt.info.Identity) {
 			site = append(site, other)
 		}
 	}
 	sort.Slice(site, func(i, j int) bool { return site[i].info.Since.Before(site[j].info.Since) })
-	for len(site)+1 > g.cfg.RelayPerSite {
+	for len(site)+1 > g.cfg.RelayPerSite { // unregisterRelay removes them as they end
+		site[0].evicted = true
 		closing = append(closing, site[0])
-		delete(g.relays, identityKey(site[0].info.Identity))
 		site = site[1:]
 	}
 	g.mu.Unlock()
@@ -331,13 +342,28 @@ func (g *Gateway) registerRelay(rt *relayTunnel) bool {
 	return true
 }
 
-func (g *Gateway) unregisterRelay(rt *relayTunnel) {
+// unregisterRelay forgets a relay tunnel; it reports whether it was the
+// relay's current one.
+func (g *Gateway) unregisterRelay(rt *relayTunnel) bool {
 	key := identityKey(rt.info.Identity)
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	if g.relays[key] == rt {
 		delete(g.relays, key)
+		return true
 	}
-	g.mu.Unlock()
+	return false
+}
+
+// Relays lists the relay tunnels this replica holds.
+func (g *Gateway) Relays() []Conn {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := make([]Conn, 0, len(g.relays))
+	for _, rt := range g.relays {
+		out = append(out, rt.info)
+	}
+	return out
 }
 
 // relayList returns the relay tunnels; called with g.mu held.
