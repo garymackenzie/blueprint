@@ -284,6 +284,7 @@ func Builtin() *Library {
 // builtinRules lists the built-in rules.
 func builtinRules() []Rule {
 	return []Rule{
+		secureBootEnabled(), firmwareComponentsHealthy(),
 		noPrivilegedPods(), noHostNamespaces(), imagesFromAllowedRegistries(), containersHaveLimits(),
 	}
 }
