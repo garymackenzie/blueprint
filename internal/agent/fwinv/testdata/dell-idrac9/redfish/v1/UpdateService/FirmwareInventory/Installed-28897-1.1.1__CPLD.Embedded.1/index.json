@@ -1,0 +1,12 @@
+{
+  "Id": "Installed-28897-1.1.1__CPLD.Embedded.1",
+  "Name": "System CPLD",
+  "Version": "1.1.1",
+  "Updateable": true,
+  "SoftwareId": "28897",
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/Installed-28897-1.1.1__CPLD.Embedded.1"
+}
