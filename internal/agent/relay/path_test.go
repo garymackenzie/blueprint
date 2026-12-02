@@ -182,8 +182,10 @@ func TestPathIgnoresATrustedOnlyOrDeadRelay(t *testing.T) {
 	t.Parallel()
 	r, hub := newLANRelay(t), directHub(t)
 	r.trust = agentv1.RelayTrust_RELAY_TRUST_TRUSTED
-	if got := greeting(t, newPath(r.addr()).p, hub); got != "direct" {
-		t.Fatalf("trusted relay: went %q", got)
+	blindOnly := newPath(r.addr())
+	blindOnly.p.BlindOnly = true // BP_RELAY_TRUST=never
+	if got := greeting(t, blindOnly.p, hub); got != "direct" {
+		t.Fatalf("trusted relay with BP_RELAY_TRUST=never: went %q", got)
 	}
 	var lc net.ListenConfig
 	ln, _ := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")

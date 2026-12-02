@@ -275,6 +275,8 @@ type Responder struct {
 	// ones are announced.
 	Addresses []string
 	Log       *slog.Logger
+	// onLink replaces isOnLink in tests.
+	onLink func(net.IP) bool
 }
 
 func (r *Responder) ad() (relayAd, error) {
@@ -332,7 +334,11 @@ func (r *Responder) serve(ctx context.Context, conn packetConn, ad relayAd) {
 			return
 		}
 		id, ok := wantsRelay(buf[:n])
-		if !ok || !onLink(from.IP) {
+		near := isOnLink
+		if r.onLink != nil {
+			near = r.onLink
+		}
+		if !ok || !near(from.IP) {
 			continue
 		}
 		if now := time.Now(); now.Sub(window) > time.Second {
@@ -348,9 +354,9 @@ func (r *Responder) serve(ctx context.Context, conn packetConn, ad relayAd) {
 	}
 }
 
-// onLink reports whether ip is on one of this host's networks (mDNS is
+// isOnLink reports whether ip is on one of this host's networks (mDNS is
 // link-local: a query from further away is not answered).
-var onLink = func(ip net.IP) bool {
+func isOnLink(ip net.IP) bool {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return false
