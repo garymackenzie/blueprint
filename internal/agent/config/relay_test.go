@@ -25,7 +25,7 @@ func TestRelaySettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := (Relay{Eligible: true, Listen: ":8444", MaxStreams: 64, ProbeInterval: time.Minute}); c.Relay.Direct || !c.Relay.Eligible ||
-		c.Relay.Listen != want.Listen || c.Relay.MaxStreams != want.MaxStreams || c.Relay.ProbeInterval != want.ProbeInterval || c.Relay.Addr != nil {
+		c.Relay.Listen != want.Listen || c.Relay.MaxStreams != want.MaxStreams || c.Relay.ProbeInterval != want.ProbeInterval || c.Relay.Addr != nil || !c.Relay.MDNS {
 		t.Fatalf("defaults = %+v", c.Relay)
 	}
 
@@ -47,6 +47,7 @@ func TestRelaySettings(t *testing.T) {
 		"short probe":          with("BP_RELAY_PROBE_INTERVAL", "1s"),
 		"address without port": with("BP_RELAY_ADDR", "10.0.0.5"),
 		"bad listen":           with("BP_RELAY_LISTEN", "8444"),
+		"bad mdns":             with("BP_RELAY_MDNS", "loud"),
 	} {
 		if _, err := Load(node, nil, env(m), host("n1")); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: err = %v, want ErrInvalid", name, err)

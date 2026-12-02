@@ -60,7 +60,10 @@ type Path struct {
 	ProbeInterval time.Duration
 	// Reconnect makes the tunnel reconnect now (tunnel.Client.Reconnect).
 	Reconnect func()
-	Log       *slog.Logger
+	// Discover, if set, finds relays when none is configured or named by
+	// the hub (mDNS, Discoverer.Find). Its answers are hints like any other.
+	Discover func(ctx context.Context) []string
+	Log      *slog.Logger
 
 	// Replaceable in tests.
 	Now    func() time.Time
@@ -177,36 +180,48 @@ func (p *Path) DialContext(ctx context.Context, network, addr string) (net.Conn,
 	local, ready := p.local, p.localReady
 	addrs, down, fails := p.addresses(), p.down, p.fails
 	p.mu.Unlock()
-
 	if !p.Direct && local != nil && ready != nil && ready() {
 		if c, err := local(ctx, network, addr); err == nil {
 			p.setVia(RouteLocal)
 			return c, nil
 		}
 	}
-	if !p.Direct && local == nil && !down && len(addrs) > 0 {
-		for try := 0; try < 2; try++ {
-			if try > 0 || fails > 0 {
-				if err := p.Sleep(ctx, p.Jitter(retryJitter)); err != nil {
-					return nil, err
-				}
-			}
-			for _, a := range addrs {
-				c, err := p.dialRelay(ctx, a)
-				if err == nil {
-					p.setVia(a)
-					return c, nil
-				}
-				p.Log.DebugContext(ctx, "relay not usable", "relay", a, "err", err)
-			}
+	if !p.Direct && local == nil && !down {
+		if len(addrs) == 0 && p.Discover != nil {
+			addrs = p.Discover(ctx)
 		}
-		p.fallBack("relay unreachable")
-		if err := p.Sleep(ctx, p.Jitter(fallbackJitter)); err != nil {
-			return nil, err
+		if len(addrs) > 0 {
+			c, err := p.tryRelays(ctx, addrs, fails)
+			if c != nil || err != nil {
+				return c, err
+			}
 		}
 	}
 	p.setVia(RouteDirect)
 	return p.Dial(ctx, network, addr)
+}
+
+// tryRelays tries the relays twice (the retry after a random delay). If
+// none works it marks the relay down and waits a random fallback delay,
+// returning no connection and no error: the caller goes direct.
+func (p *Path) tryRelays(ctx context.Context, addrs []string, fails int) (net.Conn, error) {
+	for try := 0; try < 2; try++ {
+		if try > 0 || fails > 0 {
+			if err := p.Sleep(ctx, p.Jitter(retryJitter)); err != nil {
+				return nil, err
+			}
+		}
+		for _, a := range addrs {
+			c, err := p.dialRelay(ctx, a)
+			if err == nil {
+				p.setVia(a)
+				return c, nil
+			}
+			p.Log.DebugContext(ctx, "relay not usable", "relay", a, "err", err)
+		}
+	}
+	p.fallBack("relay unreachable")
+	return nil, p.Sleep(ctx, p.Jitter(fallbackJitter))
 }
 
 func (p *Path) setVia(v string) {
@@ -277,6 +292,9 @@ func (p *Path) probeOnce(ctx context.Context) {
 	if local != nil {
 		ok = ready != nil && ready()
 	} else {
+		if len(addrs) == 0 && p.Discover != nil {
+			addrs = p.Discover(ctx)
+		}
 		for _, a := range addrs {
 			if p.probe(ctx, a) == nil {
 				ok = true

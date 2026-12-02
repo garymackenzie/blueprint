@@ -29,18 +29,23 @@ type Relay struct {
 	// ProbeInterval is how often a directly connected agent checks whether
 	// the relay is back (default 1m).
 	ProbeInterval time.Duration
+	// MDNS finds the relay on the LAN by mDNS when none is configured or
+	// named by the hub, and announces this agent's relay (default true).
+	MDNS bool
 }
 
 // relayRaw holds the relay settings as given, until validated.
 type relayRaw struct {
-	mode, eligible, maxStreams, probe string
+	mode, eligible, maxStreams, probe, mdns string
 }
 
 func (c *Config) relayFlags(fs *flag.FlagSet, envOr func(key, def string) string) *relayRaw {
 	r := &relayRaw{
 		mode: envOr("BP_RELAY_MODE", "auto"), eligible: envOr("BP_RELAY_ELIGIBLE", "true"),
 		maxStreams: envOr("BP_RELAY_MAX_STREAMS", "64"), probe: envOr("BP_RELAY_PROBE_INTERVAL", "1m"),
+		mdns: envOr("BP_RELAY_MDNS", "true"),
 	}
+	fs.StringVar(&r.mdns, "relay-mdns", r.mdns, "find and announce the site relay by mDNS on the LAN [BP_RELAY_MDNS]")
 	c.Relay.Addr = splitList(envOr("BP_RELAY_ADDR", ""))
 	c.Relay.Advertise = splitList(envOr("BP_RELAY_ADVERTISE", ""))
 	fs.StringVar(&r.mode, "relay-mode", r.mode, "auto: use the site relay when there is one; direct: always connect to the hub [BP_RELAY_MODE]")
@@ -68,6 +73,9 @@ func (c *Config) applyRelay(r *relayRaw) error {
 		return fmt.Errorf("%w: BP_RELAY_MODE must be auto or direct, got %q", ErrInvalid, r.mode)
 	}
 	var err error
+	if c.Relay.MDNS, err = strconv.ParseBool(r.mdns); err != nil {
+		return fmt.Errorf("%w: BP_RELAY_MDNS must be true or false, got %q", ErrInvalid, r.mdns)
+	}
 	if c.Relay.Eligible, err = strconv.ParseBool(r.eligible); err != nil {
 		return fmt.Errorf("%w: BP_RELAY_ELIGIBLE must be true or false, got %q", ErrInvalid, r.eligible)
 	}
