@@ -16,8 +16,11 @@ Adding a dependency means adding a row here, with a justification, in the same P
 | `k8s.io/client-go`, `k8s.io/apimachinery` v0.37.2 (and `k8s.io/klog/v2`, client-go's logger, routed to `slog`) | cluster agent | Read-only cluster watch (ADR-0011): informers built from `tools/cache` plus the dynamic and metadata clients; never `informers`, `kubernetes` or `discovery`, which link every typed API (+18 MB) |
 | `golang.org/x/term` | `bp` CLI | `bp login` reads the API token without echoing it (#27); the Go team's module, already in the graph via client-go |
 | `sigs.k8s.io/yaml` | node agent | Reading k3s/RKE2 `config.yaml` for the OS inventory (#24); already in the module graph through apimachinery, tiny, pure Go |
+| `go.yaml.in/yaml/v3` v3.0.5 | hub, `bp` CLI (`pkg/desired`) | Parsing desired-state YAML with line and column for every field (ADR-0021); `sigs.k8s.io/yaml` converts to JSON first and loses positions. Already in the module graph through `sigs.k8s.io/yaml`, pure Go; not linked into `bp-agent` |
 | `golang.org/x/crypto` (`acme/autocert`) v0.59.0 | hub only | Let's Encrypt for the hub certificate (ADR-0008 `letsencrypt` mode): the Go team's ACME client, TLS-ALPN-01, no CGO |
 | `github.com/modelcontextprotocol/go-sdk` v1.9.0 (and its `github.com/google/jsonschema-go`, `github.com/yosida95/uritemplate/v3`, `github.com/segmentio/encoding` and `asm`, `golang.org/x/oauth2`) | agent, hub | MCP tools over the tunnel (ADR-0016, #21): the official SDK; pure Go plus Go assembly, no CGO (builds for arm64); +1.8 MB on `bp-agent` |
+| `github.com/go-git/go-git/v5` v5.19.4 (and its `go-billy`, `gcfg`, `ProtonMail/go-crypto`, `cloudflare/circl`, `pjbgf/sha1cd`, `emirpasic/gods`, `cyphar/filepath-securejoin`, `sergi/go-diff`, `kevinburke/ssh_config`, `skeema/knownhosts`, `xanzy/ssh-agent`, `jbenet/go-context`, `golang/groupcache`, `gopkg.in/warnings.v0`) | hub only | Opt-in Git sync of desired-state revisions (ADR-0023, #30): fetch, read trees and push over HTTPS with objects in memory, and OpenPGP commit signing. Pure Go; the hub image is distroless with no `git` binary, and forge APIs would mean one adapter per forge. About +0.5 MB on `bp-hub` (measured with `-s -w`); never linked into `bp-agent` (depguard). v6 is still in beta |
+| `github.com/google/jsonschema-go` v0.4.3 (direct) | hub, `bp` CLI (`pkg/desired`) | Generating the desired-state JSON Schema (draft 2020-12) from the Go types, and checking the examples against it (ADR-0021). Already in the graph (and in `bp-agent`) through the MCP SDK, pure Go; `pkg/desired` itself is not linked into `bp-agent` |
 
 ### Web UI (`web/`, ADR-0015)
 
@@ -42,7 +45,7 @@ Exact versions in `web/package.json` and the lockfile; installed with `npm ci --
 |---|---|---|
 | `github.com/klauspost/compress` (zstd) | P1 | Delta compression, pure Go |
 | `google.golang.org/grpc` | P0/P1 | Public hub API |
-| `github.com/open-policy-agent/opa` (rego) | P2/P3 | Invariants and policy |
+| `github.com/open-policy-agent/opa` (rego) | P3 | Policy engine. Invariants are built-in Go rules (ADR-0025); a user-defined rule language is chosen with the policy engine |
 | `github.com/stmcginnis/gofish` | P6 | Redfish client. Measured for #25 (ADR-0017): not used for the read-only inventory, which needs six GETs; look again for P6 updates |
 | `github.com/anthropics/anthropic-sdk-go` | P3 | Default model provider (hub only, never agent) |
 | `helm.sh/helm/v4` (library) | P2/P4 | Chart rendering and releases (hub + cluster agent) |

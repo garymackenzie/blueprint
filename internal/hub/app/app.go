@@ -20,6 +20,7 @@ import (
 
 	"github.com/garymackenzie/blueprint/internal/hub/ca"
 	"github.com/garymackenzie/blueprint/internal/hub/config"
+	"github.com/garymackenzie/blueprint/internal/hub/natsbus"
 	"github.com/garymackenzie/blueprint/internal/hub/rbac"
 	"github.com/garymackenzie/blueprint/internal/hub/registration"
 	"github.com/garymackenzie/blueprint/internal/hub/server"
@@ -117,6 +118,11 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		Sessions:  sessions,
 		UI:        webui.Handler(),
 	}
+	var bus *natsbus.Bus
+	if tunnel != nil {
+		bus = tunnel.bus
+	}
+	opts.Desired = newDesired(pool, bus, log)
 	if tunnel != nil { // agents' tools are reached through the gateway (ADR-0016)
 		opts.Tools = toolCaller{client: tunnel.tools}
 		opts.ToolAudit = toolAudit{calls: &store.ToolCalls{Pool: pool}}
