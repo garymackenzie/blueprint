@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 var (
@@ -266,6 +267,9 @@ func sortedKeys[V any](m map[string]V) []string {
 type Set struct {
 	Fleet string
 	Docs  []Doc
+
+	once sync.Once
+	idx  *index
 }
 
 // NewSet validates docs, each on its own and together (one fleet, at
