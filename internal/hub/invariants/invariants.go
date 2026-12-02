@@ -286,6 +286,7 @@ func builtinRules() []Rule {
 	return []Rule{
 		secureBootEnabled(), firmwareComponentsHealthy(),
 		kernelMinVersion(), osReleaseAllowed(), osRollbackAvailable(),
+		kubernetesVersionSkew(), namespacesPodSecurity(),
 		noPrivilegedPods(), noHostNamespaces(), imagesFromAllowedRegistries(), containersHaveLimits(),
 	}
 }
