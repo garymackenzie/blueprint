@@ -18,8 +18,9 @@ type Current struct {
 	Known      bool
 	Generation uint64
 	Hash       protocol.StateHash
-	// BehindSince is when heartbeats first reported a newer generation than
-	// the stored one (deltas may still be in flight); zero when caught up.
+	// BehindSince is when heartbeats first reported a generation other than
+	// the stored one (deltas may still be in flight, or the heartbeat was
+	// overtaken by a later delta); zero when in step.
 	BehindSince time.Time
 	// ResyncRequestedAt is when the hub last asked for a snapshot.
 	ResyncRequestedAt time.Time
@@ -57,8 +58,9 @@ func ClassifyDelta(cur Current, d *agentv1.StateDelta) DeltaDecision {
 
 // Policy tunes when the hub asks for a resync.
 type Policy struct {
-	// BehindGrace is how long heartbeats may report a newer generation than
-	// the stored one before the hub gives up waiting for the deltas.
+	// BehindGrace is how long heartbeats may report a generation other than
+	// the stored one before the hub asks for a snapshot: a newer one while
+	// deltas are in flight, an older one while stale heartbeats drain.
 	BehindGrace time.Duration
 	// MinResyncInterval bounds how often one agent is asked for a snapshot.
 	MinResyncInterval time.Duration
@@ -87,15 +89,18 @@ func CheckHeartbeat(p Policy, cur Current, hb *agentv1.Heartbeat, now time.Time)
 	switch {
 	case !cur.Known:
 		need = agentv1.ResyncRequest_REASON_HUB_RESTART // the hub holds no state for this agent
-	case hb.GetGeneration() < cur.Generation:
-		need = agentv1.ResyncRequest_REASON_GENERATION_GAP // the agent restarted or went back
-	case hb.GetGeneration() > cur.Generation:
+	case hb.GetGeneration() != cur.Generation:
+		// Ahead: deltas may still be in flight. Behind: frames are applied
+		// out of order (ADR-0010), so this is usually a heartbeat sent before
+		// a delta the hub has already applied; the next one is in step. (An
+		// agent that restarted sends a snapshot on its new session anyway.)
+		// Either way, wait out the grace period before resyncing.
 		v.BehindSince = cur.BehindSince
 		if v.BehindSince.IsZero() {
 			v.BehindSince = now
 		}
 		if now.Sub(v.BehindSince) >= p.BehindGrace {
-			need = agentv1.ResyncRequest_REASON_GENERATION_GAP // the deltas never came
+			need = agentv1.ResyncRequest_REASON_GENERATION_GAP // the deltas never came, or the agent went back
 		}
 	case !hashOK || hash != cur.Hash:
 		need = agentv1.ResyncRequest_REASON_HASH_MISMATCH // same generation, different state

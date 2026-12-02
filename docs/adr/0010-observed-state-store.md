@@ -54,8 +54,7 @@ Every change for an agent first locks its `agent_state` row, so updates for one 
 - **Snapshot.** Once all chunks are present and the resources match the hash on the last chunk, the snapshot replaces the state whatever its generation (agents may restart from generation 1). History records only what actually changed. A snapshot that doesn't match its hash is discarded, and the hub asks again.
 - **Heartbeat.** It updates last-seen, then checks the agent against the stored state:
   - Same generation but a different hash: resync with `HASH_MISMATCH`.
-  - Agent behind the stored generation: resync with `GENERATION_GAP`.
-  - Agent ahead for longer than a grace period (90 s by default): resync with `GENERATION_GAP`.
+  - Agent ahead of, or behind, the stored generation for longer than a grace period (90 s by default): resync with `GENERATION_GAP`. Ahead means deltas are still in flight. Behind is usually a heartbeat that a later delta overtook, because ingest workers handle an agent's frames out of order. An agent that really went back (it restarted) sends a snapshot on its new session anyway. (Amended in #149: a heartbeat behind the stored generation used to resync at once, so a reordered heartbeat cost a needless full resync.)
   - No stored state: resync with `HUB_RESTART`.
 
   Resyncs are rate-limited to one per agent every 5 minutes. The limit is recorded in the same transaction.

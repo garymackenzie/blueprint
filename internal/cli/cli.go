@@ -2,7 +2,8 @@
 // wrapper around Run.
 //
 // Commands talk to the hub's admin API (--hub, --token) except `ca init`,
-// which runs offline on an admin machine.
+// which runs offline on an admin machine, and `desired validate|render`,
+// which read local files.
 package cli
 
 import (
@@ -75,6 +76,28 @@ Access (ADR-0014; the first admin token: bp-hub admin-token create):
   bp api-token list
   bp api-token revoke ID
   bp whoami                                 who the current token belongs to
+
+Desired state (ADR-0020, ADR-0021; local files, no hub):
+  bp desired validate PATH...               parse and check YAML files or directories
+  bp desired render --site S PATH...        the merged state for a site or cluster, and
+         [--cluster C] [--label k=v]...       which file set each value (--label: the
+                                            site's labels, for group selectors)
+
+Desired-state revisions on the hub (ADR-0023):
+  bp desired push DIR -m MESSAGE            validate, show the changes, create a revision
+         [--parent N] [--dry-run]             (operator; parent: what bp desired pull saved)
+  bp desired pull --fleet F DIR             write a revision's files (default: the head)
+         [--revision N]
+  bp desired log --fleet F [--limit 20]     the fleet's revisions, newest first [-o json]
+  bp desired show --fleet F [REV]           a revision: who, why, when, its files
+         [--file PATH] [-o json]              (--file prints one)
+  bp desired diff --fleet F [FROM [TO]]     what changed (default: the head and its parent)
+  bp desired diff DIR                       local files against the head
+  bp desired revert --fleet F REV [-m MSG]  a new revision with REV's files (operator)
+  bp desired pending --fleet F [--all]      revisions held for an admin (Git imports
+                                              that set approval: never)
+  bp desired apply-pending --fleet F REV    make a held revision the head (admin)
+  bp desired reject-pending --fleet F REV   refuse it (admin)
 
 Other:
   bp version
@@ -223,6 +246,8 @@ func dispatch(e env, rest []string) error {
 		return siteGet(e, rest[2:])
 	case cmd == "site" && sub == "label":
 		return siteLabel(e, rest[2:])
+	case cmd == "desired":
+		return desiredCmd(e, sub, rest[min(2, len(rest)):])
 	case cmd == "node" && sub == "inventory":
 		return nodeInventory(e, rest[2:])
 	default:

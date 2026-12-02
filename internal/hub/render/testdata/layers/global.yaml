@@ -1,0 +1,44 @@
+# Overrides at every layer (#31 golden renders): each value below is
+# overridden, merged, removed or locked by a more specific scope.
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Global
+metadata: {fleet: lab}
+labels: {blueprint.io/approval: usually}
+locks: ["os.sysctls[net.ipv4.ip_forward]"]
+firmware:
+  Dell/PowerEdge R660:
+    components:
+      bios: {class: bios, version: "2.4.4"}
+    bios: {secureBoot: true}
+os:
+  kernel: {args: [quiet]}
+  packages:
+    chrony: {}
+    openssh: {version: ">= 9.6p1"}
+    vim: {}
+  sysctls:
+    net.ipv4.ip_forward: {value: "1"}
+    vm.swappiness: {value: "10"}
+kubernetes: {distribution: rke2, version: v1.33.4+rke2r1, config: {disable: [rke2-ingress-nginx]}}
+cni: {type: cilium, version: 1.18.2, config: {enable-ipv6: "false"}}
+csi:
+  longhorn: {version: 1.12.0, settings: {default-replica-count: 3}}
+operators:
+  charts:
+    cert-manager: {repo: https://charts.jetstack.io, chart: cert-manager, version: v1.19.1, namespace: cert-manager}
+workloads:
+  manifests:
+    api:
+      manifest:
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata: {name: api, namespace: shop}
+        spec:
+          replicas: 2
+          template:
+            spec:
+              containers:
+                - {name: api, image: "registry.example/api:1.0"}
+                - {name: log, image: "registry.example/log:1.0"}
+invariants:
+  no-privileged-pods: {params: {exceptNamespaces: [kube-system]}}
