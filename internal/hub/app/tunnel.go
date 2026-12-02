@@ -20,6 +20,7 @@ import (
 	"github.com/garymackenzie/blueprint/internal/hub/ingest"
 	"github.com/garymackenzie/blueprint/internal/hub/natsbus"
 	"github.com/garymackenzie/blueprint/internal/hub/registration"
+	"github.com/garymackenzie/blueprint/internal/hub/relays"
 	"github.com/garymackenzie/blueprint/internal/hub/servertls"
 	"github.com/garymackenzie/blueprint/internal/hub/store"
 	"github.com/garymackenzie/blueprint/internal/pki"
@@ -42,8 +43,9 @@ func (d agentDirectory) CurrentKey(ctx context.Context, id *agentv1.Identity) (s
 
 // tunnelServer is the agent gateway and its mutual-TLS listener.
 type tunnelServer struct {
-	gw  *gateway.Gateway
-	bus *natsbus.Bus // nil without NATS
+	gw       *gateway.Gateway
+	assigner *relayAssigner // site relays (ADR-0019)
+	bus      *natsbus.Bus   // nil without NATS
 	// tools calls agents' MCP tools (ADR-0016), through NATS or this
 	// gateway; policies announces tool-policy changes.
 	tools    *agentmcp.Client
@@ -158,6 +160,7 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 	gcfg := gateway.Config{
 		Anchor: authority.Cert, Directory: agentDirectory{store: &store.Registrations{Pool: pool}},
 		Logger: log, Heartbeat: cfg.Tunnel.Heartbeat, Revalidate: cfg.Tunnel.Revalidate,
+		RelayMaxStreams: cfg.Tunnel.RelayMaxStreams, RelayMaxPending: cfg.Tunnel.RelayMaxPending,
 	}
 	observed := &store.Observed{Pool: pool}
 	ing := &ingest.Ingestor{Store: observed, Log: log, Frames: ingest.NewFramesCounter()}
@@ -181,8 +184,10 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 		log.InfoContext(ctx, "no NATS configured: single gateway replica, events logged")
 	}
 	pusher := withPolicies(&gcfg, pool, log)
+	assigner := withRelays(&gcfg, relays.Policy{Grace: cfg.Tunnel.RelayGrace, ReturnAfter: cfg.Tunnel.RelayReturnAfter}, &store.Relays{Pool: pool}, log)
 	gw := gateway.New(gcfg)
 	pusher.gw = gw
+	assigner.gw = gw
 	local.Tunnels = gw
 	var router agentmcp.Router = local
 	if bus != nil {
@@ -209,13 +214,18 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 			_ = raw.Close()
 			return nil, err
 		}
+		if err = shareRelays(ctx, assigner, bus); err != nil {
+			bus.Close()
+			_ = raw.Close()
+			return nil, err
+		}
 	}
 	mux := http.NewServeMux()
 	mux.Handle("GET "+gateway.Path, gw)
 	mux.Handle("GET "+gateway.RelayPath, http.HandlerFunc(gw.ServeRelay))
 	log.InfoContext(ctx, "agent tunnel gateway listening", "addr", raw.Addr().String())
 	return &tunnelServer{
-		gw: gw, bus: bus, tools: tools, policies: policies, ln: tls.NewListener(raw, tlsCfg), relayLn: tls.NewListener(gw.RelayListener(), tlsCfg),
+		gw: gw, assigner: assigner, bus: bus, tools: tools, policies: policies, ln: tls.NewListener(raw, tlsCfg), relayLn: tls.NewListener(gw.RelayListener(), tlsCfg),
 		observed: observed, ingest: ing, workers: cfg.Tunnel.IngestWorkers, history: cfg.Tunnel.HistoryMonths,
 		stale: 3 * cfg.Tunnel.Heartbeat, log: log,
 		staleAgents: prometheus.NewGauge(prometheus.GaugeOpts{
@@ -235,8 +245,9 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 
 // run serves tunnels and re-validates them until ctx ends, then closes them.
 func (t *tunnelServer) run(ctx context.Context) error {
-	errc := make(chan error, 5)
+	errc := make(chan error, 7)
 	go func() { errc <- t.gw.Run(ctx) }()
+	go func() { errc <- t.assigner.Run(ctx) }()
 	toolsDone := make(chan struct{}) // the MCP client closes its sessions through the bus
 	go func() { defer close(toolsDone); _ = t.tools.Run(ctx) }()
 	go func() { errc <- t.housekeeping(ctx) }()
