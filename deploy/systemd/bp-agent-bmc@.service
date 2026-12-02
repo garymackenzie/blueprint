@@ -1,0 +1,66 @@
+# One run of the node agent's BMC helper (ADR-0017), started by
+# bp-agent-bmc.socket for each connection. It takes no input: it finds the
+# BMC from SMBIOS type 42, reads the firmware inventory over Redfish, writes
+# one JSON report to the connection and exits.
+#
+# It holds the BMC account and nothing else: no capabilities, a read-only
+# filesystem, and network access only to the Host Interface subnets. It
+# never changes the host's network; bp-agent-bmc-link does that, without
+# the account.
+#
+# The account (a read-only BMC user) is one line, "username:password", in
+#   /etc/credstore/bp-agent.bmc                  (root, 0600), or
+#   /etc/credstore.encrypted/bp-agent.bmc        (systemd-creds encrypt, TPM-sealed where there is one)
+# Without it the firmware layer reports "no-credentials".
+#
+# A BMC whose SMBIOS record names another subnet needs a drop-in:
+#   [Service]
+#   IPAddressAllow=<subnet>
+[Unit]
+Description=Blueprint node agent BMC helper
+Documentation=https://github.com/garymackenzie/blueprint
+CollectMode=inactive-or-failed
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/bp-agent bmc
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+# BP_BMC_ACCESS, BP_BMC_ENDPOINT, BP_BMC_CA_FILE, BP_BMC_TLS_PIN.
+EnvironmentFile=-/etc/blueprint/agent.env
+User=root
+RuntimeMaxSec=120
+MemoryMax=64M
+CPUQuota=50%
+
+# The BMC account, plain or encrypted; missing is not an error (systemd 254+).
+ImportCredential=bp-agent.bmc
+
+# Sandbox: root for the root-only SMBIOS table and system UUID, but no
+# capabilities; HTTPS to the Host Interface only.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+# Link-local (iDRAC's USB NIC, IPv6) and iLO's default virtual-NIC subnet.
+IPAddressDeny=any
+IPAddressAllow=169.254.0.0/16 fe80::/10 16.1.15.0/30
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources

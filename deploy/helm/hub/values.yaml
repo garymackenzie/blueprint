@@ -66,8 +66,26 @@ tunnel:
 # NATS with JetStream (ADR-0004): agent connect/disconnect events, and routing
 # so a hub component can reach an agent whichever replica holds its tunnel.
 # Required for more than one hub replica; empty runs a single replica.
+# In production, sign the hub in to NATS and limit it to what it uses: see
+# docs/guides/nats.md and deploy/nats/hub-permissions.conf (ADR-0018).
 nats:
-  url: ""   # e.g. nats://nats.nats.svc:4222
+  url: ""   # e.g. tls://nats.nats.svc:4222
+  # How the hub signs in: an existing Secret holding a JWT creds file
+  # (credsKey) or an nkey seed (nkeyKey). Not needed when the client
+  # certificate below signs it in (verify_and_map on the server).
+  auth:
+    existingSecret: ""
+    credsKey: ""   # e.g. hub.creds
+    nkeyKey: ""    # e.g. hub.nk
+  # TLS to NATS: an existing Secret (a cert-manager Certificate's Secret
+  # works as is) with the CA that signed the server's certificate and,
+  # optionally, the hub's client certificate for mutual TLS.
+  tls:
+    existingSecret: ""
+    caKey: ca.crt         # empty: trust the system's CAs
+    clientCert: false     # true: also present certKey/keyKey (mutual TLS)
+    certKey: tls.crt
+    keyKey: tls.key
 
 # Approve every registration automatically. Lab use only.
 autoApprove: false

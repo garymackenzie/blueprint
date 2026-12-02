@@ -1,0 +1,21 @@
+{
+  "Id": "Bios",
+  "AttributeRegistry": "BiosAttributeRegistry.v1_0_3",
+  "@Redfish.Settings": {
+    "SettingsObject": {
+      "@odata.id": "/redfish/v1/Systems/System.Embedded.1/Bios/Settings"
+    }
+  },
+  "Attributes": {
+    "AssetTag": "STORE-0042",
+    "BootMode": "Uefi",
+    "IscsiInitiatorChapSecret": "fixture-not-a-real-secret",
+    "LogicalProc": "Enabled",
+    "ProcVirtualization": "Enabled",
+    "SecureBoot": "Enabled",
+    "SecureBootMode": "DeployedMode",
+    "SriovGlobalEnable": "Disabled",
+    "SysProfile": "PerfPerWattOptimizedDapc"
+  },
+  "@odata.id": "/redfish/v1/Systems/System.Embedded.1/Bios"
+}
