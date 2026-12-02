@@ -279,8 +279,10 @@ func (c *Client) Run(ctx context.Context) error {
 }
 
 // wait sleeps for the backoff, ending early if the certificate is renewed
-// (the gateway refuses the superseded key, so waiting longer is pointless).
-// It returns an error only when ctx ends.
+// (the gateway refuses the superseded key, so waiting longer is pointless)
+// or a reconnect is asked for (e.g. the site relay is back, and the backoff
+// grew while the hub was unreachable directly). It returns an error only
+// when ctx ends.
 func (c *Client) wait(ctx context.Context, d time.Duration) error {
 	wctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -289,6 +291,8 @@ func (c *Client) wait(ctx context.Context, d time.Duration) error {
 		defer close(done)
 		select {
 		case <-c.renewed:
+			cancel()
+		case <-c.reconnect:
 			cancel()
 		case <-wctx.Done():
 		}
