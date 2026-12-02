@@ -35,6 +35,17 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- end -}}
 {{- end -}}
 
+{{/* Where registrations through site relays are forwarded (ADR-0022):
+relay.registrationUpstream, else the ingress host when the ingress
+terminates TLS, else nothing (the hub serves them, or doesn't take them). */}}
+{{- define "hub.registrationUpstream" -}}
+{{- if .Values.relay.registrationUpstream -}}
+{{- .Values.relay.registrationUpstream -}}
+{{- else if and .Values.ingress.enabled .Values.ingress.host (eq .Values.tls.mode "off") -}}
+{{- printf "%s:443" .Values.ingress.host -}}
+{{- end -}}
+{{- end -}}
+
 {{/* NATS is used: agent tunnels are on and nats.url is set. */}}
 {{- define "hub.natsOn" -}}
 {{- if and (ne .Values.ca.mode "off") .Values.nats.url -}}true{{- end -}}
