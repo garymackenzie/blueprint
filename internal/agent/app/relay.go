@@ -49,9 +49,9 @@ func newSiteRelay(cfg config.Config, tun *tunnel.Client, roots *x509.CertPool, l
 	r := &siteRelay{log: log, wake: make(chan struct{}, 1)}
 	r.path = &relay.Path{
 		Configured: cfg.Relay.Addr, Claimed: cfg.Identity, ProbeInterval: cfg.Relay.ProbeInterval,
-		Reconnect: tun.Reconnect, Log: log,
+		BlindOnly: cfg.Relay.TrustNever, Reconnect: tun.Reconnect, Log: log,
 	}
-	tun.DialContext = r.path.DialContext
+	tun.DialTLS = r.path.DialTLS
 	tun.OnSessionResult = r.path.Report
 	if cfg.Relay.MDNS {
 		r.path.Discover = (&relay.Discoverer{Identity: cfg.Identity}).Find
