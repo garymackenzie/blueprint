@@ -31,6 +31,56 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// StreamPurpose says what a stream carries (ADR-0022).
+type StreamPurpose int32
+
+const (
+	// An agent's tunnel: blind (its own TLS) or vouched (framed messages).
+	StreamPurpose_STREAM_PURPOSE_TUNNEL_UNSPECIFIED StreamPurpose = 0
+	// An agent's HTTPS to the hub's registration API (/v1/register*,
+	// /v1/renew): always blind, never vouched, whatever the trust mode.
+	StreamPurpose_STREAM_PURPOSE_REGISTRATION StreamPurpose = 1
+)
+
+// Enum value maps for StreamPurpose.
+var (
+	StreamPurpose_name = map[int32]string{
+		0: "STREAM_PURPOSE_TUNNEL_UNSPECIFIED",
+		1: "STREAM_PURPOSE_REGISTRATION",
+	}
+	StreamPurpose_value = map[string]int32{
+		"STREAM_PURPOSE_TUNNEL_UNSPECIFIED": 0,
+		"STREAM_PURPOSE_REGISTRATION":       1,
+	}
+)
+
+func (x StreamPurpose) Enum() *StreamPurpose {
+	p := new(StreamPurpose)
+	*p = x
+	return p
+}
+
+func (x StreamPurpose) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (StreamPurpose) Descriptor() protoreflect.EnumDescriptor {
+	return file_blueprint_relay_v1alpha1_relay_proto_enumTypes[0].Descriptor()
+}
+
+func (StreamPurpose) Type() protoreflect.EnumType {
+	return &file_blueprint_relay_v1alpha1_relay_proto_enumTypes[0]
+}
+
+func (x StreamPurpose) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use StreamPurpose.Descriptor instead.
+func (StreamPurpose) EnumDescriptor() ([]byte, []int) {
+	return file_blueprint_relay_v1alpha1_relay_proto_rawDescGZIP(), []int{0}
+}
+
 type Close_Code int32
 
 const (
@@ -74,11 +124,11 @@ func (x Close_Code) String() string {
 }
 
 func (Close_Code) Descriptor() protoreflect.EnumDescriptor {
-	return file_blueprint_relay_v1alpha1_relay_proto_enumTypes[0].Descriptor()
+	return file_blueprint_relay_v1alpha1_relay_proto_enumTypes[1].Descriptor()
 }
 
 func (Close_Code) Type() protoreflect.EnumType {
-	return &file_blueprint_relay_v1alpha1_relay_proto_enumTypes[0]
+	return &file_blueprint_relay_v1alpha1_relay_proto_enumTypes[1]
 }
 
 func (x Close_Code) Number() protoreflect.EnumNumber {
@@ -100,7 +150,8 @@ const (
 	LanReply_STATUS_BUSY LanReply_Status = 2
 	// The relay has no tunnel to the hub right now.
 	LanReply_STATUS_NO_UPSTREAM LanReply_Status = 3
-	// The relay won't carry this node (e.g. trusted only, node is blind only).
+	// The relay won't carry this node (e.g. trusted only, node is blind only,
+	// or the hub doesn't accept registration through relays).
 	LanReply_STATUS_REFUSED LanReply_Status = 4
 )
 
@@ -133,11 +184,11 @@ func (x LanReply_Status) String() string {
 }
 
 func (LanReply_Status) Descriptor() protoreflect.EnumDescriptor {
-	return file_blueprint_relay_v1alpha1_relay_proto_enumTypes[1].Descriptor()
+	return file_blueprint_relay_v1alpha1_relay_proto_enumTypes[2].Descriptor()
 }
 
 func (LanReply_Status) Type() protoreflect.EnumType {
-	return &file_blueprint_relay_v1alpha1_relay_proto_enumTypes[1]
+	return &file_blueprint_relay_v1alpha1_relay_proto_enumTypes[2]
 }
 
 func (x LanReply_Status) Number() protoreflect.EnumNumber {
@@ -403,7 +454,10 @@ type RelayHelloAck struct {
 	MaxStreams        uint32               `protobuf:"varint,4,opt,name=max_streams,json=maxStreams,proto3" json:"max_streams,omitempty"`
 	HeartbeatInterval *durationpb.Duration `protobuf:"bytes,5,opt,name=heartbeat_interval,json=heartbeatInterval,proto3" json:"heartbeat_interval,omitempty"`
 	// The trust mode the hub grants this relay now (TrustUpdate changes it).
-	Trust         v1alpha1.RelayTrust `protobuf:"varint,6,opt,name=trust,proto3,enum=blueprint.agent.v1alpha1.RelayTrust" json:"trust,omitempty"`
+	Trust v1alpha1.RelayTrust `protobuf:"varint,6,opt,name=trust,proto3,enum=blueprint.agent.v1alpha1.RelayTrust" json:"trust,omitempty"`
+	// The hub accepts registration streams (ADR-0022). Without it the relay
+	// refuses node agents that ask to register or renew through it.
+	Registration  bool `protobuf:"varint,7,opt,name=registration,proto3" json:"registration,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -480,6 +534,13 @@ func (x *RelayHelloAck) GetTrust() v1alpha1.RelayTrust {
 	return v1alpha1.RelayTrust(0)
 }
 
+func (x *RelayHelloAck) GetRegistration() bool {
+	if x != nil {
+		return x.Registration
+	}
+	return false
+}
+
 // Open starts a stream (relay → hub). Stream IDs are chosen by the relay,
 // increase, and are never reused on one tunnel.
 type Open struct {
@@ -489,7 +550,10 @@ type Open struct {
 	LanRemote string `protobuf:"bytes,2,opt,name=lan_remote,json=lanRemote,proto3" json:"lan_remote,omitempty"`
 	// Set only in trusted mode: the relay checked this agent's certificate and
 	// speaks for it. Without it the stream carries the agent's own TLS.
-	Vouch         *Vouch `protobuf:"bytes,3,opt,name=vouch,proto3" json:"vouch,omitempty"`
+	// Never set on a registration stream.
+	Vouch *Vouch `protobuf:"bytes,3,opt,name=vouch,proto3" json:"vouch,omitempty"`
+	// What the stream carries.
+	Purpose       StreamPurpose `protobuf:"varint,4,opt,name=purpose,proto3,enum=blueprint.relay.v1alpha1.StreamPurpose" json:"purpose,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -543,6 +607,13 @@ func (x *Open) GetVouch() *Vouch {
 		return x.Vouch
 	}
 	return nil
+}
+
+func (x *Open) GetPurpose() StreamPurpose {
+	if x != nil {
+		return x.Purpose
+	}
+	return StreamPurpose_STREAM_PURPOSE_TUNNEL_UNSPECIFIED
 }
 
 // Vouch is what a trusted relay asserts about a node agent it authenticated.
@@ -885,7 +956,10 @@ type LanOpen struct {
 	// The node refuses to be vouched for (BP_RELAY_TRUST=never).
 	BlindOnly bool `protobuf:"varint,2,opt,name=blind_only,json=blindOnly,proto3" json:"blind_only,omitempty"`
 	// Only asking whether the relay is ready; the relay answers and closes.
-	Probe         bool `protobuf:"varint,3,opt,name=probe,proto3" json:"probe,omitempty"`
+	Probe bool `protobuf:"varint,3,opt,name=probe,proto3" json:"probe,omitempty"`
+	// What the connection will carry. A registration connection is always
+	// carried blind (ADR-0022).
+	Purpose       StreamPurpose `protobuf:"varint,4,opt,name=purpose,proto3,enum=blueprint.relay.v1alpha1.StreamPurpose" json:"purpose,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -939,6 +1013,13 @@ func (x *LanOpen) GetProbe() bool {
 		return x.Probe
 	}
 	return false
+}
+
+func (x *LanOpen) GetPurpose() StreamPurpose {
+	if x != nil {
+		return x.Purpose
+	}
+	return StreamPurpose_STREAM_PURPOSE_TUNNEL_UNSPECIFIED
 }
 
 // LanReply is the relay's answer to LanOpen, uvarint length-prefixed.
@@ -1025,7 +1106,7 @@ const file_blueprint_relay_v1alpha1_relay_proto_rawDesc = "" +
 	"\x11protocol_versions\x18\x01 \x03(\tR\x10protocolVersions\x12#\n" +
 	"\ragent_version\x18\x02 \x01(\tR\fagentVersion\x12\x1f\n" +
 	"\vmax_streams\x18\x03 \x01(\rR\n" +
-	"maxStreams\"\xa7\x02\n" +
+	"maxStreams\"\xcb\x02\n" +
 	"\rRelayHelloAck\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\tR\x0fprotocolVersion\x12\x1d\n" +
 	"\n" +
@@ -1034,12 +1115,14 @@ const file_blueprint_relay_v1alpha1_relay_proto_rawDesc = "" +
 	"\vmax_streams\x18\x04 \x01(\rR\n" +
 	"maxStreams\x12H\n" +
 	"\x12heartbeat_interval\x18\x05 \x01(\v2\x19.google.protobuf.DurationR\x11heartbeatInterval\x12:\n" +
-	"\x05trust\x18\x06 \x01(\x0e2$.blueprint.agent.v1alpha1.RelayTrustR\x05trust\"y\n" +
+	"\x05trust\x18\x06 \x01(\x0e2$.blueprint.agent.v1alpha1.RelayTrustR\x05trust\x12\"\n" +
+	"\fregistration\x18\a \x01(\bR\fregistration\"\xbc\x01\n" +
 	"\x04Open\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\rR\bstreamId\x12\x1d\n" +
 	"\n" +
 	"lan_remote\x18\x02 \x01(\tR\tlanRemote\x125\n" +
-	"\x05vouch\x18\x03 \x01(\v2\x1f.blueprint.relay.v1alpha1.VouchR\x05vouch\"\xa9\x01\n" +
+	"\x05vouch\x18\x03 \x01(\v2\x1f.blueprint.relay.v1alpha1.VouchR\x05vouch\x12A\n" +
+	"\apurpose\x18\x04 \x01(\x0e2'.blueprint.relay.v1alpha1.StreamPurposeR\apurpose\"\xa9\x01\n" +
 	"\x05Vouch\x12>\n" +
 	"\bidentity\x18\x01 \x01(\v2\".blueprint.agent.v1alpha1.IdentityR\bidentity\x127\n" +
 	"\x04mode\x18\x02 \x01(\x0e2#.blueprint.agent.v1alpha1.AgentModeR\x04mode\x12'\n" +
@@ -1064,12 +1147,13 @@ const file_blueprint_relay_v1alpha1_relay_proto_rawDesc = "" +
 	"\tstream_id\x18\x01 \x01(\rR\bstreamId\x12>\n" +
 	"\bidentity\x18\x02 \x01(\v2\".blueprint.agent.v1alpha1.IdentityR\bidentity\"I\n" +
 	"\vTrustUpdate\x12:\n" +
-	"\x05trust\x18\x01 \x01(\x0e2$.blueprint.agent.v1alpha1.RelayTrustR\x05trust\"|\n" +
+	"\x05trust\x18\x01 \x01(\x0e2$.blueprint.agent.v1alpha1.RelayTrustR\x05trust\"\xbf\x01\n" +
 	"\aLanOpen\x12<\n" +
 	"\aclaimed\x18\x01 \x01(\v2\".blueprint.agent.v1alpha1.IdentityR\aclaimed\x12\x1d\n" +
 	"\n" +
 	"blind_only\x18\x02 \x01(\bR\tblindOnly\x12\x14\n" +
-	"\x05probe\x18\x03 \x01(\bR\x05probe\"\x94\x02\n" +
+	"\x05probe\x18\x03 \x01(\bR\x05probe\x12A\n" +
+	"\apurpose\x18\x04 \x01(\x0e2'.blueprint.relay.v1alpha1.StreamPurposeR\apurpose\"\x94\x02\n" +
 	"\bLanReply\x12A\n" +
 	"\x06status\x18\x01 \x01(\x0e2).blueprint.relay.v1alpha1.LanReply.StatusR\x06status\x12:\n" +
 	"\x05trust\x18\x02 \x01(\x0e2$.blueprint.agent.v1alpha1.RelayTrustR\x05trust\x12\x18\n" +
@@ -1079,7 +1163,10 @@ const file_blueprint_relay_v1alpha1_relay_proto_rawDesc = "" +
 	"\fSTATUS_READY\x10\x01\x12\x0f\n" +
 	"\vSTATUS_BUSY\x10\x02\x12\x16\n" +
 	"\x12STATUS_NO_UPSTREAM\x10\x03\x12\x12\n" +
-	"\x0eSTATUS_REFUSED\x10\x04BVZTgithub.com/garymackenzie/blueprint/api/gen/go/blueprint/relay/v1alpha1;relayv1alpha1b\x06proto3"
+	"\x0eSTATUS_REFUSED\x10\x04*W\n" +
+	"\rStreamPurpose\x12%\n" +
+	"!STREAM_PURPOSE_TUNNEL_UNSPECIFIED\x10\x00\x12\x1f\n" +
+	"\x1bSTREAM_PURPOSE_REGISTRATION\x10\x01BVZTgithub.com/garymackenzie/blueprint/api/gen/go/blueprint/relay/v1alpha1;relayv1alpha1b\x06proto3"
 
 var (
 	file_blueprint_relay_v1alpha1_relay_proto_rawDescOnce sync.Once
@@ -1093,53 +1180,56 @@ func file_blueprint_relay_v1alpha1_relay_proto_rawDescGZIP() []byte {
 	return file_blueprint_relay_v1alpha1_relay_proto_rawDescData
 }
 
-var file_blueprint_relay_v1alpha1_relay_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_blueprint_relay_v1alpha1_relay_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
 var file_blueprint_relay_v1alpha1_relay_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_blueprint_relay_v1alpha1_relay_proto_goTypes = []any{
-	(Close_Code)(0),             // 0: blueprint.relay.v1alpha1.Close.Code
-	(LanReply_Status)(0),        // 1: blueprint.relay.v1alpha1.LanReply.Status
-	(*RelayFrame)(nil),          // 2: blueprint.relay.v1alpha1.RelayFrame
-	(*RelayHello)(nil),          // 3: blueprint.relay.v1alpha1.RelayHello
-	(*RelayHelloAck)(nil),       // 4: blueprint.relay.v1alpha1.RelayHelloAck
-	(*Open)(nil),                // 5: blueprint.relay.v1alpha1.Open
-	(*Vouch)(nil),               // 6: blueprint.relay.v1alpha1.Vouch
-	(*Data)(nil),                // 7: blueprint.relay.v1alpha1.Data
-	(*Window)(nil),              // 8: blueprint.relay.v1alpha1.Window
-	(*Close)(nil),               // 9: blueprint.relay.v1alpha1.Close
-	(*Authenticated)(nil),       // 10: blueprint.relay.v1alpha1.Authenticated
-	(*TrustUpdate)(nil),         // 11: blueprint.relay.v1alpha1.TrustUpdate
-	(*LanOpen)(nil),             // 12: blueprint.relay.v1alpha1.LanOpen
-	(*LanReply)(nil),            // 13: blueprint.relay.v1alpha1.LanReply
-	(*durationpb.Duration)(nil), // 14: google.protobuf.Duration
-	(v1alpha1.RelayTrust)(0),    // 15: blueprint.agent.v1alpha1.RelayTrust
-	(*v1alpha1.Identity)(nil),   // 16: blueprint.agent.v1alpha1.Identity
-	(v1alpha1.AgentMode)(0),     // 17: blueprint.agent.v1alpha1.AgentMode
+	(StreamPurpose)(0),          // 0: blueprint.relay.v1alpha1.StreamPurpose
+	(Close_Code)(0),             // 1: blueprint.relay.v1alpha1.Close.Code
+	(LanReply_Status)(0),        // 2: blueprint.relay.v1alpha1.LanReply.Status
+	(*RelayFrame)(nil),          // 3: blueprint.relay.v1alpha1.RelayFrame
+	(*RelayHello)(nil),          // 4: blueprint.relay.v1alpha1.RelayHello
+	(*RelayHelloAck)(nil),       // 5: blueprint.relay.v1alpha1.RelayHelloAck
+	(*Open)(nil),                // 6: blueprint.relay.v1alpha1.Open
+	(*Vouch)(nil),               // 7: blueprint.relay.v1alpha1.Vouch
+	(*Data)(nil),                // 8: blueprint.relay.v1alpha1.Data
+	(*Window)(nil),              // 9: blueprint.relay.v1alpha1.Window
+	(*Close)(nil),               // 10: blueprint.relay.v1alpha1.Close
+	(*Authenticated)(nil),       // 11: blueprint.relay.v1alpha1.Authenticated
+	(*TrustUpdate)(nil),         // 12: blueprint.relay.v1alpha1.TrustUpdate
+	(*LanOpen)(nil),             // 13: blueprint.relay.v1alpha1.LanOpen
+	(*LanReply)(nil),            // 14: blueprint.relay.v1alpha1.LanReply
+	(*durationpb.Duration)(nil), // 15: google.protobuf.Duration
+	(v1alpha1.RelayTrust)(0),    // 16: blueprint.agent.v1alpha1.RelayTrust
+	(*v1alpha1.Identity)(nil),   // 17: blueprint.agent.v1alpha1.Identity
+	(v1alpha1.AgentMode)(0),     // 18: blueprint.agent.v1alpha1.AgentMode
 }
 var file_blueprint_relay_v1alpha1_relay_proto_depIdxs = []int32{
-	3,  // 0: blueprint.relay.v1alpha1.RelayFrame.hello:type_name -> blueprint.relay.v1alpha1.RelayHello
-	4,  // 1: blueprint.relay.v1alpha1.RelayFrame.hello_ack:type_name -> blueprint.relay.v1alpha1.RelayHelloAck
-	5,  // 2: blueprint.relay.v1alpha1.RelayFrame.open:type_name -> blueprint.relay.v1alpha1.Open
-	7,  // 3: blueprint.relay.v1alpha1.RelayFrame.data:type_name -> blueprint.relay.v1alpha1.Data
-	8,  // 4: blueprint.relay.v1alpha1.RelayFrame.window:type_name -> blueprint.relay.v1alpha1.Window
-	9,  // 5: blueprint.relay.v1alpha1.RelayFrame.close:type_name -> blueprint.relay.v1alpha1.Close
-	10, // 6: blueprint.relay.v1alpha1.RelayFrame.authenticated:type_name -> blueprint.relay.v1alpha1.Authenticated
-	11, // 7: blueprint.relay.v1alpha1.RelayFrame.trust:type_name -> blueprint.relay.v1alpha1.TrustUpdate
-	14, // 8: blueprint.relay.v1alpha1.RelayHelloAck.heartbeat_interval:type_name -> google.protobuf.Duration
-	15, // 9: blueprint.relay.v1alpha1.RelayHelloAck.trust:type_name -> blueprint.agent.v1alpha1.RelayTrust
-	6,  // 10: blueprint.relay.v1alpha1.Open.vouch:type_name -> blueprint.relay.v1alpha1.Vouch
-	16, // 11: blueprint.relay.v1alpha1.Vouch.identity:type_name -> blueprint.agent.v1alpha1.Identity
-	17, // 12: blueprint.relay.v1alpha1.Vouch.mode:type_name -> blueprint.agent.v1alpha1.AgentMode
-	0,  // 13: blueprint.relay.v1alpha1.Close.code:type_name -> blueprint.relay.v1alpha1.Close.Code
-	16, // 14: blueprint.relay.v1alpha1.Authenticated.identity:type_name -> blueprint.agent.v1alpha1.Identity
-	15, // 15: blueprint.relay.v1alpha1.TrustUpdate.trust:type_name -> blueprint.agent.v1alpha1.RelayTrust
-	16, // 16: blueprint.relay.v1alpha1.LanOpen.claimed:type_name -> blueprint.agent.v1alpha1.Identity
-	1,  // 17: blueprint.relay.v1alpha1.LanReply.status:type_name -> blueprint.relay.v1alpha1.LanReply.Status
-	15, // 18: blueprint.relay.v1alpha1.LanReply.trust:type_name -> blueprint.agent.v1alpha1.RelayTrust
-	19, // [19:19] is the sub-list for method output_type
-	19, // [19:19] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	4,  // 0: blueprint.relay.v1alpha1.RelayFrame.hello:type_name -> blueprint.relay.v1alpha1.RelayHello
+	5,  // 1: blueprint.relay.v1alpha1.RelayFrame.hello_ack:type_name -> blueprint.relay.v1alpha1.RelayHelloAck
+	6,  // 2: blueprint.relay.v1alpha1.RelayFrame.open:type_name -> blueprint.relay.v1alpha1.Open
+	8,  // 3: blueprint.relay.v1alpha1.RelayFrame.data:type_name -> blueprint.relay.v1alpha1.Data
+	9,  // 4: blueprint.relay.v1alpha1.RelayFrame.window:type_name -> blueprint.relay.v1alpha1.Window
+	10, // 5: blueprint.relay.v1alpha1.RelayFrame.close:type_name -> blueprint.relay.v1alpha1.Close
+	11, // 6: blueprint.relay.v1alpha1.RelayFrame.authenticated:type_name -> blueprint.relay.v1alpha1.Authenticated
+	12, // 7: blueprint.relay.v1alpha1.RelayFrame.trust:type_name -> blueprint.relay.v1alpha1.TrustUpdate
+	15, // 8: blueprint.relay.v1alpha1.RelayHelloAck.heartbeat_interval:type_name -> google.protobuf.Duration
+	16, // 9: blueprint.relay.v1alpha1.RelayHelloAck.trust:type_name -> blueprint.agent.v1alpha1.RelayTrust
+	7,  // 10: blueprint.relay.v1alpha1.Open.vouch:type_name -> blueprint.relay.v1alpha1.Vouch
+	0,  // 11: blueprint.relay.v1alpha1.Open.purpose:type_name -> blueprint.relay.v1alpha1.StreamPurpose
+	17, // 12: blueprint.relay.v1alpha1.Vouch.identity:type_name -> blueprint.agent.v1alpha1.Identity
+	18, // 13: blueprint.relay.v1alpha1.Vouch.mode:type_name -> blueprint.agent.v1alpha1.AgentMode
+	1,  // 14: blueprint.relay.v1alpha1.Close.code:type_name -> blueprint.relay.v1alpha1.Close.Code
+	17, // 15: blueprint.relay.v1alpha1.Authenticated.identity:type_name -> blueprint.agent.v1alpha1.Identity
+	16, // 16: blueprint.relay.v1alpha1.TrustUpdate.trust:type_name -> blueprint.agent.v1alpha1.RelayTrust
+	17, // 17: blueprint.relay.v1alpha1.LanOpen.claimed:type_name -> blueprint.agent.v1alpha1.Identity
+	0,  // 18: blueprint.relay.v1alpha1.LanOpen.purpose:type_name -> blueprint.relay.v1alpha1.StreamPurpose
+	2,  // 19: blueprint.relay.v1alpha1.LanReply.status:type_name -> blueprint.relay.v1alpha1.LanReply.Status
+	16, // 20: blueprint.relay.v1alpha1.LanReply.trust:type_name -> blueprint.agent.v1alpha1.RelayTrust
+	21, // [21:21] is the sub-list for method output_type
+	21, // [21:21] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_blueprint_relay_v1alpha1_relay_proto_init() }
@@ -1162,7 +1252,7 @@ func file_blueprint_relay_v1alpha1_relay_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_blueprint_relay_v1alpha1_relay_proto_rawDesc), len(file_blueprint_relay_v1alpha1_relay_proto_rawDesc)),
-			NumEnums:      2,
+			NumEnums:      3,
 			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   0,

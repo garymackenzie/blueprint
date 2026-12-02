@@ -140,10 +140,11 @@ func TestRegistrationsCommands(t *testing.T) {
 		"identity":{"fleet":"retail","site":"store-1","node":"pos-01"},"created_at":"` + created + `",
 		"facts":{"serial":"CZJ1","hostname":"pos-01"}},
 		{"id":"r2","status":"pending","mode":"node","identity":{"fleet":"retail"},"created_at":"` + created + `",
-		"facts":{"macs":["aa:bb:cc:dd:ee:ff"]}}]}`}
+		"facts":{"macs":["aa:bb:cc:dd:ee:ff"]},"via_relay":"retail/store-1/c1/_"}]}`}
 	code, out, _ := runBP(t, hub, "registrations", "list")
 	if code != 0 || hub.path != "/api/v1/registrations?status=pending" ||
-		!strings.Contains(out, "fleet=retail site=store-1 node=pos-01") || !strings.Contains(out, "aa:bb:cc:dd:ee:ff") || !strings.Contains(out, "1h30m") {
+		!strings.Contains(out, "fleet=retail site=store-1 node=pos-01") || !strings.Contains(out, "aa:bb:cc:dd:ee:ff") || !strings.Contains(out, "1h30m") ||
+		!strings.Contains(out, "retail/store-1/c1/_") || !strings.Contains(out, "direct") {
 		t.Fatalf("list: %d %s\n%s", code, hub.path, out)
 	}
 	if code, out, _ = runBP(t, &fakeHub{reply: `{"registrations":[]}`}, "registrations", "list", "--status", "issued"); code != 0 || !strings.Contains(out, "No issued registrations") {
