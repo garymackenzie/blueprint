@@ -23,7 +23,7 @@ func TestSimRelayWiring(t *testing.T) {
 	for _, a := range agents {
 		c := &tunnel.Client{OnFrame: func(_ context.Context, f *agentv1.Frame) { passed = append(passed, f) }}
 		r, p := s.useRelay(a, c)
-		if p == nil || c.DialContext == nil || c.OnSessionResult == nil {
+		if p == nil || c.DialTLS == nil || c.OnSessionResult == nil {
 			t.Fatal("path not wired")
 		}
 		isCluster := a.Mode() == agentv1.AgentMode_AGENT_MODE_CLUSTER

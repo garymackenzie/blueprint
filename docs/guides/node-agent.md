@@ -194,6 +194,7 @@ All go in `/etc/blueprint/agent.env`:
 | `BP_RELAY_MAX_STREAMS` | `64` | The most machines this relay carries |
 | `BP_RELAY_PROBE_INTERVAL` | `1m` | How often a machine that fell back to the hub checks whether the relay is back |
 | `BP_RELAY_MDNS` | `true` | Find the relay by mDNS (`_bp-relay._tcp.local`) when none is configured or named by the hub, and announce this machine's relay while it is one; answers are only hints |
+| `BP_RELAY_TRUST` | `allow` | `never`: this machine is only ever carried end to end, never vouched for by a trusted relay (it then uses blind relays or connects directly) |
 
 ## Site relay
 

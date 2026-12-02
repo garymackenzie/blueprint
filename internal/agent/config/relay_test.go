@@ -30,12 +30,12 @@ func TestRelaySettings(t *testing.T) {
 	}
 
 	c, err = Load(node, []string{"--relay-addr", "10.0.0.5:8444,relay.lan:8444", "--relay-eligible=false"},
-		env(with("BP_RELAY_MODE", "direct", "BP_RELAY_ADVERTISE", "192.168.1.9:8444", "BP_RELAY_MAX_STREAMS", "20", "BP_RELAY_PROBE_INTERVAL", "30s")), host("n1"))
+		env(with("BP_RELAY_TRUST", "never", "BP_RELAY_MODE", "direct", "BP_RELAY_ADVERTISE", "192.168.1.9:8444", "BP_RELAY_MAX_STREAMS", "20", "BP_RELAY_PROBE_INTERVAL", "30s")), host("n1"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !c.Relay.Direct || c.Relay.Eligible || !slices.Equal(c.Relay.Addr, []string{"10.0.0.5:8444", "relay.lan:8444"}) ||
-		!slices.Equal(c.Relay.Advertise, []string{"192.168.1.9:8444"}) || c.Relay.MaxStreams != 20 || c.Relay.ProbeInterval != 30*time.Second {
+		!slices.Equal(c.Relay.Advertise, []string{"192.168.1.9:8444"}) || c.Relay.MaxStreams != 20 || c.Relay.ProbeInterval != 30*time.Second || !c.Relay.TrustNever {
 		t.Fatalf("settings = %+v", c.Relay)
 	}
 
@@ -48,6 +48,7 @@ func TestRelaySettings(t *testing.T) {
 		"address without port": with("BP_RELAY_ADDR", "10.0.0.5"),
 		"bad listen":           with("BP_RELAY_LISTEN", "8444"),
 		"bad mdns":             with("BP_RELAY_MDNS", "loud"),
+		"bad trust":            with("BP_RELAY_TRUST", "sometimes"),
 	} {
 		if _, err := Load(node, nil, env(m), host("n1")); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
