@@ -1,0 +1,18 @@
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Group
+metadata: {fleet: lab, name: edge}
+selector: {matchLabels: {tier: edge}}
+priority: 10
+labels: {blueprint.io/maintenance-window: "sat 01:00-05:00 Europe/Berlin"}
+firmware:
+  Dell/PowerEdge R660:
+    components:
+      bios: {version: "2.5.0"}   # scalar override
+os:
+  kernel: {args: [quiet, "console=ttyS0"]}   # typed list replaced
+  packages:
+    telnet: {ensure: absent}   # must not be installed
+kubernetes: {version: v1.33.5+rke2r1}
+workloads:
+  namespaces:
+    shop: {exclusive: true}
