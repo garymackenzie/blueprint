@@ -38,6 +38,7 @@ internal/agent/observe/k8s             85
 internal/agent/osinv                   90
 internal/agent/priv                    85
 internal/agent/hostexec                85
+internal/agent/hostif                  90
 internal/agent/tools                   90
 internal/hub/rbac                      90
 internal/hub/inventory                 90
