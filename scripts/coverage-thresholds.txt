@@ -26,6 +26,7 @@ internal/sim                           85     db
 pkg/desired                            85
 internal/hub/desiredstore              90
 internal/hub/drift                     90
+internal/hub/invariants                90
 internal/hub/render                    90
 internal/hub/fingerprint               90
 internal/hub/policy                    90
