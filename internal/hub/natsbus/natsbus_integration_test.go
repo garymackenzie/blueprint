@@ -23,6 +23,7 @@ import (
 	"github.com/garymackenzie/blueprint/internal/hub/agentmcp"
 	"github.com/garymackenzie/blueprint/internal/hub/gateway"
 	"github.com/garymackenzie/blueprint/internal/hub/ingest"
+	"github.com/garymackenzie/blueprint/internal/hub/natsbus/natstest"
 )
 
 func natsURL(t *testing.T) string {
@@ -226,11 +227,7 @@ func TestStateStreamIngest(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	log := slog.New(slog.DiscardHandler)
-	fleetSuffix := make([]byte, 3)
-	if _, err := rand.Read(fleetSuffix); err != nil {
-		t.Fatal(err)
-	}
-	ns := "t" + hex.EncodeToString(fleetSuffix) // a stream of its own: tests share the NATS server
+	ns := natstest.Namespace(t, url, "t") // a stream of its own: tests share the NATS server
 	if _, err := Connect(ctx, url, "x", log, Namespace("Bad.NS")); err == nil {
 		t.Fatal("invalid namespace accepted")
 	}
@@ -400,9 +397,7 @@ func TestMCPRouting(t *testing.T) {
 	url := natsURL(t)
 	ctx := context.Background()
 	log := slog.New(slog.DiscardHandler)
-	suffix := make([]byte, 4)
-	_, _ = rand.Read(suffix)
-	ns := "mcp-" + hex.EncodeToString(suffix)
+	ns := natstest.Namespace(t, url, "mcp-")
 	holder, err := Connect(ctx, url, "a", log, Namespace(ns))
 	if err != nil {
 		t.Fatal(err)
@@ -493,9 +488,7 @@ func TestPolicyChanged(t *testing.T) {
 	url := natsURL(t)
 	ctx := context.Background()
 	log := slog.New(slog.DiscardHandler)
-	suffix := make([]byte, 4)
-	_, _ = rand.Read(suffix)
-	ns := "pol-" + hex.EncodeToString(suffix)
+	ns := natstest.Namespace(t, url, "pol-")
 	a, err := Connect(ctx, url, "a", log, Namespace(ns))
 	if err != nil {
 		t.Fatal(err)
