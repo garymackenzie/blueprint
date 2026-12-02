@@ -146,9 +146,7 @@ func (f *FleetConfig) check() error {
 		return errors.New("path must be a relative path of plain, non-hidden segments")
 	}
 	switch f.Direction {
-	case Export:
-	case Import, Both:
-		return errors.New("import from Git is not available in this version: use direction: export")
+	case Export, Import, Both:
 	default:
 		return errors.New("direction must be export, import or both")
 	}

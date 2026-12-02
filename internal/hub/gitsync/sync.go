@@ -19,6 +19,9 @@ type Revisions interface {
 	Get(ctx context.Context, fleet string, id desiredstore.ID) (desiredstore.Revision, error)
 	Log(ctx context.Context, fleet string, before desiredstore.ID, limit int) ([]desiredstore.Meta, error)
 	Files(ctx context.Context, fleet string, id desiredstore.ID) ([]desired.SourceFile, error)
+	Create(ctx context.Context, w desiredstore.Write) (desiredstore.Result, error)
+	Pending(ctx context.Context, fleet string, all bool) ([]desiredstore.Pending, error)
+	Decide(ctx context.Context, fleet string, id desiredstore.ID, d desiredstore.Decision) (desiredstore.Meta, error)
 }
 
 // States keeps each fleet's sync state (store.DesiredGitSync).
@@ -100,15 +103,29 @@ func (s *Syncer) step(ctx context.Context, v *side) error {
 	if err := s.adoptOwnCommit(ctx, v); err != nil {
 		return err
 	}
-	gitMoved, hubMoved := v.tip != v.st.LastCommit, v.head.ID != v.st.LastRevision
-	if v.st.State == desiredstore.SyncConflict {
+	switch v.st.State {
+	case desiredstore.SyncConflict:
 		// Stays stopped until an admin resolves it, unless both sides now
 		// hold the same files.
 		return s.sameFiles(ctx, v)
+	case desiredstore.SyncAwaitingAdmin:
+		if wait, err := s.checkPending(ctx, v); wait || err != nil {
+			return err
+		}
 	}
-	if v.st.State == desiredstore.SyncError {
-		v.st.State = desiredstore.SyncOK
+	if v.st.State == desiredstore.SyncInvalid {
+		if v.tip == v.st.Detail.FailedCommit {
+			// Not tried again; but a head change meanwhile is a conflict,
+			// so an export never silently replaces the broken commit.
+			if v.head.ID != v.st.LastRevision {
+				return s.sameFiles(ctx, v)
+			}
+			return nil
+		}
+		v.st.Detail.FailedCommit, v.st.Detail.Problems = "", nil
 	}
+	v.st.State, v.st.Detail.Message = desiredstore.SyncOK, ""
+	gitMoved, hubMoved := v.tip != v.st.LastCommit, v.head.ID != v.st.LastRevision
 	switch {
 	case !gitMoved && !hubMoved:
 		return nil
@@ -289,9 +306,4 @@ func exportCommit(fleet string, r desiredstore.Meta) ExportCommit {
 	}
 	fmt.Fprintf(&b, "Blueprint-Digest: %s\nBlueprint-Tree: %s\n", r.Digest, r.TreeDigest)
 	return ExportCommit{Message: b.String(), Author: Person{Name: r.Author.Name}, When: r.Created}
-}
-
-// importTip is the import of the branch tip; the import PR fills it in.
-func (s *Syncer) importTip(_ context.Context, _ *side) error {
-	return errors.New("import is not available yet")
 }
