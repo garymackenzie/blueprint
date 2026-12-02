@@ -2,13 +2,18 @@ package sim
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"slices"
 	"sync"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/agent/identity"
 	"github.com/garymackenzie/blueprint/internal/agent/relay"
 	"github.com/garymackenzie/blueprint/internal/agent/tunnel"
 )
@@ -84,6 +89,7 @@ func (s *TunnelSink) useRelay(a *Agent, c *tunnel.Client) (*simRelay, *relay.Pat
 		ProbeInterval: s.RelayTimings.ProbeInterval, MinDirect: s.RelayTimings.MinDirect,
 	}
 	c.DialTLS, c.OnSessionResult = path.DialTLS, path.Report
+	site := a.Identity().GetSite()
 	next := c.OnFrame
 	c.OnFrame = func(ctx context.Context, f *agentv1.Frame) {
 		if sr := f.GetSiteRelay(); sr != nil {
@@ -93,6 +99,15 @@ func (s *TunnelSink) useRelay(a *Agent, c *tunnel.Client) (*simRelay, *relay.Pat
 		next(ctx, f)
 	}
 	if a.Mode() != agentv1.AgentMode_AGENT_MODE_CLUSTER {
+		if s.RegisterThroughRelay || s.NoDirect {
+			// A new node agent has no SiteRelay yet: it finds the site's
+			// relay as it would by mDNS. (Not otherwise: node agents then
+			// start direct and move to the relay when the hub names it.)
+			path.Discover = func(context.Context) []string { return s.relayAddr(site) }
+		}
+		if s.NoDirect {
+			path.Dial = s.noDirectDial()
+		}
 		return nil, path
 	}
 	srv := &relay.Server{URL: relayURL(s.TunnelURL), RootCAs: c.RootCAs, Listen: "127.0.0.1:0", Version: "bp-sim", Log: s.Log, MinBackoff: s.MinBackoff}
@@ -107,7 +122,128 @@ func (s *TunnelSink) useRelay(a *Agent, c *tunnel.Client) (*simRelay, *relay.Pat
 		return nil
 	}
 	path.SetLocal(srv.DialLocal, srv.Ready)
+	path.SetLocalRegistration(srv.DialRegistration)
 	return &simRelay{server: srv, log: s.Log}, path
+}
+
+// relayAddr is a site's relay LAN address, once it listens.
+func (s *TunnelSink) relayAddr(site string) []string {
+	s.mu.Lock()
+	r := s.relays[site]
+	s.mu.Unlock()
+	if r == nil {
+		return nil
+	}
+	if addr := r.server.Addr(); addr != nil {
+		return []string{addr.String()}
+	}
+	return nil
+}
+
+// noDirectDial dials anything but the hub: its API and gateway addresses
+// are refused, so only the relay reaches it (NoDirect).
+func (s *TunnelSink) noDirectDial() func(ctx context.Context, network, addr string) (net.Conn, error) {
+	hub := map[string]bool{}
+	for _, raw := range []string{s.HubURL, s.TunnelURL} {
+		if u, err := url.Parse(raw); err == nil {
+			port := u.Port()
+			if port == "" {
+				port = "443"
+			}
+			hub[net.JoinHostPort(u.Hostname(), port)] = true
+		}
+	}
+	d := &net.Dialer{Timeout: 5 * time.Second}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if hub[addr] {
+			s.blocked.Add(1)
+			return nil, fmt.Errorf("simulated site: no route to the hub at %s", addr)
+		}
+		return d.DialContext(ctx, network, addr)
+	}
+}
+
+// registrationHub is the identity client an agent registers and renews
+// with: shared, or with RegisterThroughRelay its own, dialling through its
+// relay path (ADR-0022) within the same concurrency limit.
+func (s *TunnelSink) registrationHub(shared *limitedHub, path *relay.Path) (identity.Hub, error) {
+	if !s.RegisterThroughRelay || path == nil {
+		return shared, nil
+	}
+	c, err := identity.NewClient(s.HubURL, s.HubCA, s.AllowInsecure)
+	if err != nil {
+		return nil, err
+	}
+	if !c.UseRoute(path) {
+		return nil, fmt.Errorf("registration through the relay needs an https hub URL without a proxy, got %s", s.HubURL)
+	}
+	return &limitedHub{Hub: c, slots: shared.slots}, nil
+}
+
+// startRelays starts the simulated sites' relays, and their agents' path
+// probes in g; the returned func stops the relays.
+func startRelays(ctx context.Context, g *errgroup.Group, relays map[string]*simRelay, paths map[string]*relay.Path) func() {
+	for _, r := range relays {
+		r.start(ctx)
+	}
+	for _, p := range paths {
+		g.Go(func() error { return p.Run(ctx) })
+	}
+	return func() {
+		for _, r := range relays {
+			r.stop()
+		}
+	}
+}
+
+// registrationHubs is what each agent registers and renews with.
+func (s *TunnelSink) registrationHubs(shared *limitedHub, agents []*Agent, paths map[string]*relay.Path) ([]identity.Hub, error) {
+	hubs := make([]identity.Hub, len(agents))
+	for i, a := range agents {
+		h, err := s.registrationHub(shared, paths[simKey(a.Identity())])
+		if err != nil {
+			return nil, err
+		}
+		hubs[i] = h
+	}
+	return hubs, nil
+}
+
+// BlockedDials counts direct dials to the hub refused by NoDirect.
+func (s *TunnelSink) BlockedDials() uint64 { return s.blocked.Load() }
+
+// RenewNow makes every simulated agent that is waiting to renew its
+// certificate renew now, instead of after half its 7-day life (tests).
+func (s *TunnelSink) RenewNow() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.renew != nil {
+		close(s.renew)
+	}
+	s.renew = make(chan struct{})
+}
+
+// sleep is the identity managers' wait: as asked, except that a wait of an
+// hour or more (until the next renewal) also ends at RenewNow.
+func (s *TunnelSink) sleep(ctx context.Context, d time.Duration) error {
+	var renew <-chan struct{}
+	if d >= time.Hour {
+		s.mu.Lock()
+		if s.renew == nil {
+			s.renew = make(chan struct{})
+		}
+		renew = s.renew
+		s.mu.Unlock()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+	case <-renew:
+	}
+	return nil
 }
 
 // KillRelay stops a simulated site's relay, as if its host died (chaos
