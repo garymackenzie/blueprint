@@ -89,8 +89,8 @@ status() {
   echo "hub:       http://localhost:8080  (/readyz, /metrics; API token: dev-token)"
   echo "simulator: http://localhost:9091/metrics"
   curl -fsS localhost:8080/readyz 2>/dev/null && echo || echo "hub not ready yet"
-  curl -fsS localhost:9091/metrics 2>/dev/null | grep -E '^bp_sim_(sites|agents|tunnels_connected)' || echo "simulator not ready yet"
-  curl -fsS localhost:8080/metrics 2>/dev/null | grep -E '^bp_hub_tunnels' || true
+  curl -fsS localhost:9091/metrics 2>/dev/null | grep -E '^bp_sim_(sites|agents|tunnels_connected|tunnels_relayed)' || echo "simulator not ready yet"
+  curl -fsS localhost:8080/metrics 2>/dev/null | grep -E '^bp_hub_(tunnels|relay_tunnels|relayed_tunnels) ' || true
   "${K3D}" cluster list 2>/dev/null | grep -E "NAME|${prefix}" || true
 }
 
