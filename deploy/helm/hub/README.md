@@ -74,6 +74,14 @@ helm upgrade ... --set tls.mode=blueprint --set 'tls.hostnames={hub.example.com}
 
 Outside Kubernetes, a single hub can also use `--tls-mode letsencrypt --tls-hostnames hub.example.com`, which needs the hub to be reachable on port 443 at that name.
 
+## Ingress
+
+`ingress.enabled=true` with `ingress.host` (and `ingress.tlsSecret`, `ingress.className`) puts the hub's HTTP API, UI and machine registration behind an Ingress that terminates TLS, the usual setup with `tls.mode=off`. Agent tunnels never go through it.
+
+## Registration through site relays
+
+Node agents at a site where only the relay reaches the hub register and renew through the relay (ADR-0022), still encrypted end to end. With `tls.mode` on, the hub serves those requests itself. With TLS terminated in front (`tls.mode=off`), the hub forwards them to the front end: `relay.registrationUpstream` (`host:port`), which defaults to `<ingress.host>:443` when the ingress is enabled. The hub must be able to reach that address; override it, for example with the ingress controller's Service, if the public name doesn't resolve inside the cluster.
+
 ## Agent tunnels
 
 With a CA mode set, the hub also listens for agent tunnels on port 8443 (ADR-0009), exposed by the `<release>-tunnel` Service (type `LoadBalancer` by default). Agents authenticate with mutual TLS, so this must be **TCP pass-through**: point agents straight at the load balancer, not at an HTTP ingress.
