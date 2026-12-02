@@ -29,18 +29,27 @@ type Relay struct {
 	// ProbeInterval is how often a directly connected agent checks whether
 	// the relay is back (default 1m).
 	ProbeInterval time.Duration
+	// MDNS finds the relay on the LAN by mDNS when none is configured or
+	// named by the hub, and announces this agent's relay (default true).
+	MDNS bool
+	// TrustNever refuses trusted relays: this agent is only ever carried
+	// end to end, never vouched for (BP_RELAY_TRUST=never; default allow).
+	TrustNever bool
 }
 
 // relayRaw holds the relay settings as given, until validated.
 type relayRaw struct {
-	mode, eligible, maxStreams, probe string
+	mode, eligible, maxStreams, probe, mdns, trust string
 }
 
 func (c *Config) relayFlags(fs *flag.FlagSet, envOr func(key, def string) string) *relayRaw {
 	r := &relayRaw{
 		mode: envOr("BP_RELAY_MODE", "auto"), eligible: envOr("BP_RELAY_ELIGIBLE", "true"),
 		maxStreams: envOr("BP_RELAY_MAX_STREAMS", "64"), probe: envOr("BP_RELAY_PROBE_INTERVAL", "1m"),
+		mdns: envOr("BP_RELAY_MDNS", "true"), trust: envOr("BP_RELAY_TRUST", "allow"),
 	}
+	fs.StringVar(&r.trust, "relay-trust", r.trust, "allow: a trusted site relay may vouch for this agent; never: only blind relays [BP_RELAY_TRUST]")
+	fs.StringVar(&r.mdns, "relay-mdns", r.mdns, "find and announce the site relay by mDNS on the LAN [BP_RELAY_MDNS]")
 	c.Relay.Addr = splitList(envOr("BP_RELAY_ADDR", ""))
 	c.Relay.Advertise = splitList(envOr("BP_RELAY_ADVERTISE", ""))
 	fs.StringVar(&r.mode, "relay-mode", r.mode, "auto: use the site relay when there is one; direct: always connect to the hub [BP_RELAY_MODE]")
@@ -68,6 +77,16 @@ func (c *Config) applyRelay(r *relayRaw) error {
 		return fmt.Errorf("%w: BP_RELAY_MODE must be auto or direct, got %q", ErrInvalid, r.mode)
 	}
 	var err error
+	switch r.trust {
+	case "allow":
+	case "never":
+		c.Relay.TrustNever = true
+	default:
+		return fmt.Errorf("%w: BP_RELAY_TRUST must be allow or never, got %q", ErrInvalid, r.trust)
+	}
+	if c.Relay.MDNS, err = strconv.ParseBool(r.mdns); err != nil {
+		return fmt.Errorf("%w: BP_RELAY_MDNS must be true or false, got %q", ErrInvalid, r.mdns)
+	}
 	if c.Relay.Eligible, err = strconv.ParseBool(r.eligible); err != nil {
 		return fmt.Errorf("%w: BP_RELAY_ELIGIBLE must be true or false, got %q", ErrInvalid, r.eligible)
 	}
@@ -81,6 +100,14 @@ func (c *Config) applyRelay(r *relayRaw) error {
 		if _, port, err := net.SplitHostPort(a); err != nil || port == "" {
 			return fmt.Errorf("%w: relay address %q must be host:port", ErrInvalid, a)
 		}
+	}
+	return nil
+}
+
+func (c *Config) applyLeader(raw string) error {
+	var err error
+	if c.LeaderElection, err = strconv.ParseBool(raw); err != nil {
+		return fmt.Errorf("%w: BP_LEADER_ELECTION must be true or false, got %q", ErrInvalid, raw)
 	}
 	return nil
 }

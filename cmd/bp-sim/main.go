@@ -43,6 +43,7 @@ func run(args []string) int {
 	insecure := fs.Bool("allow-insecure-hub", envOr("BP_ALLOW_INSECURE_HUB", "") == "true", "lab only: allow an http:// hub URL [BP_ALLOW_INSECURE_HUB]")
 	parallel := fs.Int("register-parallel", 16, "concurrent requests to the hub's machine API")
 	stateDir := fs.String("state-dir", envOr("BP_SIM_STATE_DIR", ""), "keep simulated agents' keys here so a restart resumes their identities; empty: in memory (use a new --fleet each run) [BP_SIM_STATE_DIR]")
+	relayOn := fs.Bool("relay", envOr("BP_SIM_RELAY", "") == "true", "each simulated cluster agent relays its site's node agents (ADR-0019) [BP_SIM_RELAY]")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -79,7 +80,7 @@ func run(args []string) int {
 	if *hubURL != "" {
 		ts, err = tunnelSink(*hubURL, *tunnelURL, *devToken, *hubCA, *insecure, *parallel, log)
 		if ts != nil {
-			ts.StateDir = *stateDir
+			ts.StateDir, ts.Relay = *stateDir, *relayOn
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "bp-sim:", err)
@@ -89,7 +90,7 @@ func run(args []string) int {
 	}
 	runner := sim.NewRunner(fl, sink, opts)
 	log.Info("starting bp-sim", "version", version.Get().Version, "fleet", *fleet, "sites", *sites,
-		"agents", len(runner.Agents()), "seed", *seed, "tick", *tick, "hub", *hubURL)
+		"agents", len(runner.Agents()), "seed", *seed, "tick", *tick, "hub", *hubURL, "relay", *relayOn)
 	if ts == nil {
 		log.Info("no hub URL: frames are counted locally")
 	}
