@@ -83,6 +83,8 @@ type Site struct {
 	// Place is where the site is (a real city, nudged), for the UI's map.
 	Place Place
 	seed  uint64
+	// shared is what the fleet's agents report identically; nil shares nothing.
+	shared *shared
 }
 
 // Place is a site's location.
@@ -156,6 +158,7 @@ type Fleet struct {
 // NewFleet generates n sites named site-0001… for fleet, from seed.
 func NewFleet(fleet string, n int, seed uint64) *Fleet {
 	f := &Fleet{Name: fleet, Sites: make([]*Site, 0, n)}
+	sh := newShared()
 	for i := range n {
 		s := uint64(i) + 1
 		r := rand.New(rand.NewPCG(seed, s)) //nolint:gosec // deterministic test data, not security
@@ -176,8 +179,9 @@ func NewFleet(fleet string, n int, seed uint64) *Fleet {
 				Hardware: hw, OS: osv.name, OSVersion: osv.version, Kernel: osv.kernel,
 				K8s: dist.dist, K8sVersion: dist.version, CNI: "cilium", Nodes: nodes,
 			},
-			Place: place,
-			seed:  seed ^ (s << 20),
+			Place:  place,
+			seed:   seed ^ (s << 20),
+			shared: sh,
 		}
 		for j := range nodes {
 			site.NodeNames = append(site.NodeNames, fmt.Sprintf("node-%d", j+1))
@@ -189,9 +193,9 @@ func NewFleet(fleet string, n int, seed uint64) *Fleet {
 
 // Agents returns the site's agents: one cluster agent plus one node agent per node.
 func (s *Site) Agents() []*Agent {
-	agents := []*Agent{newAgent(s, agentv1.AgentMode_AGENT_MODE_CLUSTER, "", s.seed)}
-	for i, n := range s.NodeNames {
-		agents = append(agents, newAgent(s, agentv1.AgentMode_AGENT_MODE_NODE, n, s.seed+uint64(i)+1))
+	agents := []*Agent{newAgent(s, agentv1.AgentMode_AGENT_MODE_CLUSTER, -1, s.seed)}
+	for i := range s.NodeNames {
+		agents = append(agents, newAgent(s, agentv1.AgentMode_AGENT_MODE_NODE, i, s.seed+uint64(i)+1))
 	}
 	return agents
 }
