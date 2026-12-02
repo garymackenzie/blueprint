@@ -283,13 +283,27 @@ func TestRunStopsOnCancel(t *testing.T) {
 	t.Parallel()
 	sink := NewCountingSink()
 	r := NewRunner(NewFleet("dev", 3, 1), sink, Options{Tick: 5 * time.Millisecond})
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := r.Run(ctx); err != nil {
-		t.Fatal(err)
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+	// Wait for a step rather than assume one fits in a fixed window: on a busy
+	// CI runner Connect alone can outlast a short deadline.
+	deadline := time.Now().Add(10 * time.Second)
+	for sink.Frames("heartbeat") == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("Run should have stepped at least once")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	if sink.Frames("heartbeat") == 0 {
-		t.Fatal("Run should have stepped at least once")
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run should return once its context is cancelled")
 	}
 	if err := NewRunner(NewFleet("dev", 1, 1), &failSink{}, Options{}).Run(context.Background()); err == nil {
 		t.Fatal("Run should return Connect errors")
