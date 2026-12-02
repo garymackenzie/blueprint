@@ -131,7 +131,16 @@ type Config struct {
 	// relay tunnel when it connects (default blind); SetRelayTrust changes
 	// it later.
 	RelayTrust func(ctx context.Context, c Conn) agentv1.RelayTrust
-	Now        func() time.Time
+	// Registration, if set, serves relays' registration streams (ADR-0022):
+	// agents' own HTTPS to the registration API, carried blind. Nil tells
+	// relays the hub doesn't accept them. RelayMaxRegistration bounds those
+	// open at once on one relay tunnel (default 8), apart from the tunnels'
+	// handshake budget; RelayRegistrationLifetime bounds how long each may
+	// stay open (default 2m).
+	Registration              RegistrationBackend
+	RelayMaxRegistration      int
+	RelayRegistrationLifetime time.Duration
+	Now                       func() time.Time
 }
 
 // Gateway holds this replica's tunnels.
