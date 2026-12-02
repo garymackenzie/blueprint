@@ -17,9 +17,14 @@ helm install bp-agent deploy/helm/agent --namespace blueprint-system --create-na
 | `rbac.profile` | `read-only` | Get/list/watch on observed resources and get on pod logs (`get_logs`, redacted on the agent); **never Secrets**, exec, attach or port-forward |
 | `mcp.neverAllowWrite` | `false` | Site lock: keep read-write MCP tools off whatever the hub's tool policy says ([ADR-0016](../../../docs/adr/0016-mcp-tools-over-the-tunnel.md)) |
 | `watch.exclude` | `[]` | Kinds not to watch, e.g. `{Pod,ConfigMap}` ([cluster agent guide](../../../docs/guides/cluster-agent.md#choosing-what-it-watches)) |
+| `relay.enabled` / `relay.port` | `true` / `8444` | Carry the site's node agents to the hub ([ADR-0019](../../../docs/adr/0019-site-relay.md)); node agents must reach the pod IP on this port |
+| `relay.advertise` | `[]` | Addresses node agents should dial (`host:port`); empty: the pod IP |
+| `relay.maxStreams` | `64` | The most node agents the relay carries |
+| `replicaCount` | `1` | Extra replicas are warm standbys |
+| `leaderElection.enabled` / `leaseName` | `true` / `bp-agent-relay` | Replicas elect one leader with a Lease; only it connects to the hub |
 | `resources` | 10m / 32Mi request, 96Mi limit | Budget is 50 MiB / 50m at steady state |
 
-The hardened defaults are: non-root user 65532, read-only root filesystem, all capabilities dropped and `RuntimeDefault` seccomp. There is one replica; leader election for HA arrives with the relay (#22).
+The hardened defaults are: non-root user 65532, read-only root filesystem, all capabilities dropped and `RuntimeDefault` seccomp. With `replicaCount` above 1, the replicas elect a leader with a Lease (get and update on that one Lease, and create); only the leader connects to the hub and runs the relay.
 
 ## Registration (ADR-0008)
 
