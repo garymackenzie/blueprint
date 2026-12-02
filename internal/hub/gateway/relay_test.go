@@ -466,3 +466,49 @@ func TestRelayShutdown(t *testing.T) {
 		t.Fatalf("relay during shutdown: %d %v", code, err)
 	}
 }
+
+func TestRelayPolicyHooks(t *testing.T) {
+	t.Parallel()
+	var (
+		mu     sync.Mutex
+		events []string
+	)
+	h := newHarness(t, time.Second, func(c *Config) {
+		c.AllowRelay = func(_ context.Context, conn Conn) error {
+			if conn.Identity.GetNode() == "not-the-relay" {
+				return errors.New("not assigned")
+			}
+			return nil
+		}
+		c.OnRelay = func(_ context.Context, conn Conn, up bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			state := "down"
+			if up {
+				state = "up"
+			}
+			events = append(events, conn.Identity.GetNode()+" "+state)
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, code, err := h.openRelay(ctx, h.newAgent(h.ca, "not-the-relay", true)); err == nil || code != http.StatusForbidden {
+		t.Fatalf("refused relay: %d %v", code, err)
+	}
+	r, _, err := h.openRelay(ctx, h.newAgent(h.ca, "relay", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The relay tunnel registers just after its RelayHelloAck is sent.
+	waitFor(t, func() bool { return len(h.gw.Relays()) == 1 })
+	if conns := h.gw.Relays(); conns[0].Identity.GetNode() != "relay" {
+		t.Fatalf("relays = %v", conns)
+	}
+	_ = r.ws.CloseNow()
+	waitFor(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(events) == 2 })
+	mu.Lock()
+	defer mu.Unlock()
+	if events[0] != "relay up" || events[1] != "relay down" {
+		t.Fatalf("events = %v", events)
+	}
+}

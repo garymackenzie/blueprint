@@ -1,0 +1,180 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"testing"
+	"time"
+
+	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/hub/gateway"
+	"github.com/garymackenzie/blueprint/internal/hub/relays"
+	"github.com/garymackenzie/blueprint/internal/hub/store"
+)
+
+// relayRecorder records the SiteRelay frames sent to each agent.
+type relayRecorder struct {
+	mu   sync.Mutex
+	last map[string]*agentv1.SiteRelay
+	sent int
+}
+
+func (r *relayRecorder) Send(_ context.Context, id *agentv1.Identity, f *agentv1.Frame) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.last == nil {
+		r.last = map[string]*agentv1.SiteRelay{}
+	}
+	r.last[store.AgentKey(id)] = f.GetSiteRelay()
+	r.sent++
+	return nil
+}
+
+func (r *relayRecorder) of(id *agentv1.Identity) *agentv1.SiteRelay {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.last[store.AgentKey(id)]
+}
+
+func relayConn(id *agentv1.Identity, mode agentv1.AgentMode, since time.Time, relay bool, addrs ...string) gateway.Conn {
+	h := &agentv1.Hello{Mode: mode, RelayAddresses: addrs}
+	if relay {
+		h.Capabilities = []string{"mcp", "relay"}
+	}
+	return gateway.Conn{Identity: id, Mode: mode, SessionID: "s-" + store.AgentKey(id), Since: since, Hello: h}
+}
+
+func TestRelayAssignment(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rec := &relayRecorder{}
+	a := newRelayAssigner(&relays.MemoryStore{}, rec, relays.Policy{Grace: 30 * time.Second, ReturnAfter: 2 * time.Minute}, slog.New(slog.DiscardHandler))
+	now := time.Unix(1_800_000_000, 0)
+	a.now = func() time.Time { return now }
+	clusterID := &agentv1.Identity{Fleet: "f", Site: "s", Cluster: "c"}
+	n1ID := &agentv1.Identity{Fleet: "f", Site: "s", Cluster: "c", Node: "n1"}
+	n2ID := &agentv1.Identity{Fleet: "f", Site: "s", Cluster: "c", Node: "n2"}
+	cluster := relayConn(clusterID, agentv1.AgentMode_AGENT_MODE_CLUSTER, now, true, "10.0.0.1:8444")
+	n1 := relayConn(n1ID, agentv1.AgentMode_AGENT_MODE_NODE, now.Add(-time.Hour), true, "10.0.0.11:8444")
+	n2 := relayConn(n2ID, agentv1.AgentMode_AGENT_MODE_NODE, now, false)
+
+	// Agents connect before any relay: nothing to tell them yet.
+	a.agentConnected(ctx, cluster)
+	a.agentConnected(ctx, n2)
+	if rec.sent != 0 {
+		t.Fatalf("sent %d SiteRelays before any assignment", rec.sent)
+	}
+	// The cluster agent's relay tunnel comes up: it becomes the relay, and
+	// every agent at the site hears so.
+	a.relayChanged(ctx, cluster, true)
+	if sr := rec.of(n2ID); sr.GetRelay().GetCluster() != "c" || sr.GetAddresses()[0] != "10.0.0.1:8444" || sr.GetYouAreRelay() {
+		t.Fatalf("n2 told %v", sr)
+	}
+	if sr := rec.of(clusterID); !sr.GetYouAreRelay() || sr.GetTrust() != agentv1.RelayTrust_RELAY_TRUST_BLIND {
+		t.Fatalf("cluster told %v", sr)
+	}
+	epoch := rec.of(n2ID).GetEpoch()
+	// A late joiner is told on connect.
+	a.agentConnected(ctx, n1)
+	if rec.of(n1ID).GetEpoch() != epoch {
+		t.Fatalf("n1 told %v", rec.of(n1ID))
+	}
+	if err := a.allowRelay(ctx, n1); !errors.Is(err, errNotRelay) {
+		t.Fatalf("unassigned node may relay: %v", err)
+	}
+	if err := a.allowRelay(ctx, cluster); err != nil {
+		t.Fatalf("cluster agent refused: %v", err)
+	}
+
+	// Kubernetes goes down: the cluster relay disappears; within the grace
+	// period nothing moves, after it the node agent that offers takes over.
+	a.relayChanged(ctx, cluster, false)
+	a.agentDisconnected(ctx, cluster)
+	now = now.Add(10 * time.Second)
+	a.sweep(ctx)
+	if rec.of(n2ID).GetEpoch() != epoch {
+		t.Fatal("relay moved within the grace period")
+	}
+	now = now.Add(30 * time.Second)
+	a.sweep(ctx)
+	if sr := rec.of(n2ID); sr.GetRelay().GetNode() != "n1" || sr.GetEpoch() <= epoch || sr.GetRelayMode() != agentv1.AgentMode_AGENT_MODE_NODE {
+		t.Fatalf("after grace n2 told %v", sr)
+	}
+	if !rec.of(n1ID).GetYouAreRelay() {
+		t.Fatal("n1 not told it is the relay")
+	}
+	if err := a.allowRelay(ctx, n1); err != nil {
+		t.Fatalf("assigned node refused: %v", err)
+	}
+	if err := a.allowRelay(ctx, n2); !errors.Is(err, errNotRelay) {
+		t.Fatalf("other node allowed: %v", err)
+	}
+	nodeEpoch := rec.of(n2ID).GetEpoch()
+
+	// Kubernetes is back: the cluster agent takes the role back only after
+	// it has been up for two minutes.
+	cluster.Since = now
+	a.agentConnected(ctx, cluster)
+	a.relayChanged(ctx, cluster, true)
+	if rec.of(n2ID).GetEpoch() != nodeEpoch {
+		t.Fatal("cluster agent took the role back at once")
+	}
+	now = now.Add(2*time.Minute + time.Second)
+	a.sweep(ctx)
+	if sr := rec.of(n2ID); sr.GetRelay().GetCluster() != "c" || sr.GetRelay().GetNode() != "" || sr.GetEpoch() <= nodeEpoch {
+		t.Fatalf("after return n2 told %v", sr)
+	}
+	if rec.of(n1ID).GetYouAreRelay() {
+		t.Fatal("n1 still told it is the relay")
+	}
+
+	// Everyone leaves: the site is forgotten.
+	for _, c := range []gateway.Conn{n1, n2, cluster} {
+		a.agentDisconnected(ctx, c)
+	}
+	a.relayChanged(ctx, cluster, false)
+	now = now.Add(time.Minute)
+	a.sweep(ctx)
+	a.sweep(ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.sites) != 0 {
+		t.Fatalf("sites left: %v", a.sites)
+	}
+}
+
+func TestRelayEventsPassThrough(t *testing.T) {
+	t.Parallel()
+	var cfg gateway.Config
+	a := withRelays(&cfg, relays.Policy{}, slog.New(slog.DiscardHandler))
+	a.gw = &relayRecorder{}
+	if cfg.OnRelay == nil || cfg.AllowRelay == nil {
+		t.Fatal("hooks not installed")
+	}
+	id := &agentv1.Identity{Fleet: "f", Site: "s", Node: "n"}
+	c := relayConn(id, agentv1.AgentMode_AGENT_MODE_NODE, time.Now(), false)
+	cfg.Events.Connected(context.Background(), c)
+	cfg.Events.Disconnected(context.Background(), c, "bye")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.sites) != 0 {
+		t.Fatal("site kept after its only agent left")
+	}
+}
+
+func TestSiteRelayFrame(t *testing.T) {
+	t.Parallel()
+	if f := siteRelayFrame(relays.Assignment{Epoch: 9}, &agentv1.Identity{}); f.GetSiteRelay().GetRelay() != nil || f.GetSiteRelay().GetEpoch() != 9 {
+		t.Fatalf("no relay: %v", f)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rec := &relayRecorder{}
+	a := newRelayAssigner(&relays.MemoryStore{}, rec, relays.Policy{}, slog.New(slog.DiscardHandler))
+	a.send(ctx, notice{to: []*agentv1.Identity{{}}}) // epoch 0: nothing sent
+	if err := a.Run(ctx); err != nil || rec.sent != 0 {
+		t.Fatalf("run: %v, sent %d", err, rec.sent)
+	}
+}
