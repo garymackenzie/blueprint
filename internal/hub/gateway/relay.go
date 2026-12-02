@@ -65,6 +65,7 @@ type relayTunnel struct {
 	sendMu   sync.Mutex
 	lastRead atomic.Int64 // unix nanoseconds
 	pending  atomic.Int32 // streams accepted but not yet authenticated tunnels
+	trust    atomic.Int32 // agentv1.RelayTrust granted to this relay
 	evicted  bool         // closing to make room at its site (guarded by Gateway.mu)
 }
 
@@ -296,13 +297,18 @@ func (g *Gateway) relayHandshake(ctx context.Context, rt *relayTunnel) error {
 		return err
 	}
 	rt.info.SessionID = newSessionID()
+	trust := agentv1.RelayTrust_RELAY_TRUST_BLIND
+	if g.cfg.RelayTrust != nil && rt.info.Mode == agentv1.AgentMode_AGENT_MODE_CLUSTER {
+		trust = g.cfg.RelayTrust(ctx, rt.info)
+	}
+	rt.trust.Store(int32(trust))
 	return rt.send(ctx, &relayv1.RelayFrame{Body: &relayv1.RelayFrame_HelloAck{HelloAck: &relayv1.RelayHelloAck{
 		ProtocolVersion:   chosen,
 		SessionId:         rt.info.SessionID,
 		InitialWindow:     g.cfg.RelayWindow,
 		MaxStreams:        uint32(g.cfg.RelayMaxStreams), //nolint:gosec // a small configured limit
 		HeartbeatInterval: durationpb.New(g.cfg.Heartbeat),
-		Trust:             agentv1.RelayTrust_RELAY_TRUST_BLIND,
+		Trust:             trust,
 	}}})
 }
 
@@ -429,8 +435,8 @@ func (g *Gateway) deliverRelay(rt *relayTunnel, f *relayv1.RelayFrame) error {
 	default:
 		return fmt.Errorf("%w: relay sent %T", errViolation, f.GetBody())
 	}
-	if open := f.GetOpen(); open != nil && open.GetVouch() != nil {
-		return fmt.Errorf("%w: vouching is not granted to this relay", errViolation)
+	if open := f.GetOpen(); open != nil && open.GetVouch() != nil && rt.info.Mode != agentv1.AgentMode_AGENT_MODE_CLUSTER {
+		return fmt.Errorf("%w: only a cluster agent relay may vouch", errViolation)
 	}
 	if err := rt.mux.Deliver(f); err != nil {
 		return fmt.Errorf("%w: %w", errViolation, err)
@@ -441,6 +447,8 @@ func (g *Gateway) deliverRelay(rt *relayTunnel, f *relayv1.RelayFrame) error {
 // acceptStreams hands each new stream to the tunnel server, within the
 // relay's limits.
 func (g *Gateway) acceptStreams(ctx context.Context, rt *relayTunnel) {
+	var vouched sync.WaitGroup
+	defer vouched.Wait()
 	for {
 		s, err := rt.mux.Accept(ctx)
 		if err != nil {
@@ -448,6 +456,14 @@ func (g *Gateway) acceptStreams(ctx context.Context, rt *relayTunnel) {
 		}
 		if int(rt.pending.Load()) >= g.cfg.RelayMaxPending {
 			_ = s.CloseWith(relayv1.Close_CODE_REFUSED, "too many streams in their handshake")
+			continue
+		}
+		if s.OpenFrame().GetVouch() != nil {
+			vouched.Add(1)
+			go func() { // owned by acceptStreams, which waits; ends with the stream or tunnel
+				defer vouched.Done()
+				g.serveVouched(ctx, rt, s)
+			}()
 			continue
 		}
 		rt.pending.Add(1)

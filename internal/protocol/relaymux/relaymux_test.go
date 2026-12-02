@@ -354,3 +354,26 @@ func FuzzDeliver(f *testing.F) {
 		}
 	})
 }
+
+func TestFramedMessages(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	for _, m := range [][]byte{[]byte("hello"), {}, bytes.Repeat([]byte("x"), 100)} {
+		if err := WriteFrame(&buf, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []int{5, 0, 100} {
+		got, err := ReadFrame(&buf, 100)
+		if err != nil || len(got) != want {
+			t.Fatalf("read %d bytes, %v; want %d", len(got), err, want)
+		}
+	}
+	_ = WriteFrame(&buf, make([]byte, 101))
+	if _, err := ReadFrame(&buf, 100); !errors.Is(err, ErrFrameTooLarge) {
+		t.Fatalf("oversized: %v", err)
+	}
+	if _, err := ReadFrame(bytes.NewReader([]byte{0, 0, 0, 9, 1}), 100); err == nil {
+		t.Fatal("truncated frame accepted")
+	}
+}
