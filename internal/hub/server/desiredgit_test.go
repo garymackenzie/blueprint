@@ -13,7 +13,13 @@ import (
 
 type fakeGit struct {
 	resolved []string
+	hooks    []string
 	err      error
+}
+
+func (f *fakeGit) Webhook(fleet string, h http.Header, body []byte) error {
+	f.hooks = append(f.hooks, fleet+" "+h.Get("X-Gitlab-Token")+" "+string(body))
+	return f.err
 }
 
 func (f *fakeGit) Status(_ context.Context, fleet string) (GitSyncView, error) {
@@ -84,5 +90,31 @@ func TestDesiredGitStatusAndResolve(t *testing.T) {
 	fg.err = errors.New("down")
 	if rec = doBody(t, h, "GET", "/api/v1/desired/retail/git", "", bearer(tok["viewer"])); rec.Code != http.StatusInternalServerError {
 		t.Errorf("down: %d", rec.Code)
+	}
+}
+
+func TestDesiredGitWebhook(t *testing.T) {
+	t.Parallel()
+	h, fg, _ := gitHub(t)
+	// No API token: the signature is the credential.
+	rec := doBody(t, h, "POST", "/api/v1/desired/retail/git/webhook", `{"ref":"x"}`, map[string]string{"X-Gitlab-Token": "s"})
+	if rec.Code != http.StatusAccepted || len(fg.hooks) != 1 || fg.hooks[0] != `retail s {"ref":"x"}` {
+		t.Fatalf("webhook: %d %s %q", rec.Code, rec.Body.String(), fg.hooks)
+	}
+	for _, tc := range []struct {
+		err  error
+		code int
+	}{{ErrBadSignature, 401}, {ErrNotConfigured, 404}, {errors.New("down"), 500}} {
+		fg.err = tc.err
+		if rec = doBody(t, h, "POST", "/api/v1/desired/retail/git/webhook", `{}`, nil); rec.Code != tc.code {
+			t.Errorf("%v: %d", tc.err, rec.Code)
+		}
+	}
+	if rec = doBody(t, h, "POST", "/api/v1/desired/Bad_Fleet/git/webhook", `{}`, nil); rec.Code != http.StatusNotFound {
+		t.Errorf("bad fleet: %d", rec.Code)
+	}
+	fg.err = nil
+	if rec = doBody(t, h, "POST", "/api/v1/desired/retail/git/webhook", strings.Repeat("x", maxWebhookBody+1), nil); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("large body: %d", rec.Code)
 	}
 }

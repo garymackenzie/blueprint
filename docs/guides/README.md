@@ -7,6 +7,7 @@ How-tos for what Blueprint can do today. Each guide is short and has commands yo
 | [Demo tour](demo.md) | Everyone | Run a hub with 60 simulated sites and look around (Docker only) |
 | [Web UI](web-ui.md) | Everyone | Sign in, read the fleet overview, drill into sites and machines |
 | [CLI](cli.md) | Operators | Use `bp` from a terminal: sign in, list sites, inspect a node, script with JSON |
+| [Desired state](desired-state.md) | Operators, admins | Push, review and revert the fleet's desired state; sync it with Git |
 | [Access and tokens](access.md) | Admins | Create the first admin, give colleagues access, limit them to fleets, revoke |
 | [Running the hub](hub.md) | Admins | Run the hub for a lab (Docker Compose) or production (Kubernetes) |
 | [Securing NATS](nats.md) | Admins | Sign the hub in to NATS, encrypt the connection and limit what it may do |

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
@@ -104,4 +105,16 @@ func (g gitAPI) Resolve(ctx context.Context, fleet, winner string, by desiredsto
 		return st, server.ErrNotConflict
 	}
 	return st, err
+}
+
+// Webhook implements server.DesiredGit.
+func (g gitAPI) Webhook(fleet string, h http.Header, body []byte) error {
+	err := g.runner.Webhook(fleet, h, body)
+	switch {
+	case errors.Is(err, gitsync.ErrNotConfigured):
+		return server.ErrNotConfigured
+	case errors.Is(err, gitsync.ErrBadSignature):
+		return server.ErrBadSignature
+	}
+	return err
 }

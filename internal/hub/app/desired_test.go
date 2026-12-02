@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,5 +100,20 @@ func TestGitAPI(t *testing.T) {
 	}
 	if _, err = api.Resolve(ctx, "retail", "git", desiredstore.Author{Name: "root"}); !errors.Is(err, server.ErrNotConflict) {
 		t.Errorf("resolve without a conflict: %v", err)
+	}
+	if err = api.Webhook("lab", nil, nil); !errors.Is(err, server.ErrNotConfigured) {
+		t.Errorf("webhook, unknown fleet: %v", err)
+	}
+	hook := filepath.Join(t.TempDir(), "hook")
+	if err = os.WriteFile(hook, []byte("s"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Fleet, cfg.WebhookSecretFile = "lab", hook
+	api.runner = gitsync.NewRunner(states, nil, &gitsync.Syncer{Cfg: cfg, Remote: remote, States: states})
+	if err = api.Webhook("lab", http.Header{"X-Gitlab-Token": {"x"}}, nil); !errors.Is(err, server.ErrBadSignature) {
+		t.Errorf("webhook, bad token: %v", err)
+	}
+	if err = api.Webhook("lab", http.Header{"X-Gitlab-Token": {"s"}}, nil); err != nil {
+		t.Errorf("webhook: %v", err)
 	}
 }

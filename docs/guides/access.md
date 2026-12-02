@@ -7,9 +7,9 @@ People and tools reach the hub (web UI, `bp`, scripts) with **API tokens**. A to
 | Role | Can |
 |---|---|
 | **viewer** | See inventory and live state, in the web UI, the CLI and the API; list which tools an agent offers |
-| **operator** | Everything a viewer can, plus ask agents questions with their read-only tools (pod logs, events, resources, inventory; [ADR-0016](../adr/0016-mcp-tools-over-the-tunnel.md)); later start changes (P3/P4) |
+| **operator** | Everything a viewer can, plus ask agents questions with their read-only tools (pod logs, events, resources, inventory; [ADR-0016](../adr/0016-mcp-tools-over-the-tunnel.md)); push and revert [desired-state](desired-state.md) revisions; later start changes (P3/P4) |
 | **approver** | Everything an operator can, and later approve plans |
-| **admin** | Everything, plus manage tokens, machine registration and site labels |
+| **admin** | Everything, plus manage tokens, machine registration and site labels; set `blueprint.io/approval: never`, apply held revisions and resolve Git conflicts ([desired state](desired-state.md)) |
 
 Each role includes the ones below it. Calling an agent's tool needs operator because logs can hold business data; every call is recorded in an audit trail (who, which agent, which tool, the arguments, how it went), never the results themselves.
 
