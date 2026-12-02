@@ -58,6 +58,12 @@ func summary(it Item) string {
 	}
 	for _, u := range it.Unchecked {
 		out += " | unchecked " + u.From
+		if u.Path != "" {
+			out += " @ " + u.Path
+		}
+	}
+	if it.NotReported != "" {
+		out += " | not reported"
 	}
 	return out
 }
@@ -68,4 +74,14 @@ func summaries(items []Item) []string {
 		out = append(out, summary(it))
 	}
 	return out
+}
+
+// items is Items for a desired state where everything gives an item.
+func items(t *testing.T, eff *desired.Effective) []Item {
+	t.Helper()
+	its, skipped := Items(eff)
+	if len(skipped) > 0 {
+		t.Fatalf("unchecked entries: %+v", skipped)
+	}
+	return its
 }

@@ -57,7 +57,7 @@ kubernetes: {distribution: k3s, version: ">= v1.33.4+k3s1", config: {disable: [t
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := summaries(Items(resolve(t, tt.yaml, site)))
+			got := summaries(items(t, resolve(t, tt.yaml, site)))
 			if diff := cmp.Diff(tt.want, got); diff != "" {
 				t.Errorf("items (-want +got):\n%s", diff)
 			}
@@ -108,7 +108,7 @@ os:
   files: {/x: {sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}
 kubernetes: {distribution: k3s, version: v1.33.4+k3s1, config: {disable: [traefik], flannel-backend: none}}
 `, site)
-	for _, it := range Items(eff) {
+	for _, it := range items(t, eff) {
 		raw, err := json.Marshal(reports[it.Key.Kind])
 		if err != nil || string(raw) == "null" {
 			t.Fatalf("no sample report for %s", it.Key.Kind)

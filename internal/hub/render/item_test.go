@@ -54,7 +54,7 @@ os:
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := summaries(Items(resolve(t, tt.yaml, site)))
+			got := summaries(items(t, resolve(t, tt.yaml, site)))
 			if diff := cmp.Diff(tt.want, got); diff != "" {
 				t.Errorf("items (-want +got):\n%s", diff)
 			}
@@ -81,7 +81,7 @@ os:
   packages: {chrony: {}}
 `, site)
 	byName := map[string]Item{}
-	for _, it := range Items(eff) {
+	for _, it := range items(t, eff) {
 		byName[it.Key.Name] = it
 	}
 	openssh := byName["openssh"]
