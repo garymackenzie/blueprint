@@ -2,6 +2,7 @@ package gitsync
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -356,7 +357,8 @@ func (g *GoGit) Push(ctx context.Context, parent string, files []desired.SourceF
 		return "", err
 	}
 	commit := &object.Commit{
-		Author:       object.Signature{Name: c.Author.Name, Email: c.Author.Email, When: c.When},
+		// People have no e-mail address in Blueprint: they sign as the hub.
+		Author:       object.Signature{Name: c.Author.Name, Email: cmp.Or(c.Author.Email, g.cfg.Committer.Email), When: c.When},
 		Committer:    object.Signature{Name: g.cfg.Committer.Name, Email: g.cfg.Committer.Email, When: c.When},
 		Message:      c.Message,
 		TreeHash:     root,

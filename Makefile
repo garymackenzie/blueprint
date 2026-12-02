@@ -178,6 +178,8 @@ helm-lint: ## Lint and render the Helm charts
 		--set nats.tls.existingSecret=nats-tls --set nats.tls.clientCert=true | grep -q BP_NATS_CERT
 	helm template hub deploy/helm/hub --set database.existingSecret=lint --set ca.mode=managed --set ca.existingSecret=ca --set tunnel.hostnames={hub.lab} \
 		--set ingress.enabled=true --set ingress.host=hub.lab | grep -A1 BP_RELAY_REGISTRATION_UPSTREAM | grep -q 'hub.lab:443'
+	helm template hub deploy/helm/hub --set database.existingSecret=lint --set desiredGit.existingSecret=git \
+		--set-string 'desiredGit.config=fleets: []' | grep -q BP_DESIRED_GIT
 	helm lint deploy/helm/agent --set identity.fleet=f --set identity.site=s --set identity.cluster=c
 	helm template agent deploy/helm/agent --set identity.fleet=f --set identity.site=s --set identity.cluster=c >/dev/null
 

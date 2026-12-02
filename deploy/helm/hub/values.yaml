@@ -108,6 +108,21 @@ nats:
     certKey: tls.crt
     keyKey: tls.key
 
+# Opt-in Git sync of desired state, per fleet (ADR-0023). config is the
+# file the hub reads (BP_DESIRED_GIT); it becomes a ConfigMap. Tokens, the
+# webhook secret and the signing key live in existingSecret, mounted at
+# /etc/bp-hub/git, so config refers to them there, e.g.:
+#   config: |
+#     fleets:
+#       - fleet: retail
+#         url: https://git.example.com/ops/desired.git
+#         path: fleets/retail
+#         direction: export
+#         tokenFile: /etc/bp-hub/git/retail-token
+desiredGit:
+  config: ""
+  existingSecret: ""
+
 # Approve every registration automatically. Lab use only.
 autoApprove: false
 

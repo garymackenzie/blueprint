@@ -76,3 +76,15 @@ spec:
     matchLabels:
       {{- include "hub.selectorLabels" . | nindent 6 }}
 {{- end }}
+{{- with .Values.desiredGit.config }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "hub.fullname" $ }}-desired-git
+  labels:
+    {{- include "hub.labels" $ | nindent 4 }}
+data:
+  config.yaml: |
+    {{- . | nindent 4 }}
+{{- end }}

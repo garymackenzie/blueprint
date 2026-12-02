@@ -32,6 +32,7 @@ func TestLoadPrecedence(t *testing.T) {
 		"BP_LOG_LEVEL":        "debug",
 		"BP_SHUTDOWN_TIMEOUT": "30s",
 		"BP_DEV_API_TOKEN":    "from-env",
+		"BP_DESIRED_GIT":      "/etc/blueprint/git.yaml",
 	})
 	c, err := Load([]string{"--http-addr", ":9100", "--shutdown-timeout", "5s"}, e)
 	if err != nil {
@@ -43,7 +44,7 @@ func TestLoadPrecedence(t *testing.T) {
 	if c.ShutdownTimeout != 5*time.Second {
 		t.Errorf("flag should beat env: ShutdownTimeout = %v", c.ShutdownTimeout)
 	}
-	if c.LogLevel != "debug" || c.DevAPIToken != "from-env" {
+	if c.LogLevel != "debug" || c.DevAPIToken != "from-env" || c.DesiredGitConfig != "/etc/blueprint/git.yaml" {
 		t.Errorf("env should beat default: %+v", c)
 	}
 }
