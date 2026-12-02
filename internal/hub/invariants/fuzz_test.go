@@ -11,6 +11,8 @@ import (
 // fuzzKinds are the kinds the built-in rules read, as observed objects.
 var fuzzKinds = [][2]string{
 	{"v1", "Pod"},
+	{"v1", "Node"},
+	{"v1", "Namespace"},
 	{nodeAPIVersion, "FirmwareStatus"},
 	{nodeAPIVersion, "BIOSSettings"},
 	{nodeAPIVersion, "FirmwareComponent"},
@@ -22,6 +24,7 @@ var fuzzKinds = [][2]string{
 // required checks.
 var allParams = map[string]map[string]any{
 	"images-from-allowed-registries": {"registries": []any{"registry.example"}},
+	"kubernetes-version-skew":        {"minVersion": "v1.33.0"},
 	"kernel-min-version":             {"minVersion": "6.4", "byOS": map[string]any{"sles": "6.12"}},
 	"os-release-allowed":             {"allowed": []any{"sles"}},
 }
@@ -34,6 +37,7 @@ func FuzzRules(f *testing.F) {
 		`{}`, `[]`, `null`, `{"spec":{"containers":[{"name":"a","securityContext":{"privileged":true}}]}}`,
 		`{"spec":{"containers":[{"resources":{"limits":{"cpu":1}}}],"hostPID":"yes"}}`, `{"spec":{"containers":[null]}}`,
 		`{"state":"available","secureBoot":{"enabled":false},"status":{"health":"Critical"}}`,
+		`{"status":{"nodeInfo":{"kubeletVersion":"v1.9999999999999999999.0"}}}`, `{"metadata":{"labels":{"pod-security.kubernetes.io/enforce":1}}}`,
 		`{"release":"6.4.0-1","rollback":null}`, `{"release":{"id":"sles","versionId":"16"},"rollback":{"possible":false}}`,
 	} {
 		f.Add(seed)
