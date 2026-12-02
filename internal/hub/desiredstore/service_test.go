@@ -137,6 +137,13 @@ func (f *fakeRepo) Audit(_ context.Context, fleet string, _ int64, _ int) ([]Aud
 	return out, nil
 }
 
+func (f *fakeRepo) Note(_ context.Context, e AuditEntry) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.audit = append(f.audit, e.Action)
+	return nil
+}
+
 type fakeTargets []desired.Target
 
 func (t fakeTargets) Targets(context.Context, string) ([]desired.Target, error) { return t, nil }
@@ -418,7 +425,10 @@ func TestRevertAndDiff(t *testing.T) {
 	if _, err = s.Files(ctx, "lab", 2); !errors.Is(err, ErrNotFound) {
 		t.Errorf("another fleet's files: %v", err)
 	}
-	if a, _ := s.Audit(ctx, "retail", 0, 10); len(a) != 2 || a[0].Action != ActionPush {
+	if err = s.Note(ctx, AuditEntry{Fleet: "retail", Action: ActionResolveGit, To: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := s.Audit(ctx, "retail", 0, 10); len(a) != 3 || a[0].Action != ActionResolveGit {
 		t.Errorf("Audit = %+v", a)
 	}
 	if p, pErr := s.Pending(ctx, "retail", true); pErr != nil || len(p) != 0 {

@@ -99,6 +99,9 @@ type Options struct {
 	// Rendered serves rendered desired state and explain (#31, ADR-0024).
 	// Nil disables the routes.
 	Rendered RenderedReader
+	// DesiredGit is the opt-in Git sync of desired state (ADR-0023). Nil
+	// disables its routes.
+	DesiredGit DesiredGit
 }
 
 type principalKey struct{}

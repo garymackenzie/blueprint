@@ -226,6 +226,9 @@ type Repo interface {
 	// Audit is the fleet's audit trail, newest first, before an entry ID
 	// (0: from the newest), at most limit.
 	Audit(ctx context.Context, fleet string, before int64, limit int) ([]AuditEntry, error)
+	// Note adds an audit entry for a decision that moves no head (an admin
+	// resolving a Git conflict in Blueprint's favour).
+	Note(ctx context.Context, e AuditEntry) error
 }
 
 // Targets lists what must render for a fleet: every site (Cluster empty,

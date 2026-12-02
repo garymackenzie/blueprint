@@ -331,3 +331,8 @@ func (s *Service) Pending(ctx context.Context, fleet string, all bool) ([]Pendin
 func (s *Service) Audit(ctx context.Context, fleet string, before int64, limit int) ([]AuditEntry, error) {
 	return s.Repo.Audit(ctx, fleet, before, limit)
 }
+
+// Note adds an audit entry that moves no head.
+func (s *Service) Note(ctx context.Context, e AuditEntry) error {
+	return s.Repo.Note(ctx, e)
+}

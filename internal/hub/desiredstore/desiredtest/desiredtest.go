@@ -172,3 +172,11 @@ func (r *Repo) Audit(_ context.Context, fleet string, before int64, limit int) (
 	}
 	return out, nil
 }
+
+// Note implements desiredstore.Repo.
+func (r *Repo) Note(_ context.Context, e desiredstore.AuditEntry) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.record(e.Fleet, e.Action, e.From, e.To, e.NeededAdmin, desiredstore.Author{Name: e.ChangedBy, TokenID: e.TokenID})
+	return nil
+}

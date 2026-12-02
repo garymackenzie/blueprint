@@ -101,6 +101,10 @@ Desired-state revisions on the hub (ADR-0023):
                                               that set approval: never)
   bp desired apply-pending --fleet F REV    make a held revision the head (admin)
   bp desired reject-pending --fleet F REV   refuse it (admin)
+  bp desired git-status --fleet F           opt-in Git sync: in step, stopped, held or
+         [-o json]                            refused, with problems and what to do
+  bp desired git-resolve --fleet F          end a conflict (admin): blueprint pushes the
+         --winner blueprint|git               head's files to Git; git imports the branch
 
 Other:
   bp version
