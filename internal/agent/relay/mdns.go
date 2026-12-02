@@ -181,7 +181,10 @@ type srvInstance struct {
 }
 
 // parseAnswer returns the relay addresses in an answer whose TXT names
-// fleet and site.
+// fleet and site. An empty fleet matches any relay, and an empty site any
+// relay of the fleet: a fresh image that doesn't know them yet still finds
+// a relay to register through. Answers are hints either way: the hub's
+// certificate check and its fleet rule decide (ADR-0022).
 func parseAnswer(msg []byte, fleet, site string) []string {
 	_, recs, err := parseMessage(msg)
 	if err != nil || msg[2]&0x80 == 0 {
@@ -204,7 +207,7 @@ func parseAnswer(msg []byte, fleet, site string) []string {
 			}
 		case typeTXT:
 			kv := parseTXT(r.data)
-			get(r.name).ok = kv["v"] == "1" && kv["fleet"] == fleet && kv["site"] == site
+			get(r.name).ok = kv["v"] == "1" && (fleet == "" || kv["fleet"] == fleet && (site == "" || kv["site"] == site))
 		case typeA:
 			if len(r.data) == 4 {
 				hosts[r.name] = append(hosts[r.name], net.IP(slices.Clone(r.data)))
@@ -370,7 +373,8 @@ func isOnLink(ip net.IP) bool {
 }
 
 // Discoverer finds relays for its fleet and site by mDNS, at most once per
-// Every; results are cached until then.
+// Every; results are cached until then. With no fleet (or no site) in
+// Identity it accepts any relay (of its fleet): see parseAnswer.
 type Discoverer struct {
 	Identity *agentv1.Identity
 	Every    time.Duration // default 60s

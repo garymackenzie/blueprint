@@ -85,12 +85,16 @@ type Path struct {
 	epoch      uint64
 	local      func(ctx context.Context, network, addr string) (net.Conn, error)
 	localReady func() bool
-	fails      int  // relay failures in a row
-	down       bool // fell back: direct until the relay answers probes again
-	downSince  time.Time
-	probesOK   int
-	via        string // the route of the current or last connection
-	once       sync.Once
+	localReg   func(ctx context.Context, network, addr string) (net.Conn, error)
+	// regVia is the route of the last registration dial; regAvoid the kind
+	// (direct or relay) the next one tries last, after a failure.
+	regVia, regAvoid string
+	fails            int  // relay failures in a row
+	down             bool // fell back: direct until the relay answers probes again
+	downSince        time.Time
+	probesOK         int
+	via              string // the route of the current or last connection
+	once             sync.Once
 }
 
 func (p *Path) init() {
@@ -142,6 +146,15 @@ func (p *Path) Via() string {
 func (p *Path) SetLocal(dial func(ctx context.Context, network, addr string) (net.Conn, error), ready func() bool) {
 	p.mu.Lock()
 	p.local, p.localReady = dial, ready
+	p.mu.Unlock()
+}
+
+// SetLocalRegistration makes an in-process relay's registration streams
+// (Server.DialRegistration) the preferred route for registration while it
+// is ready (SetLocal's ready); nil removes it.
+func (p *Path) SetLocalRegistration(dial func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	p.mu.Lock()
+	p.localReg = dial
 	p.mu.Unlock()
 }
 
@@ -451,4 +464,116 @@ func (p *Path) relayTLS(hub *tls.Config) *tls.Config {
 			return nil
 		},
 	}
+}
+
+// Registration route kinds (ADR-0022).
+const (
+	regDirect = "direct"
+	regRelay  = "relay"
+)
+
+// DialRegistration dials for the registration client (identity.Client): a
+// plain connection over which the client runs its own HTTPS to the hub,
+// through this agent's own relay, the site relay (always blind) or
+// directly. It follows the tunnel: direct first while the tunnel is
+// direct, else the relay first. A route that fails to connect, or a relay
+// that isn't ready to carry a registration blind, is skipped for the next
+// in the same dial. RegistrationUnreachable makes the next dial try the
+// kind just used last. Its state is apart from the tunnel's: a relay that
+// can't carry registration doesn't send the tunnel direct.
+func (p *Path) DialRegistration(ctx context.Context, network, addr string) (net.Conn, error) {
+	p.init()
+	direct := func() (net.Conn, error) {
+		c, err := p.Dial(ctx, network, addr)
+		if err == nil {
+			p.setRegVia(RouteDirect)
+		}
+		return c, err
+	}
+	if p.Direct {
+		return direct()
+	}
+	p.mu.Lock()
+	localReg, ready, addrs := p.localReg, p.localReady, p.addresses()
+	directFirst := p.via == RouteDirect
+	switch p.regAvoid {
+	case regDirect:
+		directFirst = false
+	case regRelay:
+		directFirst = true
+	}
+	p.mu.Unlock()
+	relayed := func() (net.Conn, error) {
+		if localReg != nil && ready != nil && ready() {
+			if c, err := localReg(ctx, network, addr); err == nil {
+				p.setRegVia(RouteLocal)
+				return c, nil
+			}
+		}
+		if len(addrs) == 0 && localReg == nil && p.Discover != nil {
+			addrs = p.Discover(ctx)
+		}
+		last := errNotReady
+		for _, a := range addrs {
+			c, err := p.dialRegistrationRelay(ctx, a)
+			if err == nil {
+				p.setRegVia(a)
+				return c, nil
+			}
+			last = err
+			p.Log.DebugContext(ctx, "relay can't carry registration", "relay", a, "err", err)
+		}
+		return nil, last
+	}
+	order := []func() (net.Conn, error){relayed, direct}
+	if directFirst {
+		order = []func() (net.Conn, error){direct, relayed}
+	}
+	var errs []error
+	for _, try := range order {
+		c, err := try()
+		if err == nil {
+			return c, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		errs = append(errs, err)
+	}
+	return nil, errors.Join(errs...)
+}
+
+// RegistrationUnreachable reports that a registration request on the last
+// dialled route failed below HTTP, or was misdirected: the next dial tries
+// that kind of route last.
+func (p *Path) RegistrationUnreachable() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.regVia == RouteDirect {
+		p.regAvoid = regDirect
+	} else if p.regVia != "" {
+		p.regAvoid = regRelay
+	}
+}
+
+func (p *Path) setRegVia(v string) {
+	p.mu.Lock()
+	p.regVia = v
+	p.mu.Unlock()
+}
+
+// dialRegistrationRelay asks a relay to carry a registration, which it must
+// do blind.
+func (p *Path) dialRegistrationRelay(ctx context.Context, addr string) (net.Conn, error) {
+	c, br, trust, err := p.lanOpen(ctx, addr, &relayv1.LanOpen{
+		Claimed: p.Claimed, BlindOnly: true, Purpose: relayv1.StreamPurpose_STREAM_PURPOSE_REGISTRATION,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if trust != agentv1.RelayTrust_RELAY_TRUST_BLIND {
+		_ = c.Close()
+		return nil, fmt.Errorf("%w: relay would carry a registration %s, not blind", errNotReady, trust)
+	}
+	return &bufConn{Conn: c, r: br}, nil
 }

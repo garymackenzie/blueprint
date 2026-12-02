@@ -163,6 +163,29 @@ func TestDiscoverer(t *testing.T) {
 	}
 }
 
+// A fresh image that doesn't know its fleet or site yet accepts any relay;
+// one that knows its fleet, any relay of it (ADR-0022).
+func TestDiscovererWithoutFleetOrSite(t *testing.T) {
+	t.Parallel()
+	answer := mdnsAnswer(1, mdnsAd)
+	for _, tt := range []struct {
+		id   *agentv1.Identity
+		want bool
+	}{
+		{&agentv1.Identity{}, true},
+		{&agentv1.Identity{Fleet: "lab"}, true},
+		{&agentv1.Identity{Fleet: "prod"}, false},
+		{&agentv1.Identity{Fleet: "lab", Site: "dock"}, false},
+	} {
+		d := &Discoverer{Identity: tt.id, Exchange: func(context.Context, []byte, time.Duration) ([][]byte, error) {
+			return [][]byte{answer}, nil
+		}}
+		if got := len(d.Find(t.Context())) > 0; got != tt.want {
+			t.Errorf("%v: found = %v, want %v", tt.id, got, tt.want)
+		}
+	}
+}
+
 func TestPathUsesDiscoveredRelays(t *testing.T) {
 	t.Parallel()
 	r, hub := newLANRelay(t), directHub(t)
