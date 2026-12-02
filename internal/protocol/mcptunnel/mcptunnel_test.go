@@ -275,3 +275,41 @@ func TestLastUsed(t *testing.T) {
 		t.Fatalf("LastUsed = %v, want %v", got, now)
 	}
 }
+
+func TestSentCountsMessagesHandedOver(t *testing.T) {
+	t.Parallel()
+	msg := &jsonrpc.Request{Method: "ping"}
+	failing := errors.New("tunnel gone")
+	tests := []struct {
+		name    string
+		sendErr error
+		closed  bool
+		want    uint64
+	}{
+		{name: "handed to the tunnel", want: 1},
+		{name: "the tunnel refused it", sendErr: failing},
+		{name: "after the stream closed", closed: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			send := func(_ context.Context, m *agentv1.McpMessage) error {
+				if m.GetEnd() {
+					return nil
+				}
+				return tt.sendErr
+			}
+			c, err := New(t.Context(), NewStreamID(), send, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.closed {
+				c.PeerClosed()
+			}
+			_ = c.Write(t.Context(), msg)
+			if got := c.Sent(); got != tt.want {
+				t.Fatalf("Sent = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}

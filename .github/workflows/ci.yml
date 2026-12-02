@@ -73,6 +73,17 @@ jobs:
           for i in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/4222) 2>/dev/null && exit 0; sleep 1; done
           docker logs nats; exit 1
       - uses: actions/checkout@v7
+      # A second NATS that requires mutual TLS and gives the hub exactly the
+      # documented permissions (deploy/nats/hub-permissions.conf, ADR-0018).
+      - name: start NATS with TLS and the hub's permissions
+        run: |
+          dir="$RUNNER_TEMP/nats-secure"
+          scripts/nats-secure-test.sh "$dir" 4223
+          docker run -d --name nats-secure -p 4223:4223 -v "$dir:$dir" nats:2-alpine -c "$dir/nats.conf"
+          cat "$dir/env" >> "$GITHUB_ENV"
+          echo "BP_REQUIRE_NATS_SECURE=1" >> "$GITHUB_ENV"
+          for i in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/4223) 2>/dev/null && exit 0; sleep 1; done
+          docker logs nats-secure; exit 1
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod

@@ -162,7 +162,7 @@ func (c *Client) Tools(ctx context.Context, id *agentv1.Identity) ([]*mcp.Tool, 
 	ctx, cancel := context.WithTimeout(ctx, DefaultCallTimeout)
 	defer cancel()
 	var tools []*mcp.Tool
-	err := c.withSession(ctx, id, func(cs *mcp.ClientSession) error {
+	err := c.withSession(ctx, id, retryIdempotent, func(cs *mcp.ClientSession) error {
 		tools = nil
 		for t, err := range cs.Tools(ctx, nil) {
 			if err != nil {
@@ -177,7 +177,9 @@ func (c *Client) Tools(ctx context.Context, id *agentv1.Identity) ([]*mcp.Tool, 
 
 // Call calls an agent's tool with args, within timeout (DefaultCallTimeout
 // if zero, at most MaxCallTimeout). A tool's own failure is a result with
-// IsError set, not an error.
+// IsError set, not an error. If the session closes while the call is in
+// flight, the call is repeated on a new session only if it never left this
+// replica; otherwise the error is returned (the tool may have run).
 func (c *Client) Call(ctx context.Context, id *agentv1.Identity, tool string, args map[string]any, timeout time.Duration) (*mcp.CallToolResult, error) {
 	if timeout <= 0 {
 		timeout = DefaultCallTimeout
@@ -185,7 +187,7 @@ func (c *Client) Call(ctx context.Context, id *agentv1.Identity, tool string, ar
 	ctx, cancel := context.WithTimeout(ctx, min(timeout, MaxCallTimeout))
 	defer cancel()
 	var res *mcp.CallToolResult
-	err := c.withSession(ctx, id, func(cs *mcp.ClientSession) error {
+	err := c.withSession(ctx, id, retryUnsent, func(cs *mcp.ClientSession) error {
 		var err error
 		res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
 		return err
@@ -193,17 +195,39 @@ func (c *Client) Call(ctx context.Context, id *agentv1.Identity, tool string, ar
 	return res, err
 }
 
+// retry says when withSession may run f again on a new session.
+type retry int
+
+const (
+	// retryIdempotent: whenever the session closed under f (listing tools).
+	retryIdempotent retry = iota
+	// retryUnsent: only if nothing went out on the session while f ran, so
+	// the agent can't have received the request (tool calls, #62). A call
+	// the agent may have received is never repeated: it could repeat a
+	// change. Another call sending on the session at the same time also
+	// prevents the retry, which errs on the safe side.
+	retryUnsent
+)
+
 // withSession runs f on the agent's session. If the session turns out to be
 // closed (the agent reconnected or ended it), it opens a new one and runs f
-// once more.
-func (c *Client) withSession(ctx context.Context, id *agentv1.Identity, f func(*mcp.ClientSession) error) error {
+// once more, as r allows.
+func (c *Client) withSession(ctx context.Context, id *agentv1.Identity, r retry, f func(*mcp.ClientSession) error) error {
 	for attempt := 0; ; attempt++ {
 		s, err := c.session(ctx, id)
 		if err != nil {
 			return err
 		}
+		sent := s.conn.Sent()
 		err = f(s.cs)
-		if err == nil || attempt > 0 || !errors.Is(err, mcp.ErrConnectionClosed) {
+		if err == nil || attempt > 0 {
+			return err
+		}
+		switch {
+		case r == retryUnsent && s.conn.Sent() == sent && closed(s.conn):
+			// Nothing left: the stream closed before the request went out.
+		case r == retryIdempotent && errors.Is(err, mcp.ErrConnectionClosed):
+		default:
 			return err
 		}
 		c.drop(id, s)

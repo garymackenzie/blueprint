@@ -1,0 +1,166 @@
+//go:build integration
+
+package natsbus
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/hub/gateway"
+	"github.com/garymackenzie/blueprint/internal/hub/ingest"
+	"github.com/garymackenzie/blueprint/internal/protocol/mcptunnel"
+)
+
+// secureNATS returns the URL and files of a NATS server that requires
+// mutual TLS and gives the client certificate's user exactly the permissions
+// in deploy/nats/hub-permissions.conf (scripts/nats-secure-test.sh). The
+// server is the test's own: the default names are used.
+func secureNATS(t *testing.T) (string, AuthConfig) {
+	t.Helper()
+	url := os.Getenv("BP_TEST_NATS_SECURE_URL")
+	if url == "" {
+		if os.Getenv("BP_REQUIRE_NATS_SECURE") == "1" {
+			t.Fatal("BP_TEST_NATS_SECURE_URL is not set but BP_REQUIRE_NATS_SECURE=1")
+		}
+		t.Skip("BP_TEST_NATS_SECURE_URL not set (scripts/nats-secure-test.sh)")
+	}
+	return url, AuthConfig{CA: os.Getenv("BP_TEST_NATS_CA"), Cert: os.Getenv("BP_TEST_NATS_CERT"), Key: os.Getenv("BP_TEST_NATS_KEY")}
+}
+
+// TestHubPermissions runs everything the hub does on NATS with the
+// documented least-privilege permissions, over mutual TLS. A subject or
+// JetStream API the hub uses without it being in the permissions fails here.
+func TestHubPermissions(t *testing.T) {
+	url, auth := secureNATS(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	log := slog.New(slog.DiscardHandler)
+
+	// The server really requires the client certificate.
+	if nc, err := nats.Connect(url, nats.RootCAs(auth.CA)); err == nil {
+		nc.Close()
+		t.Fatal("connected without a client certificate")
+	}
+
+	a, err := Connect(ctx, url, "a", log, Auth(auth), RouteTTL(time.Minute))
+	if err != nil {
+		t.Fatalf("connecting with the hub's permissions: %v", err)
+	}
+	defer a.Close()
+	b, err := Connect(ctx, url, "b", log, Auth(auth), RouteTTL(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	gwA := &fakeGateway{}
+	if err = a.Attach(gwA); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.Attach(&fakeGateway{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Routes: connect, look up, refresh, frames through the holding replica.
+	id := &agentv1.Identity{Fleet: "secure", Site: "s", Cluster: "c"}
+	c := gateway.Conn{Identity: id, SessionID: "s1", Since: time.Now(), Mode: agentv1.AgentMode_AGENT_MODE_CLUSTER}
+	a.Connected(ctx, c)
+	if err = b.Reachable(ctx, id); err != nil {
+		t.Fatalf("route: %v", err)
+	}
+	before := revision(t, a, id)
+	a.refreshPass(ctx, 0)
+	if revision(t, a, id) == before {
+		t.Fatal("route not refreshed")
+	}
+	if err = b.SendTo(id, &agentv1.Frame{Body: &agentv1.Frame_Ack{Ack: &agentv1.Ack{Seq: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "frame forwarded", func() bool { n, _ := gwA.counts(); return n == 1 })
+
+	// MCP replies and tool-policy changes.
+	stream := mcptunnel.NewStreamID()
+	got := make(chan struct{}, 1)
+	stop, err := b.ListenMCP(stream, func(*agentv1.Identity, *agentv1.McpMessage) { got <- struct{}{} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if err = a.PublishMCP(ctx, id, &agentv1.McpMessage{StreamId: stream, End: true}); err != nil {
+		t.Fatal(err)
+	}
+	wait(ctx, t, got, "MCP reply")
+	policy := make(chan struct{}, 1)
+	if err = a.OnPolicyChanged(func(context.Context, string) { policy <- struct{}{} }); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.PublishPolicyChanged("secure"); err != nil {
+		t.Fatal(err)
+	}
+	wait(ctx, t, policy, "policy change")
+
+	// The state stream, its ingest consumer and the lag metric.
+	cctx, stopIngest := context.WithCancel(ctx)
+	defer stopIngest()
+	handled := make(chan struct{}, 1)
+	ingestErr := make(chan error, 1)
+	go func() {
+		ingestErr <- b.ConsumeState(cctx, 1, func(context.Context, *agentv1.Identity, agentv1.AgentMode, *agentv1.Frame, int) ingest.Outcome {
+			handled <- struct{}{}
+			return ingest.Done
+		})
+	}()
+	eventually(t, "state stream created", func() bool {
+		_, sErr := b.js.Stream(ctx, b.stateStream)
+		return sErr == nil
+	})
+	if err = a.PublishState(ctx, c, &agentv1.Frame{Body: &agentv1.Frame_Heartbeat{Heartbeat: &agentv1.Heartbeat{}}}); err != nil {
+		t.Fatalf("publishing state: %v", err)
+	}
+	select {
+	case <-handled:
+	case err = <-ingestErr:
+		t.Fatalf("ingest: %v", err)
+	case <-ctx.Done():
+		t.Fatal("state frame not handled")
+	}
+	if _, err = b.StateLag(ctx); err != nil {
+		t.Fatalf("lag: %v", err)
+	}
+
+	// Disconnect removes the route.
+	a.Disconnected(ctx, c, "bye")
+	if _, err = b.Lookup(ctx, id); !errors.Is(err, jetstream.ErrKeyNotFound) && !errors.Is(err, jetstream.ErrKeyDeleted) {
+		t.Fatalf("route not removed: %v", err)
+	}
+
+	// And nothing outside the permissions.
+	if err = a.nc.Publish("bp.elsewhere", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	_ = a.nc.Flush()
+	eventually(t, "a permissions violation", func() bool {
+		last := a.nc.LastError()
+		return last != nil && strings.Contains(strings.ToLower(last.Error()), "permissions violation")
+	})
+}
+
+func wait(ctx context.Context, t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-ctx.Done():
+		t.Fatalf("no %s", what)
+	}
+}
