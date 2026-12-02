@@ -1,6 +1,8 @@
 package desired
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -142,6 +144,9 @@ func TestValidateProblems(t *testing.T) {
 			"f.yaml:7:16: workloads.namespaces.Pos: want a DNS label",
 			"f.yaml:8:14: invariants.Bad: invariant names are DNS labels",
 		}},
+		{"invariant severity", "kind: Global\nmetadata: {fleet: f}\ninvariants: {a: {severity: urgent}, b: {severity: low}}\n", []string{
+			"f.yaml:4:18: invariants.a.severity: want one of critical, high, medium, low",
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -186,5 +191,36 @@ func TestNewSet(t *testing.T) {
 	d := Doc{Kind: KindCluster, Metadata: Metadata{Site: "s", Name: "c"}}
 	if got := where(&d); got != "Cluster s/c" {
 		t.Errorf("where = %q", got)
+	}
+}
+
+// checker is a fake invariant library: it knows "known" and rejects a
+// param named "bad".
+type checker struct{}
+
+func (checker) CheckInvariant(name string, params map[string]any) error {
+	if name != "known" {
+		return fmt.Errorf("unknown invariant %q", name)
+	}
+	if _, bad := params["bad"]; bad {
+		return errors.New(`params: unknown field "bad"`)
+	}
+	return nil
+}
+
+func TestCheckInvariants(t *testing.T) {
+	t.Parallel()
+	docs := mustParse(t, "a.yaml", header+"kind: Global\nmetadata: {fleet: f}\ninvariants:\n  known: {params: {ok: 1}}\n  other: {}\n---\n"+
+		header+"kind: Site\nmetadata: {fleet: f, name: s}\ninvariants:\n  known: {params: {bad: 1}}\n  gone: {remove: true}\n")
+	s, probs := NewSet(docs)
+	if probs.Err() != nil {
+		t.Fatalf("NewSet: %v", probs)
+	}
+	want := []string{
+		`a.yaml:6:3: invariants.other: unknown invariant "other"`,
+		`a.yaml:12:3: invariants.known: params: unknown field "bad"`,
+	}
+	if diff := cmp.Diff(want, messages(s.CheckInvariants(checker{}))); diff != "" {
+		t.Errorf("problems (-want +got):\n%s", diff)
 	}
 }

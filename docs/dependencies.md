@@ -44,7 +44,7 @@ Exact versions in `web/package.json` and the lockfile; installed with `npm ci --
 |---|---|---|
 | `github.com/klauspost/compress` (zstd) | P1 | Delta compression, pure Go |
 | `google.golang.org/grpc` | P0/P1 | Public hub API |
-| `github.com/open-policy-agent/opa` (rego) | P2/P3 | Invariants and policy |
+| `github.com/open-policy-agent/opa` (rego) | P3 | Policy engine. Invariants are built-in Go rules (ADR-0025); a user-defined rule language is chosen with the policy engine |
 | `github.com/stmcginnis/gofish` | P6 | Redfish client. Measured for #25 (ADR-0017): not used for the read-only inventory, which needs six GETs; look again for P6 updates |
 | `github.com/anthropics/anthropic-sdk-go` | P3 | Default model provider (hub only, never agent) |
 | `helm.sh/helm/v4` (library) | P2/P4 | Chart rendering and releases (hub + cluster agent) |

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/garymackenzie/blueprint/internal/hub/invariants"
 	"github.com/garymackenzie/blueprint/pkg/desired"
 )
 
@@ -93,7 +94,8 @@ func desiredRender(e env, args []string) error {
 }
 
 // loadSet reads the YAML files at paths (directories are walked) into a
-// validated set.
+// validated set, with every invariant checked against the hub's built-in
+// library (ADR-0025).
 func loadSet(paths []string) (*desired.Set, error) {
 	if len(paths) == 0 {
 		return nil, fmt.Errorf("%w: give one or more files or directories", ErrUsage)
@@ -113,7 +115,9 @@ func loadSet(paths []string) (*desired.Set, error) {
 		docs, probs = append(docs, ds...), append(probs, ps...)
 	}
 	set, ps := desired.NewSet(docs)
-	if probs = append(probs, ps...); probs.Err() != nil {
+	probs = append(probs, ps...)
+	probs = append(probs, set.CheckInvariants(invariants.Builtin())...)
+	if probs.Err() != nil {
 		return nil, problemsError(probs)
 	}
 	if len(docs) == 0 {

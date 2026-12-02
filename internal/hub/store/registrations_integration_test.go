@@ -574,3 +574,33 @@ func TestMigration0003BackfillsPublicKeys(t *testing.T) {
 		t.Fatalf("public key not backfilled: %x, %v", a.PublicKey, err)
 	}
 }
+
+// The relay a registration arrived through is stored and read back
+// (ADR-0022); a direct one has none.
+func TestRegistrationsViaRelay(t *testing.T) {
+	ctx := context.Background()
+	s, st := newRegService(t, true)
+	token, _, err := s.CreateToken(ctx, registration.Token{Fleet: "lab", Site: "ship"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	via := &agentv1.Identity{Fleet: "lab", Site: "ship", Cluster: "c1"}
+	relayed := newDevice(t, registration.Facts{Hostname: "deck-1", Serial: "VIA1"})
+	reg, err := s.Register(ctx, registration.RegisterRequest{
+		Token: token, Mode: agentv1.AgentMode_AGENT_MODE_NODE, CSR: relayed.csr, Facts: relayed.facts, Via: via,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Registration(ctx, reg.ID)
+	if err != nil || got.Via != registration.IdentityKey(via) {
+		t.Fatalf("relayed registration via %q, %v", got.Via, err)
+	}
+	direct := newDevice(t, registration.Facts{Hostname: "deck-2", Serial: "VIA2"})
+	if reg, err = direct.register(ctx, s, token); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = st.Registration(ctx, reg.ID); err != nil || got.Via != "" {
+		t.Fatalf("direct registration via %q, %v", got.Via, err)
+	}
+}

@@ -1,6 +1,7 @@
 import { ArrowLeft, Cpu, Network, RefreshCw } from "lucide-react";
 import { Link, useParams } from "react-router";
 import { LiveIndicator } from "../components/Live";
+import { PathBadge, RelayPanel } from "../components/Relay";
 import { StatusBadge } from "../components/Status";
 import { Empty, ErrorBox, Skeleton } from "../components/Ui";
 import { WorldMap } from "../components/WorldMap";
@@ -34,6 +35,9 @@ export function SitePage() {
                     {k}={v}
                   </span>
                 ))}
+              </div>
+              <div className="mt-3">
+                <RelayPanel relay={d.relay} />
               </div>
             </div>
             <LiveIndicator updatedAt={q.dataUpdatedAt} />
@@ -114,6 +118,9 @@ function AgentCard({ agent: a }: { agent: Agent }) {
           <div className="text-xs text-slate-500">Full sync</div>
           <div className="text-white">{ago(a.last_full_sync)}</div>
         </div>
+      </div>
+      <div className="mt-4">
+        <PathBadge agent={a} />
       </div>
       {a.syncing && (
         <div className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-sky-400/10 px-2 py-1 text-xs text-sky-300">
