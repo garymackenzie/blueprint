@@ -208,17 +208,7 @@ func (v *validator) apps(a *Apps, p Path) {
 	for _, k := range sortedKeys(a.Manifests) {
 		mp, m := p.Child("manifests").Child(k), a.Manifests[k]
 		if !v.entry(m, m.Remove, mp) {
-			continue
-		}
-		if m.Manifest != nil {
-			ok := true
-			for _, f := range []string{"apiVersion", "kind"} {
-				s, _ := m.Manifest[f].(string)
-				ok = ok && s != ""
-			}
-			meta, _ := m.Manifest["metadata"].(map[string]any)
-			name, _ := meta["name"].(string)
-			v.check(ok && name != "", mp.Child("manifest"), "a manifest needs apiVersion, kind and metadata.name")
+			continue // a manifest's apiVersion, kind and name are checked once merged
 		}
 		for i, f := range m.Ignore {
 			v.check(fieldPathRE.MatchString(f), mp.Child("ignore").Child(fmt.Sprint(i)), `want a field path like "spec.replicas"`)
