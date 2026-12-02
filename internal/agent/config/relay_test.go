@@ -53,3 +53,21 @@ func TestRelaySettings(t *testing.T) {
 		}
 	}
 }
+
+func TestLeaderElectionSettings(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{"BP_FLEET": "f", "BP_SITE": "s", "BP_CLUSTER": "c"}
+	c, err := Load(cluster, nil, env(base), host("x"))
+	if err != nil || c.LeaderElection || c.LeaseName != "bp-agent-relay" {
+		t.Fatalf("defaults %+v %v", c, err)
+	}
+	base["BP_LEADER_ELECTION"], base["BP_POD_NAME"], base["BP_POD_NAMESPACE"] = "true", "agent-1", "blueprint-system"
+	c, err = Load(cluster, []string{"--lease-name", "relay-lease"}, env(base), host("x"))
+	if err != nil || !c.LeaderElection || c.LeaseName != "relay-lease" || c.PodName != "agent-1" || c.PodNamespace != "blueprint-system" {
+		t.Fatalf("settings %+v %v", c, err)
+	}
+	base["BP_LEADER_ELECTION"] = "sometimes"
+	if _, err = Load(cluster, nil, env(base), host("x")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad value: %v", err)
+	}
+}
