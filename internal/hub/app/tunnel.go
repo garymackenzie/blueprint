@@ -118,6 +118,10 @@ func agentFrames(bus func() *natsbus.Bus, local *agentmcp.LocalRouter, ing *inge
 	}
 }
 
+// routeTTL is how long an agent route outlives its last refresh: three
+// re-validation intervals (#62).
+func routeTTL(revalidate time.Duration) time.Duration { return 3 * revalidate }
+
 // newTunnel builds the gateway (ADR-0009), or nil when it is disabled or
 // there is no agent CA. hubTLS is the hub's own TLS config, if any.
 func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authority *pki.CA, hubTLS *tls.Config, pool *pgxpool.Pool) (*tunnelServer, error) {
@@ -154,7 +158,9 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 	local := &agentmcp.LocalRouter{}
 	gcfg.OnFrame = agentFrames(func() *natsbus.Bus { return bus }, local, ing, log)
 	if cfg.Tunnel.NATSURL != "" {
-		if bus, err = natsbus.Connect(ctx, cfg.Tunnel.NATSURL, cfg.Tunnel.ReplicaID, log, natsbus.Namespace(cfg.Tunnel.NATSNamespace)); err != nil {
+		if bus, err = natsbus.Connect(ctx, cfg.Tunnel.NATSURL, cfg.Tunnel.ReplicaID, log,
+			natsbus.Namespace(cfg.Tunnel.NATSNamespace), natsbus.RouteTTL(routeTTL(cfg.Tunnel.Revalidate)),
+			natsbus.Auth(natsbus.AuthConfig(cfg.Tunnel.NATSAuth))); err != nil {
 			_ = raw.Close()
 			return nil, err
 		}
@@ -221,12 +227,13 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 
 // run serves tunnels and re-validates them until ctx ends, then closes them.
 func (t *tunnelServer) run(ctx context.Context) error {
-	errc := make(chan error, 4)
+	errc := make(chan error, 5)
 	go func() { errc <- t.gw.Run(ctx) }()
 	toolsDone := make(chan struct{}) // the MCP client closes its sessions through the bus
 	go func() { defer close(toolsDone); _ = t.tools.Run(ctx) }()
 	go func() { errc <- t.housekeeping(ctx) }()
 	if t.bus != nil {
+		go func() { errc <- t.bus.RefreshRoutes(ctx) }()
 		go func() {
 			err := t.bus.ConsumeState(ctx, t.workers, t.ingest.Handle)
 			if err != nil {

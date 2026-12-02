@@ -212,3 +212,136 @@ export const LAYERS: Record<number, string> = {
   5: "Operators",
   6: "Workloads",
 };
+
+// Agent tools over MCP (ADR-0016): listing needs viewer, calling operator.
+
+const ROLES = ["viewer", "operator", "approver", "admin"];
+
+/** Whether role is at least min (viewer < operator < approver < admin). */
+export function roleAtLeast(role: string | undefined, min: string): boolean {
+  return ROLES.indexOf(role ?? "") >= ROLES.indexOf(min);
+}
+
+export interface ToolInfo {
+  name: string;
+  title?: string;
+  description?: string;
+  read_only: boolean;
+  input_schema?: { properties?: Record<string, { type?: string; description?: string }>; required?: string[] };
+}
+
+/** A tool's answer. result is cluster data: untrusted, shown as text only. */
+export interface ToolResult<T = unknown> {
+  is_error: boolean;
+  result?: T;
+  text?: string;
+  untrusted: boolean;
+  duration_ms: number;
+}
+
+export function useAgentTools(agent: AgentRef, enabled = true) {
+  return useQuery({
+    enabled,
+    queryKey: ["tools", agent],
+    queryFn: () => api<{ tools: ToolInfo[] }>(`/api/v1/agents/${agentPath(agent)}/tools`),
+    retry: false,
+    staleTime: 30_000,
+  });
+}
+
+export function callTool<T = unknown>(agent: AgentRef, tool: string, args: Record<string, unknown>, timeoutSeconds = 30) {
+  return api<ToolResult<T>>(`/api/v1/agents/${agentPath(agent)}/tools/${encodeURIComponent(tool)}/call`, {
+    method: "POST",
+    body: JSON.stringify({ arguments: args, timeout_seconds: timeoutSeconds }),
+  });
+}
+
+/** Calls a tool as a query: refreshed every refreshMs if set, while enabled. */
+export function useToolQuery<T>(agent: AgentRef, tool: string, args: Record<string, unknown>, opts: { enabled?: boolean; refreshMs?: number } = {}) {
+  return useQuery({
+    enabled: opts.enabled ?? true,
+    queryKey: ["tool", agent, tool, args],
+    queryFn: () => callTool<T>(agent, tool, args),
+    refetchInterval: opts.refreshMs,
+    retry: false,
+  });
+}
+
+export interface LogsResult {
+  pod: string;
+  container?: string;
+  lines: string[];
+  redacted: number;
+  truncated?: boolean;
+}
+
+export interface KubeEvent {
+  type: string;
+  reason: string;
+  message: string;
+  object: string;
+  count: number;
+  first?: string;
+  last?: string;
+  source?: string;
+}
+
+export interface EventsResult {
+  events: KubeEvent[];
+  matched: number;
+  incomplete?: boolean;
+}
+
+// Tool policies (ADR-0016): read by anyone, changed by admins.
+
+export interface PolicyScope {
+  fleet: string;
+  site?: string;
+  cluster?: string;
+  node?: string;
+  level: "fleet" | "site" | "agent";
+}
+
+export interface ToolPolicy {
+  scope: PolicyScope;
+  disabled_tools: string[];
+  allow_read_write: boolean;
+  updated_by?: string;
+  updated_at?: string;
+}
+
+export interface EffectivePolicy {
+  policy: ToolPolicy | null;
+  source: "fleet" | "site" | "agent" | "default";
+  version: number;
+  write_locked: boolean;
+  capabilities: string[];
+}
+
+export function useToolPolicy(agent: AgentRef) {
+  return useQuery({
+    queryKey: ["tool-policy", agent],
+    queryFn: () => api<EffectivePolicy>(`/api/v1/agents/${agentPath(agent)}/tool-policy`),
+    refetchInterval: LIVE_MS * 3,
+  });
+}
+
+/** The policies stored for a fleet (its own, its sites', its agents'). */
+export function useFleetPolicies(fleet: string) {
+  return useQuery({
+    queryKey: ["tool-policies", fleet],
+    queryFn: () => api<{ policies: ToolPolicy[] }>(`/api/v1/tool-policies?fleet=${encodeURIComponent(fleet)}`),
+  });
+}
+
+/** The API path of a policy for agent at level. */
+export function policyPath(agent: AgentRef, level: PolicyScope["level"]): string {
+  const parts =
+    level === "fleet" ? [agent.fleet, "-", "-", "-"] : level === "site" ? [agent.fleet, agent.site, "-", "-"] : [agent.fleet, agent.site, agent.cluster || "-", agent.node || "-"];
+  return `/api/v1/tool-policies/${parts.map(encodeURIComponent).join("/")}`;
+}
+
+export const setToolPolicy = (agent: AgentRef, level: PolicyScope["level"], p: { disabled_tools: string[]; allow_read_write: boolean }) =>
+  api<{ policy: ToolPolicy; version: number }>(policyPath(agent, level), { method: "PUT", body: JSON.stringify(p) });
+
+export const clearToolPolicy = (agent: AgentRef, level: PolicyScope["level"]) => api<{ version: number }>(policyPath(agent, level), { method: "DELETE" });
