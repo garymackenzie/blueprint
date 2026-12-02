@@ -1,0 +1,29 @@
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Site
+metadata: {fleet: lab, name: site-a}
+labels: {blueprint.io/approval: always}
+os:
+  packages:
+    vim: {remove: true}   # no longer managed here
+    tcpdump: {version: ">= 4.99"}
+operators:
+  charts:
+    cert-manager: {version: v1.19.2}
+invariants:
+  no-privileged-pods: {params: {exceptNamespaces: [kube-system, longhorn-system]}}
+---
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Cluster
+metadata: {fleet: lab, site: site-a, name: c1}
+kubernetes: {version: v1.34.0+rke2r1}
+cni: {config: {mtu: "1450"}}
+workloads:
+  manifests:
+    api:
+      manifest:
+        spec:
+          template:
+            spec:
+              containers:
+                - {name: api, image: "registry.example/api:1.1"}   # merged by name
+      ignore: [spec.replicas]
