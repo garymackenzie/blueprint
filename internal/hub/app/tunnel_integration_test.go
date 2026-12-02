@@ -30,6 +30,7 @@ import (
 	"github.com/garymackenzie/blueprint/internal/agent/tunnel"
 	"github.com/garymackenzie/blueprint/internal/hub/ca"
 	"github.com/garymackenzie/blueprint/internal/hub/config"
+	"github.com/garymackenzie/blueprint/internal/hub/natsbus/natstest"
 	"github.com/garymackenzie/blueprint/internal/hub/store"
 	"github.com/garymackenzie/blueprint/internal/logging"
 	"github.com/garymackenzie/blueprint/internal/protocol"
@@ -71,11 +72,7 @@ func TestTunnelEndToEnd(t *testing.T) {
 	caDir := filepath.Join(t.TempDir(), "ca")
 	// With NATS available, the hub publishes connect/disconnect events there.
 	natsURL := os.Getenv("BP_TEST_NATS_URL")
-	nsBytes := make([]byte, 3)
-	if _, err = rand.Read(nsBytes); err != nil {
-		t.Fatal(err)
-	}
-	natsNS := "it" + hex.EncodeToString(nsBytes) // a stream of its own: tests share the NATS server
+	natsNS := natstest.Namespace(t, natsURL, "it") // a stream of its own: tests share the NATS server
 	var natsEvents chan *nats.Msg
 	if natsURL != "" {
 		nc, natsErr := nats.Connect(natsURL)
