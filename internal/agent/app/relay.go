@@ -159,10 +159,12 @@ func (r *siteRelay) supervise(ctx context.Context) {
 		switch want := r.wanted(); {
 		case want && running == nil:
 			r.path.SetLocal(r.server.DialLocal, r.server.Ready)
+			r.path.SetLocalRegistration(r.server.DialRegistration)
 			running = r.launch(ctx)
 			r.log.InfoContext(ctx, "site relay started")
 		case !want && running != nil:
 			r.path.SetLocal(nil, nil)
+			r.path.SetLocalRegistration(nil)
 			running.halt()
 			running = nil
 			r.log.InfoContext(ctx, "site relay stopped")
