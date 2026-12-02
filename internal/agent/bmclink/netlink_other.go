@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net"
 	"time"
+
+	"github.com/garymackenzie/blueprint/internal/agent/hostif"
 )
 
 // errUnsupported: the link helper is Linux-only, like the node agent's units.
@@ -28,3 +30,5 @@ type HostLinks struct{}
 
 // Interfaces implements Links.
 func (HostLinks) Interfaces() ([]Iface, error) { return nil, errUnsupported }
+
+func dialDHCP(hostif.NIC) (net.PacketConn, net.Addr, error) { return nil, nil, errUnsupported }
