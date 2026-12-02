@@ -102,7 +102,14 @@ func TestDesiredRevisions(t *testing.T) {
 		t.Errorf("log before %d = %+v", m2.ID, older)
 	}
 
+	if err = s.Note(ctx, desiredstore.AuditEntry{Fleet: "retail", Action: desiredstore.ActionResolveGit, From: m2.ID, To: m2.ID, ChangedBy: "root"}); err != nil {
+		t.Fatal(err)
+	}
 	trail, err := s.Audit(ctx, "retail", 0, 10)
+	if err == nil && (len(trail) != 3 || trail[0].Action != "resolve-git" || trail[0].ChangedBy != "root") {
+		t.Fatalf("note = %+v", trail)
+	}
+	trail = trail[1:]
 	if err != nil || len(trail) != 2 || trail[0].To != m2.ID || trail[0].From != m1.ID || trail[1].From != 0 || trail[0].TokenID != "tok-1" {
 		t.Fatalf("audit = %+v, %v", trail, err)
 	}

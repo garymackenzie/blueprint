@@ -22,6 +22,7 @@ type Revisions interface {
 	Create(ctx context.Context, w desiredstore.Write) (desiredstore.Result, error)
 	Pending(ctx context.Context, fleet string, all bool) ([]desiredstore.Pending, error)
 	Decide(ctx context.Context, fleet string, id desiredstore.ID, d desiredstore.Decision) (desiredstore.Meta, error)
+	Note(ctx context.Context, e desiredstore.AuditEntry) error
 }
 
 // States keeps each fleet's sync state (store.DesiredGitSync).

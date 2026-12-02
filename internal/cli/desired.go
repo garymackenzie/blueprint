@@ -56,6 +56,10 @@ func desiredCmd(e env, sub string, args []string) error {
 		return desiredDecide(e, args, true)
 	case "reject-pending":
 		return desiredDecide(e, args, false)
+	case "git-status":
+		return desiredGitStatus(e, args)
+	case "git-resolve":
+		return desiredGitResolve(e, args)
 	default:
 		return fmt.Errorf("%w: unknown command %q", ErrUsage, strings.TrimSpace("desired "+sub))
 	}

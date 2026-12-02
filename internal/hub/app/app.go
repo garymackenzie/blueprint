@@ -129,6 +129,9 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		_ = ln.Close()
 		return fmt.Errorf("desired-state Git sync: %w", err)
 	}
+	if gitSync != nil {
+		opts.DesiredGit = gitAPI{runner: gitSync, states: &store.DesiredGitSync{Pool: pool}}
+	}
 	if tunnel != nil { // agents' tools are reached through the gateway (ADR-0016)
 		opts.Tools = toolCaller{client: tunnel.tools}
 		opts.ToolAudit = toolAudit{calls: &store.ToolCalls{Pool: pool}}

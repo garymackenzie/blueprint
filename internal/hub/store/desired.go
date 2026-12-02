@@ -337,6 +337,16 @@ func (s *DesiredRevisions) Audit(ctx context.Context, fleet string, before int64
 	})
 }
 
+// Note adds an audit entry that moves no head.
+func (s *DesiredRevisions) Note(ctx context.Context, e desiredstore.AuditEntry) error {
+	_, err := s.Pool.Exec(ctx, `INSERT INTO desired_head_changes (fleet, action, from_revision, to_revision, needed_admin, changed_by, token_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`, e.Fleet, e.Action, nullID(e.From), int64(e.To), e.NeededAdmin, e.ChangedBy, nullIfEmpty(e.TokenID))
+	if err != nil {
+		return fmt.Errorf("recording desired-state audit: %w", err)
+	}
+	return nil
+}
+
 // DesiredTargets lists what must render for a fleet, from the inventory:
 // each site, for nodes outside a cluster, and each cluster, with the
 // site's labels. It is a desiredstore.Targets.

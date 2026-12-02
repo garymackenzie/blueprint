@@ -49,6 +49,73 @@ func registerDesiredRoutes(o Options, route func(string, http.Handler)) {
 	route("POST /api/v1/desired/{fleet}/pending/{id}/apply", with(rbac.Admin, h.decide(desiredstore.ActionApplyPending)))
 	route("POST /api/v1/desired/{fleet}/pending/{id}/reject", with(rbac.Admin, h.decide(desiredstore.ActionRejectPending)))
 	route("GET /api/v1/desired/{fleet}/audit", with(rbac.Admin, h.audit))
+	if o.DesiredGit != nil {
+		route("GET /api/v1/desired/{fleet}/git", with(rbac.Viewer, h.gitStatus))
+		route("POST /api/v1/desired/{fleet}/git/resolve", with(rbac.Admin, h.gitResolve))
+	}
+}
+
+// GitSyncView is a fleet's Git sync: where it syncs and how it stands
+// (ADR-0023).
+type GitSyncView struct {
+	URL       string               `json:"url"`
+	Branch    string               `json:"branch"`
+	Path      string               `json:"path,omitempty"`
+	Direction string               `json:"direction"`
+	Interval  string               `json:"interval"`
+	State     desiredstore.GitSync `json:"state"`
+}
+
+// DesiredGit is the fleets' Git sync (the gitsync runner, adapted).
+type DesiredGit interface {
+	// Status is ErrNotConfigured for a fleet without Git sync.
+	Status(ctx context.Context, fleet string) (GitSyncView, error)
+	// Resolve ends a conflict: winner is "blueprint" or "git".
+	Resolve(ctx context.Context, fleet, winner string, by desiredstore.Author) (desiredstore.GitSync, error)
+}
+
+// Errors a DesiredGit returns.
+var (
+	ErrNotConfigured = errors.New("this fleet has no Git sync configured")
+	ErrNotConflict   = errors.New("this fleet's Git sync is not stopped on a conflict")
+)
+
+func (h desiredHandlers) gitStatus(w http.ResponseWriter, r *http.Request) {
+	v, err := h.o.DesiredGit.Status(r.Context(), r.PathValue("fleet"))
+	if errors.Is(err, ErrNotConfigured) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error(), "code": "not_configured"})
+		return
+	}
+	if err != nil {
+		h.fail(w, r, "reading Git sync", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+func (h desiredHandlers) gitResolve(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Winner string `json:"winner"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || dec.More() || (req.Winner != "blueprint" && req.Winner != "git") {
+		badRequest(w, `body must be JSON: {"winner": "blueprint"} or {"winner": "git"}`)
+		return
+	}
+	p, _ := PrincipalFrom(r.Context())
+	st, err := h.o.DesiredGit.Resolve(r.Context(), r.PathValue("fleet"), req.Winner, desiredstore.Author{Name: p.Name, TokenID: p.TokenID})
+	switch {
+	case errors.Is(err, ErrNotConfigured):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error(), "code": "not_configured"})
+	case errors.Is(err, ErrNotConflict):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "not_conflict"})
+	case err != nil:
+		h.fail(w, r, "resolving a Git conflict", err)
+	default:
+		h.o.Logger.InfoContext(r.Context(), "desired-state Git conflict resolved", "fleet", st.Fleet, "winner", req.Winner, "by", p.Name)
+		writeJSON(w, http.StatusOK, map[string]any{"state": st})
+	}
 }
 
 type desiredHandlers struct{ o Options }
