@@ -17,6 +17,7 @@ import (
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/hub/gateway"
 	"github.com/garymackenzie/blueprint/internal/hub/ingest"
+	"github.com/garymackenzie/blueprint/internal/hub/render"
 	"github.com/garymackenzie/blueprint/internal/protocol/mcptunnel"
 )
 
@@ -109,6 +110,29 @@ func TestHubPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait(ctx, t, policy, "policy change")
+
+	// Desired-state render triggers and announcements (ADR-0024).
+	trig := make(chan struct{}, 4)
+	if err = a.OnRenderTriggers(func(context.Context, render.Trigger) { trig <- struct{}{} }); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.PublishInventoryChanged("secure"); err != nil {
+		t.Fatal(err)
+	}
+	wait(ctx, t, trig, "inventory change")
+	if err = b.nc.Publish(DesiredHeadPrefix+".secure", nil); err != nil {
+		t.Fatal(err)
+	}
+	wait(ctx, t, trig, "head change")
+	if err = b.Rendered(ctx, []render.Result{{ID: render.TargetID{Fleet: "secure", Site: "s"}, Status: render.StatusOK, Digest: "ab"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.nc.Flush(); err != nil {
+		t.Fatalf("publishing a render event: %v", err)
+	}
 
 	// The state stream, its ingest consumer and the lag metric.
 	cctx, stopIngest := context.WithCancel(ctx)

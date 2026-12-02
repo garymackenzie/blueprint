@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/garymackenzie/blueprint/internal/hub/render"
+	"github.com/garymackenzie/blueprint/pkg/desired"
 )
 
 func migratedRendered(t *testing.T) *Rendered {
@@ -171,5 +173,50 @@ func TestRenderedPutRejectsBadResults(t *testing.T) {
 	}
 	if _, err := s.Get(ctx, render.TargetID{Fleet: "retail", Site: "a"}); !errors.Is(err, render.ErrNotFound) {
 		t.Errorf("a rejected put stored something: %v", err)
+	}
+}
+
+func TestRenderTargets(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := migratedRendered(t)
+	for _, q := range []string{
+		`INSERT INTO fleets (id) VALUES ('retail'), ('other')`,
+		`INSERT INTO sites (fleet_id, id, labels) VALUES ('retail', 'lyon', '{"region": "europe"}'), ('retail', 'nice', '{}'), ('other', 'x', '{}')`,
+		`INSERT INTO clusters (fleet_id, site_id, id) VALUES ('retail', 'lyon', 'edge'), ('other', 'x', 'c')`,
+		// A node that hasn't joined a cluster, and one that has.
+		`INSERT INTO nodes (fleet_id, site_id, id, cluster_id) VALUES ('retail', 'nice', 'pi-1', NULL), ('retail', 'lyon', 'n1', 'edge')`,
+		// An agent that reports state with no registration row (the simulator).
+		`INSERT INTO agent_state (agent_id, fleet_id, site_id, cluster_id, mode) VALUES ('retail/paris/main/', 'retail', 'paris', 'main', 'cluster')`,
+	} {
+		if _, err := r.Pool.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	s := &RenderTargets{Pool: r.Pool}
+	got, err := s.Targets(ctx, "retail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []desired.Target{
+		{Site: "lyon", Cluster: "edge", SiteLabels: map[string]string{"region": "europe"}},
+		{Site: "nice", SiteLabels: map[string]string{}},
+		{Site: "paris", Cluster: "main"},
+	}
+	if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("targets (-want +got):\n%s", diff)
+	}
+	one, err := s.Target(ctx, render.TargetID{Fleet: "retail", Site: "lyon", Cluster: "edge"})
+	if err != nil || one.SiteLabels["region"] != "europe" {
+		t.Errorf("Target = %+v, %v", one, err)
+	}
+	for _, id := range []render.TargetID{
+		{Fleet: "retail", Site: "lyon"}, // lyon's nodes are all in a cluster
+		{Fleet: "retail", Site: "nowhere"},
+		{Fleet: "retail"},
+	} {
+		if _, err = s.Target(ctx, id); !errors.Is(err, render.ErrNotFound) {
+			t.Errorf("Target(%+v): %v", id, err)
+		}
 	}
 }

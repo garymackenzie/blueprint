@@ -20,6 +20,7 @@ import (
 
 	"github.com/garymackenzie/blueprint/internal/hub/ca"
 	"github.com/garymackenzie/blueprint/internal/hub/config"
+	"github.com/garymackenzie/blueprint/internal/hub/natsbus"
 	"github.com/garymackenzie/blueprint/internal/hub/rbac"
 	"github.com/garymackenzie/blueprint/internal/hub/registration"
 	"github.com/garymackenzie/blueprint/internal/hub/server"
@@ -106,6 +107,16 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		reg.MustRegister(tunnel.collectors()...)
 	}
 
+	var bus *natsbus.Bus
+	if tunnel != nil {
+		bus = tunnel.bus
+	}
+	// TODO(#30): pass the desired-state store's RevisionReader, adapted to
+	// render.Revisions, so the render service runs (and queue a CauseHead
+	// for every fleet at start); until then the API serves stored renders
+	// only.
+	desiredSt := newDesiredState(pool, nil, bus, log)
+
 	opts := server.Options{
 		Logger:    log,
 		Registry:  reg,
@@ -113,7 +124,8 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		Readiness: map[string]server.ReadinessCheck{"postgres": pool.Ping},
 		Registrar: registrar,
 		Tokens:    tokens,
-		Inventory: inventoryReader{&store.Inventory{Pool: pool}},
+		Inventory: inventoryReader{Inventory: &store.Inventory{Pool: pool}, labelsChanged: desiredSt.labelsChanged},
+		Desired:   desiredSt.api,
 		Sessions:  sessions,
 		UI:        webui.Handler(),
 	}
@@ -135,6 +147,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return sweepSessions(gctx, sessions, sessionSweepEvery, log) })
+	g.Go(func() error { return desiredSt.run(gctx) })
 	if tunnel != nil {
 		g.Go(func() error { return tunnel.run(gctx) })
 	}
