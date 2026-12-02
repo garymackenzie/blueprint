@@ -64,21 +64,23 @@ accounts {
 }
 ```
 
-In short, the hub may publish and subscribe on `bp.agent.events.>`, `bp.agent.to.>`, `bp.mcp.reply.*` and `bp.policy.changed`, publish agent state on `bp.state.>`, use the `agent-routes` key-value bucket and the `AGENT_STATE` stream with its `ingest` consumer, and receive replies on `_INBOX_bphub.>`.
+In short, the hub may publish and subscribe on `bp.agent.events.>`, `bp.agent.to.>`, `bp.mcp.reply.*`, `bp.policy.changed` and `bp.relay.changed`, publish agent state on `bp.state.>`, use the `agent-routes` and `site-relays` (ADR-0019) key-value buckets and the `AGENT_STATE` stream with its `ingest` consumer, and receive replies on `_INBOX_bphub.>`.
 
-**With `BP_NATS_NAMESPACE`** (several hubs on one NATS server), the names change: `bp.` becomes `bp.ns.<namespace>.`, and `KV_agent-routes`, `$KV.agent-routes` and `AGENT_STATE` get `-<namespace>` on the end. Copy the file and adjust it, or give each hub its own NATS account, which keeps them apart without namespaces.
+**With `BP_NATS_NAMESPACE`** (several hubs on one NATS server), the names change: `bp.` becomes `bp.ns.<namespace>.`, and `KV_agent-routes`, `$KV.agent-routes`, `KV_site-relays`, `$KV.site-relays` and `AGENT_STATE` get `-<namespace>` on the end. Copy the file and adjust it, or give each hub its own NATS account, which keeps them apart without namespaces.
 
 **With NATS accounts managed by `nsc`** (JWT mode), give the hub's user the same lists:
 
 ```bash
 nsc add user bp-hub \
-  --allow-pub 'bp.agent.events.>,bp.agent.to.>,bp.mcp.reply.*,bp.policy.changed,bp.state.>' \
+  --allow-pub 'bp.agent.events.>,bp.agent.to.>,bp.mcp.reply.*,bp.policy.changed,bp.relay.changed,bp.state.>' \
   --allow-pub '$KV.agent-routes.>,$JS.API.INFO,$JS.API.DIRECT.GET.KV_agent-routes.>' \
   --allow-pub '$JS.API.STREAM.INFO.KV_agent-routes,$JS.API.STREAM.CREATE.KV_agent-routes,$JS.API.STREAM.UPDATE.KV_agent-routes' \
+  --allow-pub '$KV.site-relays.>,$JS.API.DIRECT.GET.KV_site-relays.>' \
+  --allow-pub '$JS.API.STREAM.INFO.KV_site-relays,$JS.API.STREAM.CREATE.KV_site-relays,$JS.API.STREAM.UPDATE.KV_site-relays' \
   --allow-pub '$JS.API.STREAM.INFO.AGENT_STATE,$JS.API.STREAM.CREATE.AGENT_STATE,$JS.API.STREAM.UPDATE.AGENT_STATE' \
   --allow-pub '$JS.API.CONSUMER.CREATE.AGENT_STATE.ingest,$JS.API.CONSUMER.INFO.AGENT_STATE.ingest' \
   --allow-pub '$JS.API.CONSUMER.MSG.NEXT.AGENT_STATE.ingest,$JS.ACK.AGENT_STATE.ingest.>' \
-  --allow-sub 'bp.agent.events.>,bp.agent.to.>,bp.mcp.reply.*,bp.policy.changed,_INBOX_bphub.>'
+  --allow-sub 'bp.agent.events.>,bp.agent.to.>,bp.mcp.reply.*,bp.policy.changed,bp.relay.changed,_INBOX_bphub.>'
 nsc generate creds -n bp-hub > bp-hub.creds      # then BP_NATS_CREDS=bp-hub.creds
 ```
 
