@@ -4,8 +4,6 @@ package agentmcp_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -20,6 +18,7 @@ import (
 	"github.com/garymackenzie/blueprint/internal/hub/agentmcp"
 	"github.com/garymackenzie/blueprint/internal/hub/gateway"
 	"github.com/garymackenzie/blueprint/internal/hub/natsbus"
+	"github.com/garymackenzie/blueprint/internal/hub/natsbus/natstest"
 )
 
 // holdingGateway is replica A's gateway: it holds one agent's tunnel, here
@@ -51,9 +50,7 @@ func TestCallThroughAnotherReplica(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	log := slog.New(slog.DiscardHandler)
-	suffix := make([]byte, 4)
-	_, _ = rand.Read(suffix)
-	ns := "mcp-" + hex.EncodeToString(suffix)
+	ns := natstest.Namespace(t, url, "mcp-")
 
 	busA, err := natsbus.Connect(ctx, url, "replica-a", log, natsbus.Namespace(ns))
 	if err != nil {
