@@ -105,7 +105,9 @@ type Expect struct {
 
 // Unchecked is a desired value no agent reports, so it can't be compared.
 type Unchecked struct {
-	From   string `json:"from"`
+	From string `json:"from"`
+	// Path is the field in the reported object, when it differs from From.
+	Path   string `json:"path,omitempty"`
 	Reason string `json:"reason"`
 }
 
@@ -123,6 +125,9 @@ type Item struct {
 	// Ignore lists reported fields not compared, in desired.Path text form.
 	Ignore    []string    `json:"ignore,omitempty"`
 	Unchecked []Unchecked `json:"unchecked,omitempty"`
+	// NotReported says why the item can't be checked at all (its kind
+	// isn't watched); empty when it can.
+	NotReported string `json:"notReported,omitempty"`
 	// From is the desired-state entry the item comes from; SetBy the most
 	// specific scope that set anything in it.
 	From  string           `json:"from"`
@@ -141,15 +146,22 @@ func (it *Item) sortKey() string {
 	return strings.Join([]string{it.Key.Group, it.Key.Kind, it.Key.Namespace, it.Key.Name, hw, m, it.From}, "\x00")
 }
 
-// Items turns an effective desired state into its items, sorted, so the
-// same effective state always gives the same items (ADR-0024).
-func Items(eff *desired.Effective) []Item {
+// Items turns an effective desired state into its items, and the desired
+// entries that give no item because nothing reports them, both sorted, so
+// the same effective state always gives the same result (ADR-0024).
+func Items(eff *desired.Effective) ([]Item, []Unchecked) {
 	b := newBuilder(eff)
-	b.firmware(eff.Spec.Firmware)
-	b.os(eff.Spec.OS)
-	b.kubernetes(eff.Spec.Kubernetes)
+	s := &eff.Spec
+	b.firmware(s.Firmware)
+	b.os(s.OS)
+	b.kubernetes(s.Kubernetes)
+	b.cni(s.CNI, s.Kubernetes)
+	b.csi(s.CSI)
+	b.apps("operators", s.Operators)
+	b.apps("workloads", s.Workloads)
 	slices.SortFunc(b.items, func(x, y Item) int { return strings.Compare(x.sortKey(), y.sortKey()) })
-	return b.items
+	slices.SortFunc(b.unchecked, func(x, y Unchecked) int { return strings.Compare(x.From, y.From) })
+	return b.items, b.unchecked
 }
 
 // builder collects items, looking up the scope behind each value.
@@ -157,8 +169,9 @@ type builder struct {
 	explain map[string]desired.ScopeRef
 	// best is, for every path with an explained value at or under it, the
 	// most specific scope that set one.
-	best  map[string]desired.ScopeRef
-	items []Item
+	best      map[string]desired.ScopeRef
+	items     []Item
+	unchecked []Unchecked
 }
 
 func newBuilder(eff *desired.Effective) *builder {
@@ -206,6 +219,11 @@ func (b *builder) expect(it *Item, from desired.Path, path string, op Op, order 
 }
 
 func (b *builder) add(it *Item) { b.items = append(b.items, *it) }
+
+// skip records a desired entry that gives no item.
+func (b *builder) skip(from desired.Path, reason string) {
+	b.unchecked = append(b.unchecked, Unchecked{From: from.String(), Reason: reason})
+}
 
 // encode is canonical JSON: sorted keys, no HTML escaping.
 func encode(v any) json.RawMessage {
