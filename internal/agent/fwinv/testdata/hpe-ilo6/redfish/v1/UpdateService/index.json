@@ -1,0 +1,7 @@
+{
+  "Id": "UpdateService",
+  "FirmwareInventory": {
+    "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory"
+  },
+  "@odata.id": "/redfish/v1/UpdateService"
+}

@@ -1,0 +1,36 @@
+{
+  "Members": [
+    {
+      "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/1"
+    },
+    {
+      "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/2"
+    },
+    {
+      "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/3"
+    },
+    {
+      "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/4"
+    },
+    {
+      "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/5"
+    },
+    {
+      "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/6"
+    },
+    {
+      "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/7"
+    },
+    {
+      "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/8"
+    },
+    {
+      "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/9"
+    },
+    {
+      "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/10"
+    }
+  ],
+  "Members@odata.count": 10,
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory"
+}

@@ -1,0 +1,12 @@
+{
+  "Id": "Installed-25227-7.10.70.00__iDRAC.Embedded.1-1",
+  "Name": "Integrated Dell Remote Access Controller",
+  "Version": "7.10.70.00",
+  "Updateable": true,
+  "SoftwareId": "25227",
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/Installed-25227-7.10.70.00__iDRAC.Embedded.1-1"
+}

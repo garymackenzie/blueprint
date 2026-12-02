@@ -1,0 +1,12 @@
+{
+  "Id": "Installed-104291-XCV1DL69__Disk.Bay.0",
+  "Name": "SSDSC2KG960G8R",
+  "Version": "XCV1DL69",
+  "Updateable": true,
+  "SoftwareId": "104291",
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/Installed-104291-XCV1DL69__Disk.Bay.0"
+}
