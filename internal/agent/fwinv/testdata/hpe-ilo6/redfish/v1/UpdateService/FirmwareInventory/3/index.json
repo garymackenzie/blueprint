@@ -1,0 +1,16 @@
+{
+  "Id": "3",
+  "Name": "Redundant System ROM",
+  "Version": "U54 v2.40 (11/20/2025)",
+  "Updateable": true,
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "Oem": {
+    "Hpe": {
+      "DeviceContext": "System Board"
+    }
+  },
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/3"
+}

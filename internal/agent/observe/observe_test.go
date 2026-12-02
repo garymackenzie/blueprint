@@ -465,6 +465,29 @@ func TestStateSync(t *testing.T) {
 	}
 }
 
+func TestStateSyncScope(t *testing.T) {
+	t.Parallel()
+	res := func(layer agentv1.Layer, name string) *agentv1.Resource {
+		return &agentv1.Resource{Key: &agentv1.ResourceKey{Layer: layer, ApiVersion: "node.blueprint.dev/v1alpha1", Kind: "K", Name: name}, ResourceVersion: "1", Json: []byte("{}")}
+	}
+	fw := func(k *agentv1.ResourceKey) bool { return k.GetLayer() == agentv1.Layer_LAYER_FIRMWARE }
+	osOwn := func(k *agentv1.ResourceKey) bool { return !fw(k) }
+	s := NewState()
+	s.SyncScope(osOwn, []*agentv1.Resource{res(agentv1.Layer_LAYER_OS, "pkg")}, nil)
+	s.SyncScope(fw, []*agentv1.Resource{res(agentv1.Layer_LAYER_FIRMWARE, "bios"), res(agentv1.Layer_LAYER_FIRMWARE, "nic")}, nil)
+	if s.Len() != 3 {
+		t.Fatalf("held %d, want both sources' resources", s.Len())
+	}
+	// An OS collection doesn't delete firmware, and vice versa.
+	if n := s.SyncScope(osOwn, []*agentv1.Resource{res(agentv1.Layer_LAYER_OS, "pkg")}, nil); n != 0 || s.Len() != 3 {
+		t.Errorf("OS sync: %d changed, %d held", n, s.Len())
+	}
+	keepNIC := func(k *agentv1.ResourceKey) bool { return k.GetName() == "nic" }
+	if n := s.SyncScope(fw, []*agentv1.Resource{res(agentv1.Layer_LAYER_FIRMWARE, "status")}, keepNIC); n != 2 || s.Len() != 3 {
+		t.Errorf("firmware sync: %d changed (status added, bios deleted, nic retained), %d held", n, s.Len())
+	}
+}
+
 func TestRedactConfigWithFingerprint(t *testing.T) {
 	t.Parallel()
 	fp := func(s string) string { return "[fp:" + s + "]" } // a real one is a salted HMAC
