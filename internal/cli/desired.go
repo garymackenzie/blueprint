@@ -43,6 +43,10 @@ func desiredCmd(e env, sub string, args []string) error {
 		return desiredRender(e, args)
 	case "explain":
 		return desiredExplain(e, args)
+	case "push":
+		return desiredPush(e, args)
+	case "pull":
+		return desiredPull(e, args)
 	default:
 		return fmt.Errorf("%w: unknown command %q", ErrUsage, strings.TrimSpace("desired "+sub))
 	}

@@ -240,3 +240,18 @@ func TestNeverChanges(t *testing.T) {
 		})
 	}
 }
+
+func TestPathJSON(t *testing.T) {
+	t.Parallel()
+	raw, err := json.Marshal(Change{Scope: "Global", Op: OpChange, Path: Path{"os", "sysctls", "vm.swappiness"}})
+	if err != nil || !strings.Contains(string(raw), `"path":"os.sysctls[vm.swappiness]"`) {
+		t.Fatalf("%s %v", raw, err)
+	}
+	var c Change
+	if err = json.Unmarshal(raw, &c); err != nil || !cmp.Equal(c.Path, Path{"os", "sysctls", "vm.swappiness"}) {
+		t.Errorf("round trip = %q, %v", c.Path, err)
+	}
+	if err = json.Unmarshal([]byte(`{"path":"a[b"}`), &c); err == nil {
+		t.Error("a malformed path was accepted")
+	}
+}

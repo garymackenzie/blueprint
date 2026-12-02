@@ -41,6 +41,15 @@ type fakeHub struct {
 	trust    agentv1.RelayTrust
 	vouches  []*relayv1.Vouch
 	revoke   bool // close vouched streams as revoked at Hello
+	// registration: the hub accepts registration streams (ADR-0022).
+	registration bool
+	opens        []*relayv1.Open
+}
+
+func (h *fakeHub) openList() []*relayv1.Open {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]*relayv1.Open(nil), h.opens...)
 }
 
 func newFakeHub(t *testing.T) *fakeHub {
@@ -110,7 +119,7 @@ func (h *fakeHub) creds(id *agentv1.Identity, mode agentv1.AgentMode) tunnel.Cre
 
 func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
-	refuse := h.refuse
+	refuse, registration := h.refuse, h.registration
 	h.mu.Unlock()
 	if refuse {
 		http.Error(w, "down", http.StatusServiceUnavailable)
@@ -151,7 +160,7 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 	if send(ctx, &relayv1.RelayFrame{Body: &relayv1.RelayFrame_HelloAck{HelloAck: &relayv1.RelayHelloAck{
 		ProtocolVersion: protocol.RelayID, SessionId: "s", InitialWindow: 8 << 10, MaxStreams: 16,
-		HeartbeatInterval: durationpb.New(time.Second), Trust: h.trustGranted(),
+		HeartbeatInterval: durationpb.New(time.Second), Trust: h.trustGranted(), Registration: registration,
 	}}}) != nil {
 		return
 	}
@@ -163,6 +172,9 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return
 			}
+			h.mu.Lock()
+			h.opens = append(h.opens, s.OpenFrame())
+			h.mu.Unlock()
 			if s.OpenFrame().GetVouch() != nil {
 				go h.vouched(s)
 				continue

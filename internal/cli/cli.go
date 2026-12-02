@@ -86,6 +86,12 @@ Desired state (ADR-0020, ADR-0021, ADR-0024; validate and render use local files
          [FILE|DIR... [--label k=v]...]       locked a value, from the hub's current revision,
          [-o json]                            or from local files when given
 
+Desired-state revisions on the hub (ADR-0023):
+  bp desired push DIR -m MESSAGE            validate, show the changes, create a revision
+         [--parent N] [--dry-run]             (operator; parent: what bp desired pull saved)
+  bp desired pull --fleet F DIR             write a revision's files (default: the head)
+         [--revision N]
+
 Other:
   bp version
 
