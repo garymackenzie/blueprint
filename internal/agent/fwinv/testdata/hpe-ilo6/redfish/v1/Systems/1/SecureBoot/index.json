@@ -1,0 +1,7 @@
+{
+  "Id": "SecureBoot",
+  "SecureBootEnable": true,
+  "SecureBootCurrentBoot": "Enabled",
+  "SecureBootMode": "UserMode",
+  "@odata.id": "/redfish/v1/Systems/1/SecureBoot"
+}

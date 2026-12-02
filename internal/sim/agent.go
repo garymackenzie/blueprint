@@ -94,19 +94,7 @@ func (a *Agent) seedNode(s *Site) {
 		a.put(agentv1.Layer_LAYER_OS, "", "SystemdUnit", "", u+".service", map[string]string{"active": "active", "enabled": "enabled"})
 	}
 	a.put(agentv1.Layer_LAYER_KUBERNETES, "", "KubernetesInstall", "", p.K8s, map[string]string{"distribution": p.K8s, "version": p.K8sVersion})
-	if p.Hardware.BMC == "" {
-		return
-	}
-	for _, c := range p.Hardware.Firmware {
-		a.put(agentv1.Layer_LAYER_FIRMWARE, "", "FirmwareComponent", "", c.ID, map[string]any{
-			"@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/" + c.ID,
-			"Id":        c.ID, "Name": c.Name, "Version": c.Version, "Manufacturer": p.Hardware.Vendor,
-			"Updatable": true, "Status": map[string]string{"State": "Enabled", "Health": "OK"},
-		})
-	}
-	a.put(agentv1.Layer_LAYER_FIRMWARE, "", "BIOSAttributes", "", "bios", map[string]string{
-		"SecureBoot": "Enabled", "VirtualizationTechnology": "Enabled", "WorkloadProfile": "GeneralPowerEfficientCompute",
-	})
+	a.seedFirmware(s)
 }
 
 func (a *Agent) seedCluster(s *Site) {

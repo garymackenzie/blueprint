@@ -202,7 +202,7 @@ After each layer converges, the hub re-checks the drift before planning the next
 - Informers only for the configured resource kinds, metadata-only where possible, and without caching full objects.
 - zstd-compressed changes; heartbeats spaced out with jitter.
 - **Protecting SD cards:** in-memory buffers first; disk spooling only when needed, batched and size-capped; no chatty local logging. Logs go to the journal with rate limits.
-- CI tracks the budget with soak tests on real Raspberry Pi 4/5 boards and on arm64 VMs, and fails if a build exceeds it.
+- CI tracks the budget with soak tests on real Raspberry Pi 4/5 boards and on arm64 VMs, and fails if a build exceeds it. How, and the SD-card write budget (10 MiB/hour): [footprint.md](footprint.md).
 
 ---
 

@@ -1,0 +1,16 @@
+{
+  "Id": "4",
+  "Name": "System Programmable Logic Device",
+  "Version": "0x0D",
+  "Updateable": true,
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "Oem": {
+    "Hpe": {
+      "DeviceContext": "System Board"
+    }
+  },
+  "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/4"
+}

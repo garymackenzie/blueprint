@@ -249,6 +249,17 @@ jobs:
       - name: make inventory-images (#24)
         run: make inventory-images
 
+  redfish-mockup:
+    name: firmware inventory (DMTF Redfish Mockup Server)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: make redfish-mockup (#25)
+        run: make redfish-mockup
+
   footprint:
     name: agent footprint (3-node K3s, 200 pods)
     runs-on: ubuntu-latest
