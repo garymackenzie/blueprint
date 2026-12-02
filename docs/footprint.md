@@ -15,6 +15,7 @@ CLAUDE.md invariant 9).
 | Agent footprint soak, both modes, 1 hour, arm64 and amd64 | workflow `soak` | nightly |
 | Agent footprint soak, both modes, 5 hours, arm64 | workflow `soak` | weekly |
 | Agent footprint soak, 24 hours, Raspberry Pi | workflow `soak`, runner `pi` | on demand, once the Pi rig exists (#107) |
+| Desired-state render, 20k clusters | `go test ./internal/hub/render -bench RenderFleet` | by hand, when the renderer changes |
 
 A scheduled `nightly` or `soak` run that fails opens an issue labelled `type/test` called "Nightly checks
 failing", or comments on it if it is already open, with the report and a link to the run.
@@ -78,6 +79,24 @@ On a 4-CPU / 16 GB machine, the size of a GitHub-hosted runner, with NATS JetStr
 
 After a reset, recovery time is set by the agent's reconnect backoff. The agent waits a random time,
 up to 5 minutes, between attempts, so a whole site does not reconnect at once.
+
+## Desired-state render at 20k clusters
+
+The hub renders every target of a fleet when its desired-state head moves, and again (debounced) when
+site labels or the inventory change (#31, [ADR-0024](adr/0024-render-desired-state-into-comparable-items.md)).
+`BenchmarkRenderFleet` renders 20,000 clusters (10,000 sites, two clusters each) from the retail examples
+plus 20 country groups and 500 site documents, into an in-memory store. Targets that share a chain of
+documents share one render, so the cost follows the number of distinct chains, not of clusters.
+`BenchmarkRenderTarget` is the cost of one chain no other target shares.
+
+| Benchmark (one core of a 4-vCPU Xeon @ 2.3 GHz, Go 1.27) | Result |
+|---|---|
+| `BenchmarkRenderFleet`: 20,000 clusters, 528 distinct chains | 0.36 s, 169 MB allocated |
+| `BenchmarkRenderTarget`: one uncached chain | 0.62 ms |
+| Worst case: every cluster with a document of its own (20,000 chains) | about 12 s (from the line above) |
+
+Recorded 2026-12-02. The render is serial per fleet; storing the results is one batched statement
+(`store.Rendered.Put`).
 
 ## Agent footprint soak
 
