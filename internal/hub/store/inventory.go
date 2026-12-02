@@ -213,7 +213,7 @@ func (s *Inventory) Site(ctx context.Context, sc inventory.Scope, fleet, site st
 	rows, err := s.Pool.Query(ctx, `
 SELECT a.fleet_id, a.site_id, COALESCE(a.cluster_id, ''), COALESCE(a.node_id, ''), a.mode, a.last_seen_at, a.last_full_sync_at,
        COALESCE(a.generation, 0), a.generation IS NULL OR a.resync_requested_at IS NOT NULL, COALESCE(a.resync_reason, ''),
-       (SELECT count(*) FROM observed_resources r WHERE r.agent_id = a.agent_id)
+       (SELECT count(*) FROM observed_resources r WHERE r.agent_id = a.agent_id), a.path, COALESCE(a.via_agent_id, '')
   FROM agent_state a WHERE a.fleet_id = $1 AND a.site_id = $2
  ORDER BY a.mode, a.cluster_id NULLS FIRST, a.node_id NULLS FIRST`, fleet, site)
 	if err != nil {
@@ -232,18 +232,53 @@ SELECT a.fleet_id, a.site_id, COALESCE(a.cluster_id, ''), COALESCE(a.node_id, ''
 		var (
 			a              inventory.Agent
 			seen, fullSync *time.Time
+			via            string
 		)
-		if err := rows.Scan(&a.Fleet, &a.Site, &a.Cluster, &a.Node, &a.Mode, &seen, &fullSync, &a.Generation, &a.Syncing, &a.ResyncReason, &a.Resources); err != nil {
+		if err = rows.Scan(&a.Fleet, &a.Site, &a.Cluster, &a.Node, &a.Mode, &seen, &fullSync, &a.Generation, &a.Syncing, &a.ResyncReason, &a.Resources, &a.Path, &via); err != nil {
 			return d, fmt.Errorf("reading site agents: %w", err)
 		}
 		a.LastSeen, a.LastFullSync = seen, fullSync
 		a.Status = th.Of(timeOrZero(seen), now)
+		a.Via = agentRef(via)
 		d.Agents = append(d.Agents, a)
 	}
-	if err := rows.Err(); err != nil {
+	if err = rows.Err(); err != nil {
 		return d, fmt.Errorf("reading site agents: %w", err)
 	}
+	if d.Relay, err = s.siteRelay(ctx, fleet, site); err != nil {
+		return d, err
+	}
 	return d, nil
+}
+
+// agentRef turns an agent key (fleet/site/cluster/node) into a reference
+// within its site; nil for an empty key.
+func agentRef(key string) *inventory.AgentRef {
+	parts := strings.Split(key, "/")
+	if key == "" || len(parts) != 4 {
+		return nil
+	}
+	return &inventory.AgentRef{Cluster: parts[2], Node: parts[3]}
+}
+
+// siteRelay reads a site's relay assignment; nil if it never had one.
+func (s *Inventory) siteRelay(ctx context.Context, fleet, site string) (*inventory.SiteRelay, error) {
+	var (
+		r     inventory.SiteRelay
+		agent string
+		epoch int64
+		lost  *time.Time
+	)
+	err := s.Pool.QueryRow(ctx, `SELECT COALESCE(relay_agent_id, ''), relay_mode, trust, epoch, since, lost_at
+		FROM site_relays WHERE fleet_id = $1 AND site_id = $2`, fleet, site).Scan(&agent, &r.Mode, &r.Trust, &epoch, &r.Since, &lost)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil //nolint:nilnil // no relay yet
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading site relay: %w", err)
+	}
+	r.Agent, r.Epoch, r.Lost = agentRef(agent), uint64(epoch), lost != nil //nolint:gosec // epochs are positive
+	return &r, nil
 }
 
 // SetSiteLabels merges labels into a site's (an empty value removes the

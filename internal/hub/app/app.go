@@ -107,6 +107,16 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		reg.MustRegister(tunnel.collectors()...)
 	}
 
+	var bus *natsbus.Bus
+	if tunnel != nil {
+		bus = tunnel.bus
+	}
+	// TODO(#30): pass the desired-state store's RevisionReader, adapted to
+	// render.Revisions, so the render service runs (and queue a CauseHead
+	// for every fleet at start); until then the API serves stored renders
+	// only.
+	renderSt := newDesiredState(pool, nil, bus, log)
+
 	opts := server.Options{
 		Logger:    log,
 		Registry:  reg,
@@ -114,13 +124,10 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		Readiness: map[string]server.ReadinessCheck{"postgres": pool.Ping},
 		Registrar: registrar,
 		Tokens:    tokens,
-		Inventory: inventoryReader{&store.Inventory{Pool: pool}},
+		Inventory: inventoryReader{Inventory: &store.Inventory{Pool: pool}, labelsChanged: renderSt.labelsChanged},
+		Rendered:  renderSt.api,
 		Sessions:  sessions,
 		UI:        webui.Handler(),
-	}
-	var bus *natsbus.Bus
-	if tunnel != nil {
-		bus = tunnel.bus
 	}
 	desiredSvc := newDesired(pool, bus, log)
 	opts.Desired = desiredSvc
@@ -133,6 +140,11 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		opts.Tools = toolCaller{client: tunnel.tools}
 		opts.ToolAudit = toolAudit{calls: &store.ToolCalls{Pool: pool}}
 		opts.Policies = policyAPI{store: &store.ToolPolicies{Pool: pool}, changes: tunnel.policies}
+		opts.RelayTrust = relayTrustAPI{store: &store.RelayTrust{Pool: pool}, consistent: tunnel.relaysConsistent, changed: tunnel.assigner.trustChanged}
+	}
+	if tunnel != nil && tunnel.registration != nil && registrar != nil {
+		// Relayed registration streams reach the machine routes only (ADR-0022).
+		tunnel.registration.setHandler(server.MachineHandler(opts))
 	}
 	srv := &http.Server{
 		Handler:           server.New(opts),
@@ -147,6 +159,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return sweepSessions(gctx, sessions, sessionSweepEvery, log) })
+	g.Go(func() error { return renderSt.run(gctx) })
 	if tunnel != nil {
 		g.Go(func() error { return tunnel.run(gctx) })
 	}
