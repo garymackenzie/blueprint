@@ -17,9 +17,10 @@ import (
 
 // relayRecorder records the SiteRelay frames sent to each agent.
 type relayRecorder struct {
-	mu   sync.Mutex
-	last map[string]*agentv1.SiteRelay
-	sent int
+	mu    sync.Mutex
+	last  map[string]*agentv1.SiteRelay
+	sent  int
+	trust map[string]agentv1.RelayTrust
 }
 
 func (r *relayRecorder) Send(_ context.Context, id *agentv1.Identity, f *agentv1.Frame) error {
@@ -31,6 +32,21 @@ func (r *relayRecorder) Send(_ context.Context, id *agentv1.Identity, f *agentv1
 	r.last[store.AgentKey(id)] = f.GetSiteRelay()
 	r.sent++
 	return nil
+}
+
+func (r *relayRecorder) SetRelayTrust(_ context.Context, id *agentv1.Identity, trust agentv1.RelayTrust) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.trust == nil {
+		r.trust = map[string]agentv1.RelayTrust{}
+	}
+	r.trust[store.AgentKey(id)] = trust
+}
+
+func (r *relayRecorder) trustOf(id *agentv1.Identity) agentv1.RelayTrust {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.trust[store.AgentKey(id)]
 }
 
 func (r *relayRecorder) of(id *agentv1.Identity) *agentv1.SiteRelay {
@@ -167,7 +183,7 @@ func TestRelayEventsPassThrough(t *testing.T) {
 
 func TestSiteRelayFrame(t *testing.T) {
 	t.Parallel()
-	if f := siteRelayFrame(relays.Assignment{Epoch: 9}, &agentv1.Identity{}); f.GetSiteRelay().GetRelay() != nil || f.GetSiteRelay().GetEpoch() != 9 {
+	if f := siteRelayFrame(relays.Assignment{Epoch: 9}, &agentv1.Identity{}, agentv1.RelayTrust_RELAY_TRUST_BLIND); f.GetSiteRelay().GetRelay() != nil || f.GetSiteRelay().GetEpoch() != 9 {
 		t.Fatalf("no relay: %v", f)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -275,5 +291,79 @@ func TestRelayAssignmentAcrossReplicas(t *testing.T) {
 	b.announced(ctx, "f", "elsewhere") // no agents here: nothing to do
 	if sr := recB.of(nodeID); sr.GetRelay().GetCluster() != "c" {
 		t.Fatalf("after announcement B's node told %v", sr)
+	}
+}
+
+func TestTrustedRelays(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rec := &relayRecorder{}
+	records := &fakeRecords{}
+	a := newRelayAssigner(&relays.MemoryStore{}, rec, relays.Policy{Grace: time.Second}, slog.New(slog.DiscardHandler))
+	a.records = records
+	now := time.Unix(1_800_000_000, 0)
+	a.now = func() time.Time { return now }
+	var trustMode atomic.Value
+	trustMode.Store(store.TrustTrusted)
+	a.fleetTrust = func(context.Context, string) (string, error) { return trustMode.Load().(string), nil }
+	clusterID := &agentv1.Identity{Fleet: "f", Site: "s", Cluster: "c"}
+	nodeID := &agentv1.Identity{Fleet: "f", Site: "s", Cluster: "c", Node: "n"}
+	cluster := relayConn(clusterID, agentv1.AgentMode_AGENT_MODE_CLUSTER, now, true, "10.0.0.1:8444")
+	node := relayConn(nodeID, agentv1.AgentMode_AGENT_MODE_NODE, now, true, "10.0.0.2:8444")
+
+	if got := a.trustAtConnect(ctx, cluster); got != agentv1.RelayTrust_RELAY_TRUST_BLIND {
+		t.Fatalf("unassigned relay granted %v", got)
+	}
+	a.agentConnected(ctx, cluster)
+	a.relayChanged(ctx, cluster, true)
+	if rec.trustOf(clusterID) != agentv1.RelayTrust_RELAY_TRUST_TRUSTED || rec.of(clusterID).GetTrust() != agentv1.RelayTrust_RELAY_TRUST_TRUSTED {
+		t.Fatalf("trusted fleet's cluster relay: granted %v, told %v", rec.trustOf(clusterID), rec.of(clusterID))
+	}
+	if got := a.trustAtConnect(ctx, cluster); got != agentv1.RelayTrust_RELAY_TRUST_TRUSTED {
+		t.Fatalf("assigned relay at reconnect granted %v", got)
+	}
+	records.mu.Lock()
+	if records.sites[len(records.sites)-1].Trust != store.TrustTrusted {
+		t.Fatalf("recorded %+v", records.sites)
+	}
+	records.mu.Unlock()
+	vouched := node
+	vouched.Via, vouched.Vouched = clusterID, true
+	a.agentConnected(ctx, vouched)
+	records.mu.Lock()
+	if records.paths[store.AgentKey(nodeID)] != "vouched f/s/c/" {
+		t.Fatalf("path %v", records.paths)
+	}
+	records.mu.Unlock()
+
+	// The fleet goes back to blind: applied at once on this replica.
+	trustMode.Store(store.TrustBlind)
+	a.trustChanged(ctx, "f")
+	if rec.trustOf(clusterID) != agentv1.RelayTrust_RELAY_TRUST_BLIND || rec.of(nodeID).GetTrust() != agentv1.RelayTrust_RELAY_TRUST_BLIND {
+		t.Fatalf("after going blind: granted %v, told %v", rec.trustOf(clusterID), rec.of(nodeID))
+	}
+
+	// A node agent relay is never trusted, whatever the fleet says.
+	trustMode.Store(store.TrustTrusted)
+	a.trustChanged(ctx, "f")
+	a.relayChanged(ctx, cluster, false)
+	a.agentDisconnected(ctx, cluster)
+	now = now.Add(2 * time.Second)
+	a.sweep(ctx)
+	a.sweep(ctx)
+	if sr := rec.of(nodeID); sr.GetRelay().GetNode() != "n" || sr.GetTrust() != agentv1.RelayTrust_RELAY_TRUST_BLIND {
+		t.Fatalf("node relay: told %v", sr)
+	}
+
+	// Several replicas without a shared store: never trusted.
+	b := newRelayAssigner(&relays.MemoryStore{}, &relayRecorder{}, relays.Policy{}, slog.New(slog.DiscardHandler))
+	b.multi, b.fleetTrust = true, a.fleetTrust
+	if got := b.trustFor(ctx, relays.Assignment{Relay: clusterID, Mode: agentv1.AgentMode_AGENT_MODE_CLUSTER}); got != agentv1.RelayTrust_RELAY_TRUST_BLIND {
+		t.Fatalf("unshared replicas trusted a relay: %v", got)
+	}
+	b.fleetTrust = func(context.Context, string) (string, error) { return "", errors.New("db down") }
+	b.multi = false
+	if got := b.trustFor(ctx, relays.Assignment{Relay: clusterID, Mode: agentv1.AgentMode_AGENT_MODE_CLUSTER}); got != agentv1.RelayTrust_RELAY_TRUST_BLIND {
+		t.Fatalf("trust unreadable: %v", got)
 	}
 }
