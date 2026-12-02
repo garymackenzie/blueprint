@@ -25,6 +25,13 @@ type lanRelay struct {
 	trust  agentv1.RelayTrust
 	opens  int
 	probes int
+	last   relayv1.StreamPurpose
+}
+
+func (r *lanRelay) lastPurpose() relayv1.StreamPurpose {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.last
 }
 
 func newLANRelay(t *testing.T) *lanRelay {
@@ -59,6 +66,7 @@ func (r *lanRelay) serve(c net.Conn) {
 		r.probes++
 	} else {
 		r.opens++
+		r.last = open.GetPurpose()
 	}
 	st, tr := r.status, r.trust
 	r.mu.Unlock()
