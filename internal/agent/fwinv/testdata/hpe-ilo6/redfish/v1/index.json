@@ -1,0 +1,34 @@
+{
+  "@odata.type": "#ServiceRoot.v1_13_0.ServiceRoot",
+  "Vendor": "HPE",
+  "RedfishVersion": "1.13.0",
+  "Oem": {
+    "Hpe": {
+      "Manager": [
+        {
+          "ManagerType": "iLO 6",
+          "ManagerFirmwareVersion": "1.68"
+        }
+      ]
+    }
+  },
+  "ProtocolFeaturesSupported": {
+    "ExpandQuery": {
+      "ExpandAll": true,
+      "Levels": true,
+      "MaxLevels": 1,
+      "Links": true,
+      "NoLinks": true
+    }
+  },
+  "Systems": {
+    "@odata.id": "/redfish/v1/Systems"
+  },
+  "Managers": {
+    "@odata.id": "/redfish/v1/Managers"
+  },
+  "UpdateService": {
+    "@odata.id": "/redfish/v1/UpdateService"
+  },
+  "@odata.id": "/redfish/v1"
+}

@@ -1,0 +1,141 @@
+name: soak
+
+# Agent footprint soak (#28, CLAUDE.md invariant 9, docs/footprint.md): each
+# agent mode connected to a lab hub, sampled every 30s, checked against
+# 50 MiB RSS, 50 millicores and 10 MiB/hour of disk writes.
+#   nightly: 1 hour, both modes, arm64 and amd64
+#   weekly (Sunday): 5 hours, both modes, arm64 (GitHub-hosted jobs stop at 6 hours)
+#   on demand: any duration; runner "pi" runs on the Raspberry Pi rig's
+#   self-hosted runner (#107), where the 24-hour soak belongs
+#   PRs that change the soak: 10 minutes
+# A scheduled run that fails opens an issue labelled type/test (or comments
+# on the open one).
+
+on:
+  schedule:
+    - cron: "7 1 * * *" # nightly, 01:07 UTC
+    - cron: "41 4 * * 0" # weekly, Sunday 04:41 UTC
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: Steady-state duration after a 10-minute warm-up, e.g. 45m, 5h, 24h
+        default: 1h
+      runner:
+        description: hosted (GitHub arm64 and amd64) or pi (the Pi rig's self-hosted runner, #107)
+        type: choice
+        options: [hosted, pi]
+        default: hosted
+  pull_request:
+    paths:
+      - scripts/soak-agent.sh
+      - test/soak/**
+      - deploy/systemd/**
+      - .github/workflows/soak.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: soak-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  WEEKLY: "41 4 * * 0"
+
+jobs:
+  soak:
+    name: soak (${{ matrix.mode }} agent, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [node, cluster]
+        arch: ${{ fromJSON(inputs.runner == 'pi' && '["pi"]' || (github.event.schedule == '41 4 * * 0' && '["arm64"]') || '["arm64","amd64"]') }}
+    runs-on: ${{ matrix.arch == 'pi' && fromJSON('["self-hosted","linux","arm64","pi"]') || (matrix.arch == 'arm64' && 'ubuntu-24.04-arm') || 'ubuntu-latest' }}
+    timeout-minutes: ${{ matrix.arch == 'pi' && 1560 || 360 }}
+    services:
+      postgres:
+        # The lab hub's database on GitHub's runners; the Pi uses its own hub (#107).
+        image: ${{ matrix.arch != 'pi' && 'postgres:17-alpine' || '' }}
+        env:
+          POSTGRES_USER: blueprint
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: blueprint
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U blueprint -d blueprint"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      BP_DATABASE_URL: ${{ matrix.arch != 'pi' && 'postgres://blueprint:ci@localhost:5432/blueprint?sslmode=disable' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Plan
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT_DURATION: ${{ inputs.duration }}
+        run: |
+          case "$EVENT" in
+            pull_request) duration=10m warmup=5m ;;
+            workflow_dispatch) duration="${INPUT_DURATION:-1h}" warmup=10m ;;
+            *) duration=1h warmup=10m; [[ "$SCHEDULE" == "$WEEKLY" ]] && duration=5h ;;
+          esac
+          [[ "$duration" =~ ^[0-9]+[smh]$ ]] || { echo "duration must look like 45m, 5h or 24h: $duration" >&2; exit 2; }
+          { echo "duration=$duration"; echo "warmup=$warmup"; } >> "$GITHUB_OUTPUT"
+      - name: k3d
+        if: matrix.mode == 'cluster' && matrix.arch != 'pi'
+        run: make tools-k3d
+      - name: Build
+        run: |
+          make build
+          go build -o bin/soakreport ./test/soak/soakreport
+      - name: make soak-agent
+        env:
+          MODE: ${{ matrix.mode }}
+          DURATION: ${{ steps.plan.outputs.duration }}
+          WARMUP: ${{ steps.plan.outputs.warmup }}
+          ARCH: ${{ matrix.arch }}
+          PI_FACTOR: ${{ matrix.arch == 'pi' && '0' || '3' }}
+          REPORT_DIR: ${{ runner.temp }}/soak
+          SOAKREPORT: bin/soakreport
+          # The Pi rig's settings (#107): repository variables and a secret.
+          HUB_URL: ${{ matrix.arch == 'pi' && vars.SOAK_PI_HUB_URL || '' }}
+          TUNNEL_URL: ${{ matrix.arch == 'pi' && vars.SOAK_PI_TUNNEL_URL || '' }}
+          HUB_TOKEN: ${{ matrix.arch == 'pi' && secrets.SOAK_PI_HUB_TOKEN || '' }}
+          KUBE_CONTEXT: ${{ matrix.arch == 'pi' && vars.SOAK_PI_KUBE_CONTEXT || '' }}
+          IMAGE: ${{ matrix.arch == 'pi' && vars.SOAK_PI_IMAGE || '' }}
+        run: make soak-agent MODE="$MODE"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: soak-${{ matrix.mode }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/soak/
+          if-no-files-found: ignore
+
+  # A scheduled run that fails opens an issue labelled type/test, or comments
+  # on the one already open. Only this job may write issues.
+  report-failure:
+    name: open an issue on failure
+    needs: [soak]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the nightly failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly checks failing"
+          body="$(printf 'The agent footprint soak failed: %s\n\nEach job'"'"'s report is in its step summary and attached to the run as an artifact (soak-<mode>-<arch>).\n' "$RUN_URL")"
+          num="$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&labels=type/test&per_page=100" \
+            --jq "[.[] | select(.pull_request == null and .title == \"$title\")][0].number // empty")"
+          if [[ -n "$num" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$num/comments" -f body="$body" --jq .html_url
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body" -f "labels[]=type/test" --jq .html_url
+          fi

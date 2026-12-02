@@ -1,0 +1,22 @@
+{
+  "Id": "System.Embedded.1",
+  "Manufacturer": "Dell Inc.",
+  "Model": "PowerEdge R660",
+  "SerialNumber": "ABC1234",
+  "UUID": "4c4c4544-0042-4310-8031-b4c04f313233",
+  "BiosVersion": "2.4.4",
+  "Bios": {
+    "@odata.id": "/redfish/v1/Systems/System.Embedded.1/Bios"
+  },
+  "SecureBoot": {
+    "@odata.id": "/redfish/v1/Systems/System.Embedded.1/SecureBoot"
+  },
+  "Links": {
+    "ManagedBy": [
+      {
+        "@odata.id": "/redfish/v1/Managers/iDRAC.Embedded.1"
+      }
+    ]
+  },
+  "@odata.id": "/redfish/v1/Systems/System.Embedded.1"
+}

@@ -1,0 +1,7 @@
+{
+  "Id": "iDRAC.Embedded.1",
+  "Name": "Manager",
+  "Model": "17G Monolithic",
+  "FirmwareVersion": "7.10.70.00",
+  "@odata.id": "/redfish/v1/Managers/iDRAC.Embedded.1"
+}

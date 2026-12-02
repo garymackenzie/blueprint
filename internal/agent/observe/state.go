@@ -224,6 +224,13 @@ func (s *State) Len() int {
 	return len(s.resources)
 }
 
+// SyncScope is Sync for one of several polled sources sharing the state
+// (the node agent's OS and firmware inventories): only resources owns says
+// belong to the source can be deleted.
+func (s *State) SyncScope(owns func(*agentv1.ResourceKey) bool, rs []*agentv1.Resource, retain func(*agentv1.ResourceKey) bool) int {
+	return s.Sync(rs, func(k *agentv1.ResourceKey) bool { return !owns(k) || (retain != nil && retain(k)) })
+}
+
 // Sync makes the state hold rs: new and changed resources are upserted, and
 // any resource not in rs is deleted (a polled source, such as the node
 // agent's OS inventory, reports everything each time), unless retain says to

@@ -67,7 +67,7 @@ func ClusterInfoTool(src Source, version string) Tool {
 
 // NodeInventoryInput is get_node_inventory's input.
 type NodeInventoryInput struct {
-	Kind   string `json:"kind,omitempty" jsonschema:"only resources of this kind: OSRelease, Kernel, Package, Snapshot, Sysctl, SystemdUnit, ManagedFile, KubernetesDistribution or ContainerRuntime"`
+	Kind   string `json:"kind,omitempty" jsonschema:"only resources of this kind: OSRelease, Kernel, Package, Snapshot, Sysctl, SystemdUnit, ManagedFile, KubernetesDistribution, ContainerRuntime, FirmwareStatus, FirmwareComponent or BIOSSettings"`
 	Name   string `json:"name,omitempty" jsonschema:"only resources whose name contains this text (case-insensitive)"`
 	Cursor string `json:"cursor,omitempty" jsonschema:"nextCursor from the previous page"`
 	Limit  int    `json:"limit,omitempty" jsonschema:"items per page, default 200, at most 1000"`
@@ -79,7 +79,8 @@ func NodeInventoryTool(src Source) Tool {
 		mcp.AddTool(s, &mcp.Tool{
 			Name:  "get_node_inventory",
 			Title: "Node inventory",
-			Description: "The host's OS inventory as the node agent last collected it: OS release and pending reboot, kernel, packages, snapshots, sysctls, systemd units, managed files (by fingerprint) and Kubernetes distribution config. " +
+			Description: "The host's inventory as the node agent last collected it: OS release and pending reboot, kernel, packages, snapshots, sysctls, systemd units, managed files (by fingerprint) and Kubernetes distribution config; " +
+				"and, on servers with a BMC, firmware: FirmwareStatus (whether it could be read, and why not), FirmwareComponent (each installed firmware version) and BIOSSettings (Secure Boot, virtualisation, power profile, pending changes). " +
 				"Secrets are never included. Paged: pass nextCursor back to continue. Read-only.",
 			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)},
 		}, func(_ context.Context, _ *mcp.CallToolRequest, in NodeInventoryInput) (*mcp.CallToolResult, Page, error) {
