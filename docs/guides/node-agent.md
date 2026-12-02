@@ -104,13 +104,20 @@ To set it up on a server:
    printf '%s:%s' blueprint-ro 'the-password' | sudo systemd-creds encrypt --name=bp-agent.bmc - /etc/credstore.encrypted/bp-agent.bmc
    ```
 
-3. Install and enable the helper:
+3. Install and enable the helper, and the link helper that switches on the private link if nothing else does:
 
    ```bash
-   sudo install -m 0644 deploy/systemd/bp-agent-bmc.socket 'deploy/systemd/bp-agent-bmc@.service' /etc/systemd/system/
+   sudo install -m 0644 deploy/systemd/bp-agent-bmc.socket 'deploy/systemd/bp-agent-bmc@.service' \
+     deploy/systemd/bp-agent-bmc-link.socket 'deploy/systemd/bp-agent-bmc-link@.service' /etc/systemd/system/
    sudo systemctl daemon-reload
-   sudo systemctl enable --now bp-agent-bmc.socket
+   sudo systemctl enable --now bp-agent-bmc.socket bp-agent-bmc-link.socket
    ```
+
+**The private link.** The BMC appears to the operating system as an extra network card (iDRAC's USB NIC, iLO's virtual NIC). If nothing has set it up, the link helper does, and touches nothing else:
+- It works only on the card the server's SMBIOS table names, and only if that card has no address on the BMC's subnet yet.
+- If NetworkManager, wicked or systemd-networkd looks after that card, it leaves it alone and says so (`host-interface-managed-elsewhere`). Give the card a connection there instead (on SL Micro, NetworkManager usually takes it and gets an address from the BMC by itself).
+- It adds one address on the BMC's subnet (the one SMBIOS gives, a fixed link-local address, or one from the BMC's DHCP server), no other routes, and never changes the default route.
+- `BP_BMC_CONFIGURE_LINK=off` turns it off.
 
 **What the firmware layer shows** (`FirmwareStatus` in the agent's resources):
 
@@ -122,6 +129,8 @@ To set it up on a server:
 | not available | `no-credentials` | Add the BMC account (step 2) |
 | not available | `disabled` | `BP_BMC_ACCESS=off`, or `BP_BMC_SOCKET` is empty |
 | degraded | `auth-failed` | The BMC refused the account; the last components are kept |
+| degraded | `host-interface-managed-elsewhere` | Another network manager looks after the BMC's card and it has no address on the BMC's subnet: configure it there |
+| degraded | `host-interface-config-failed` | The link helper couldn't set up the card; the `link` field says why |
 | degraded | `host-interface-down` | The BMC's private link isn't reachable: turn on the Host Interface (iLO: "Virtual NIC"; iDRAC: "OS to iDRAC Pass-through", USB NIC) |
 | degraded | `tls-verify-failed` | The certificate didn't match `BP_BMC_TLS_PIN` or `BP_BMC_CA_FILE` |
 | degraded | `bmc-error` | The BMC answered with an error or was busy; tried again next time |
@@ -171,6 +180,8 @@ All go in `/etc/blueprint/agent.env`:
 | `BP_PRIV_SOCKET` | `/run/bp-agent-priv.sock` | The helper's socket; empty turns the helper off |
 | `BP_FIRMWARE_INTERVAL` | `6h` | How often to read the firmware (at least `10m`) |
 | `BP_BMC_SOCKET` | `/run/bp-agent-bmc.sock` | The BMC helper's socket; empty turns firmware inventory off |
+| `BP_BMC_LINK_SOCKET` | `/run/bp-agent-bmc-link.sock` | The link helper's socket; empty turns it off |
+| `BP_BMC_CONFIGURE_LINK` | `auto` | `off` stops the link helper from configuring the BMC's private link |
 | `BP_BMC_ACCESS` | `auto` | `auto` or `host-interface` (the Redfish Host Interface), `relay` (not yet: P6), `off` |
 | `BP_BMC_ENDPOINT` | from SMBIOS | The BMC's Redfish address, if the server's SMBIOS table is wrong, e.g. `https://169.254.1.1` |
 | `BP_BMC_CA_FILE`, `BP_BMC_TLS_PIN` | | Verify the BMC's certificate against a CA, or its public key's SHA-256; required for an endpoint outside the Host Interface |

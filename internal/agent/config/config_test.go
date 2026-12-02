@@ -255,6 +255,9 @@ func TestNodeFirmwareSettings(t *testing.T) {
 				}
 				return
 			}
+			if c.BMCLinkSocket != "/run/bp-agent-bmc-link.sock" {
+				t.Errorf("BMCLinkSocket = %q", c.BMCLinkSocket)
+			}
 			if c.FirmwareInterval != tt.interval || c.BMCSocket != tt.socket {
 				t.Errorf("FirmwareInterval, BMCSocket = %v, %q; want %v, %q", c.FirmwareInterval, c.BMCSocket, tt.interval, tt.socket)
 			}

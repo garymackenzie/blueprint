@@ -107,7 +107,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	if mgr != nil && cfg.Mode == agentv1.AgentMode_AGENT_MODE_NODE {
 		state = observe.NewState()
 		inventory = newNodeInventory(state, cfg.ManagedPaths, cfg.PrivSocket, cfg.InventoryInterval, log)
-		firmware = newNodeFirmware(state, cfg.BMCSocket, cfg.FirmwareInterval, log)
+		firmware = newNodeFirmware(state, cfg.BMCSocket, cfg.BMCLinkSocket, cfg.FirmwareInterval, log)
 		tun.State = state
 	}
 

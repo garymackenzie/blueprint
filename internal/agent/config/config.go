@@ -61,6 +61,9 @@ type Config struct {
 	// it off and the firmware layer reports "not available").
 	FirmwareInterval time.Duration
 	BMCSocket        string
+	// BMCLinkSocket is the link helper's socket (ADR-0017), asked to bring
+	// up the Host Interface before each firmware read; empty turns it off.
+	BMCLinkSocket string
 	// MCPNeverAllowWrite is the site's local lock (ADR-0016): read-write MCP
 	// tools stay off even if the hub's tool policy allows them.
 	MCPNeverAllowWrite bool
@@ -129,6 +132,7 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 		fs.StringVar(&c.PrivSocket, "priv-socket", envOr("BP_PRIV_SOCKET", "/run/bp-agent-priv.sock"), "privileged helper socket; empty disables it [BP_PRIV_SOCKET]")
 		fs.StringVar(&fwInterval, "firmware-interval", envOr("BP_FIRMWARE_INTERVAL", "6h"), "how often to read the firmware inventory from the BMC, at least 10m [BP_FIRMWARE_INTERVAL]")
 		fs.StringVar(&c.BMCSocket, "bmc-socket", envOr("BP_BMC_SOCKET", "/run/bp-agent-bmc.sock"), "BMC helper socket; empty disables firmware inventory [BP_BMC_SOCKET]")
+		fs.StringVar(&c.BMCLinkSocket, "bmc-link-socket", envOr("BP_BMC_LINK_SOCKET", "/run/bp-agent-bmc-link.sock"), "link helper socket, which brings up the BMC's Host Interface; empty disables it [BP_BMC_LINK_SOCKET]")
 		fs.Func("managed-paths", "comma-separated files (globs) reported by hash, e.g. /etc/chrony.conf,/etc/sysctl.d/*.conf [BP_MANAGED_PATHS]", func(v string) error {
 			c.ManagedPaths = splitList(v)
 			return nil
