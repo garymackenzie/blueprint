@@ -74,3 +74,53 @@ func TestDesiredRender(t *testing.T) {
 		t.Errorf("render problems: %d %q", code, errOut)
 	}
 }
+
+func TestDesiredExplainLocal(t *testing.T) {
+	t.Parallel()
+	none := http.NotFoundHandler()
+	code, out, errOut, _ := runWith(t, none, nil, "", "desired", "explain", "retail/site-0042/edge-1", "kubernetes.version", examples,
+		"--label", "region=asia", "--label", "k8s=k3s")
+	for _, want := range []string{"ACTION", "set       Global", "override  Group asia-k3s", `override  Cluster site-0042/edge-1`, `"v1.33.5+k3s1"`} {
+		if code != 0 || !strings.Contains(out, want) {
+			t.Errorf("explain: %d %q %q; want %q", code, out, errOut, want)
+		}
+	}
+	code, out, _, _ = runWith(t, none, nil, "", "desired", "explain", "retail/site-0042", "os.sysctls[vm.swappiness]", examples, "-o", "json")
+	if code != 0 || !strings.Contains(out, `"action": "remove"`) || !strings.Contains(out, `"path": "os.sysctls[vm.swappiness]"`) {
+		t.Errorf("json: %d %q", code, out)
+	}
+	if code, out, _, _ = runWith(t, none, nil, "", "desired", "explain", "retail/site-0042", "os.nothing", examples); code != 0 || !strings.Contains(out, "no scope sets it") {
+		t.Errorf("unset: %d %q", code, out)
+	}
+	if code, _, errOut, _ = runWith(t, none, nil, "", "desired", "explain", "lab/site-0042", "os", examples); code != 1 || !strings.Contains(errOut, "for fleet retail, not lab") {
+		t.Errorf("another fleet: %d %q", code, errOut)
+	}
+	for _, args := range [][]string{
+		{"desired", "explain", "retail/site-0042"},
+		{"desired", "explain", "retail", "os"},
+		{"desired", "explain", "retail/site-0042", "os["},
+		{"desired", "explain", "retail/site-0042", "os", "-o", "yaml"},
+	} {
+		if code, _, _, _ = runWith(t, none, nil, "", args...); code != 2 {
+			t.Errorf("%q: %d, want a usage error", args, code)
+		}
+	}
+}
+
+func TestDesiredExplainFromTheHub(t *testing.T) {
+	t.Parallel()
+	var got string
+	hub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Path + "?" + r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"target":{"fleet":"retail","site":"lyon"},"path":"os.sysctls[vm.swappiness].value",` +
+			`"steps":[{"scope":"Global","file":"global.yaml","line":30,"action":"set","value":"10"},{"scope":"Group pi","action":"lock"}]}`))
+	})
+	code, out, errOut, _ := runWith(t, hub, map[string]string{"BP_API_TOKEN": "t"}, "", "desired", "explain", "retail/lyon/edge", "os.sysctls[vm.swappiness].value")
+	if code != 0 || !strings.Contains(out, `set     Global    global.yaml:30  "10"`) || !strings.Contains(out, "lock    Group pi") {
+		t.Errorf("explain: %d %q %q", code, out, errOut)
+	}
+	if want := "/api/v1/desired/retail/lyon/explain?cluster=edge&path=os.sysctls%5Bvm.swappiness%5D.value"; got != want {
+		t.Errorf("request = %s, want %s", got, want)
+	}
+}

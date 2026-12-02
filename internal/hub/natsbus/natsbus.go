@@ -92,6 +92,7 @@ type Bus struct {
 	// Names, namespaced if a Namespace was given: the routing bucket, the
 	// event and to-agent subject prefixes, the state stream and its subjects.
 	bucket, eventsPrefix, toPrefix, stateStream, statePrefix, mcpPrefix, policySubject string
+	namespace                                                                          string
 	kv                                                                                 jetstream.KeyValue
 	replica                                                                            string
 	routeTTL                                                                           time.Duration
@@ -156,6 +157,7 @@ func Connect(ctx context.Context, url, replica string, log *slog.Logger, opts ..
 		mcpPrefix: MCPPrefix, policySubject: PolicySubject,
 	}
 	if ns := cfg.namespace; ns != "" {
+		b.namespace = ns
 		// Every name moves under bp.ns.<ns>, outside the default names.
 		b.bucket, b.stateStream = Bucket+"-"+ns, StateStream+"-"+ns
 		b.eventsPrefix, b.toPrefix, b.statePrefix = "bp.ns."+ns+".agent.events", "bp.ns."+ns+".agent.to", "bp.ns."+ns+".state"

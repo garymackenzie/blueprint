@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/garymackenzie/blueprint/internal/hub/render"
+	"github.com/garymackenzie/blueprint/pkg/desired"
 )
 
 // ErrBadRender means results passed to Rendered.Put don't fit together:
@@ -192,4 +193,69 @@ WHERE b.created_at < $1
 		return 0, fmt.Errorf("pruning rendered bodies: %w", err)
 	}
 	return tag.RowsAffected(), nil
+}
+
+// RenderTargets lists what to render from the inventory (render.Targets):
+// every cluster, and every site with nodes that haven't joined one, each
+// with its site's labels. Agents that report state without a registration
+// row count too, as the inventory pages do.
+type RenderTargets struct {
+	Pool *pgxpool.Pool
+}
+
+var _ render.Targets = (*RenderTargets)(nil)
+
+const renderTargetsSQL = `
+WITH t AS (
+    SELECT site_id::text AS site, id::text AS cluster FROM clusters WHERE fleet_id = $1
+    UNION SELECT site_id::text, '' FROM nodes WHERE fleet_id = $1 AND cluster_id IS NULL
+    UNION SELECT site_id::text, COALESCE(cluster_id, '') FROM agent_state WHERE fleet_id = $1
+)
+SELECT t.site, t.cluster, COALESCE(s.labels, '{}'::jsonb)
+FROM t LEFT JOIN sites s ON s.fleet_id = $1 AND s.id = t.site
+WHERE $2 = '' OR (t.site = $2 AND t.cluster = $3)
+ORDER BY 1, 2`
+
+// Targets lists fleet's targets, ordered by site and cluster.
+func (s *RenderTargets) Targets(ctx context.Context, fleet string) ([]desired.Target, error) {
+	return s.query(ctx, fleet, "", "")
+}
+
+// Target returns one target with its site's labels, or render.ErrNotFound.
+func (s *RenderTargets) Target(ctx context.Context, id render.TargetID) (desired.Target, error) {
+	if id.Site == "" {
+		return desired.Target{}, render.ErrNotFound
+	}
+	ts, err := s.query(ctx, id.Fleet, id.Site, id.Cluster)
+	if err != nil {
+		return desired.Target{}, err
+	}
+	if len(ts) == 0 {
+		return desired.Target{}, render.ErrNotFound
+	}
+	return ts[0], nil
+}
+
+func (s *RenderTargets) query(ctx context.Context, fleet, site, cluster string) ([]desired.Target, error) {
+	rows, err := s.Pool.Query(ctx, renderTargetsSQL, fleet, site, cluster)
+	if err != nil {
+		return nil, fmt.Errorf("listing the targets of %s: %w", fleet, err)
+	}
+	defer rows.Close()
+	var out []desired.Target
+	for rows.Next() {
+		var t desired.Target
+		var labels []byte
+		if err = rows.Scan(&t.Site, &t.Cluster, &labels); err != nil {
+			return nil, fmt.Errorf("reading the targets of %s: %w", fleet, err)
+		}
+		if err = json.Unmarshal(labels, &t.SiteLabels); err != nil {
+			return nil, fmt.Errorf("decoding the labels of %s/%s: %w", fleet, t.Site, err)
+		}
+		out = append(out, t)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the targets of %s: %w", fleet, err)
+	}
+	return out, nil
 }
