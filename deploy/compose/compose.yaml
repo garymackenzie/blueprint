@@ -82,6 +82,9 @@ services:
       BP_TUNNEL_URL: wss://hub:8443/v1/tunnel
       BP_DEV_API_TOKEN: dev-token
       BP_ALLOW_INSECURE_HUB: "true"
+      # Each simulated cluster agent relays its site's node agents (ADR-0019),
+      # so the hub holds about one connection per site (SIM_RELAY=false: off).
+      BP_SIM_RELAY: "${SIM_RELAY:-true}"
       # Keys and certificates survive restarts, like a real agent's.
       # (The image's writable directory, owned by the runtime user.)
       BP_SIM_STATE_DIR: /var/lib/bp-hub/sim

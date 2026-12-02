@@ -58,6 +58,9 @@ type Path struct {
 	Claimed *agentv1.Identity
 	// ProbeInterval is how often a direct agent probes the relay (default 1m).
 	ProbeInterval time.Duration
+	// MinDirect is how long an agent that fell back stays direct at least
+	// (default 2m).
+	MinDirect time.Duration
 	// Reconnect makes the tunnel reconnect now (tunnel.Client.Reconnect).
 	Reconnect func()
 	// Discover, if set, finds relays when none is configured or named by
@@ -88,6 +91,9 @@ func (p *Path) init() {
 	p.once.Do(func() {
 		if p.ProbeInterval <= 0 {
 			p.ProbeInterval = DefaultProbeInterval
+		}
+		if p.MinDirect <= 0 {
+			p.MinDirect = minDirect
 		}
 		if p.Log == nil {
 			p.Log = slog.New(slog.DiscardHandler)
@@ -283,7 +289,7 @@ func (p *Path) probeOnce(ctx context.Context) {
 	local, ready := p.local, p.localReady
 	addrs := p.addresses()
 	waiting := p.via == RouteDirect && (p.down || (local != nil && ready != nil))
-	early := p.down && p.Now().Sub(p.downSince) < minDirect
+	early := p.down && p.Now().Sub(p.downSince) < p.MinDirect
 	p.mu.Unlock()
 	if p.Direct || !waiting || early {
 		return
