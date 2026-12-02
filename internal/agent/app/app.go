@@ -1,7 +1,8 @@
 // Package app runs a bp-agent in node or cluster mode: health and metrics
 // endpoints, registration, the tunnel to the hub and, in cluster mode, the
 // read-only watch of the cluster whose state it reports (#23), the node's OS
-// inventory (#24), and the MCP tools the hub calls over the tunnel (#21).
+// inventory (#24) and firmware inventory (#25), and the MCP tools the hub
+// calls over the tunnel (#21).
 package app
 
 import (
@@ -102,9 +103,11 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		tun.State = state
 	}
 	var inventory *nodeInventory
+	var firmware *nodeFirmware
 	if mgr != nil && cfg.Mode == agentv1.AgentMode_AGENT_MODE_NODE {
 		state = observe.NewState()
 		inventory = newNodeInventory(state, cfg.ManagedPaths, cfg.PrivSocket, cfg.InventoryInterval, log)
+		firmware = newNodeFirmware(state, cfg.BMCSocket, cfg.FirmwareInterval, log)
 		tun.State = state
 	}
 
@@ -136,6 +139,11 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	}
 	if inventory != nil {
 		g.Go(func() error { return inventory.Run(gctx) })
+	}
+	if firmware != nil {
+		// Not waited for before the first snapshot: BMCs are slow, and the
+		// firmware layer arrives as a delta (ADR-0017).
+		g.Go(func() error { return firmware.Run(gctx) })
 	}
 	if state != nil {
 		g.Go(func() error { return flushLoop(gctx, state, tun, flushInterval, log) })

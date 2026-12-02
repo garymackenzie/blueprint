@@ -65,7 +65,8 @@ func (n *nodeInventory) collect(ctx context.Context) {
 		n.log.ErrorContext(ctx, "encoding OS inventory", "err", err)
 		return
 	}
-	changed := n.state.Sync(rs, retainUnavailable(inv.Unavailable))
+	// The firmware layer is the firmware loop's (firmware.go).
+	changed := n.state.SyncScope(func(k *agentv1.ResourceKey) bool { return !isFirmware(k) }, rs, retainUnavailable(inv.Unavailable))
 	first := !n.done.Swap(true)
 	attrs := []any{"resources", len(rs), "changed", changed, "took", time.Since(start).Round(time.Millisecond)}
 	if len(inv.Unavailable) > 0 {
