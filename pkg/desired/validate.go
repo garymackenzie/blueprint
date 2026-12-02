@@ -26,6 +26,8 @@ var (
 	Distributions   = []string{"k3s", "rke2"}
 	CNITypes        = []string{"calico", "canal", "cilium", "flannel"}
 	FirmwareClasses = []string{"bios", "bmc", "cpld", "drive", "nic", "other", "psu", "storage-controller"}
+	// Severities are an invariant's severities, most severe first (ADR-0025).
+	Severities = []string{"critical", "high", "medium", "low"}
 	// lockRoots are the top-level names a lock path may start with.
 	lockRoots = []string{"labels", "firmware", "os", "kubernetes", "cni", "csi", "operators", "workloads", "invariants"}
 )
@@ -143,7 +145,9 @@ func (v *validator) spec(s *Spec) {
 	for _, k := range sortedKeys(s.Invariants) {
 		p := Path{"invariants", k}
 		v.check(dnsLabelRE.MatchString(k), p, "invariant names are DNS labels")
-		v.entry(s.Invariants[k], s.Invariants[k].Remove, p)
+		if v.entry(s.Invariants[k], s.Invariants[k].Remove, p) {
+			v.oneOf(s.Invariants[k].Severity, Severities, p.Child("severity"))
+		}
 	}
 }
 
@@ -316,4 +320,29 @@ func where(d *Doc) string {
 	}
 	pos := d.Source.At(nil)
 	return fmt.Sprintf("%s:%d", d.Source.File, pos.Line)
+}
+
+// InvariantChecker knows the invariant library (#32, ADR-0025).
+type InvariantChecker interface {
+	// CheckInvariant reports whether name is a known rule and params, as
+	// one document writes them, are well formed. Other scopes may add to
+	// params, so a missing required param is not an error here.
+	CheckInvariant(name string, params map[string]any) error
+}
+
+// CheckInvariants checks every document's invariants against the library:
+// unknown rule names and malformed params, at the entry's position.
+func (s *Set) CheckInvariants(c InvariantChecker) ValidationErrors {
+	var probs ValidationErrors
+	for i := range s.Docs {
+		d := &s.Docs[i]
+		for _, k := range sortedKeys(d.Invariants) {
+			if inv := d.Invariants[k]; inv != nil && !inv.Remove {
+				if err := c.CheckInvariant(k, inv.Params); err != nil {
+					probs = append(probs, problemAt(d.Source, Path{"invariants", k}, "%v", err))
+				}
+			}
+		}
+	}
+	return probs
 }

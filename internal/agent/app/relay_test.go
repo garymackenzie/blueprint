@@ -37,7 +37,7 @@ func TestSiteRelaySetup(t *testing.T) {
 
 	tun := &tunnel.Client{URL: "wss://hub.example:8443/v1/tunnel", Capabilities: []string{"mcp"}}
 	r := setupSiteRelay(relayConfig(agentv1.AgentMode_AGENT_MODE_NODE, false), true, tun, log)
-	if r == nil || r.server != nil || slices.Contains(tun.Capabilities, "relay") || tun.DialContext == nil {
+	if r == nil || r.server != nil || slices.Contains(tun.Capabilities, "relay") || tun.DialTLS == nil {
 		t.Fatalf("ineligible node: relay %v, capabilities %v", r, tun.Capabilities)
 	}
 
