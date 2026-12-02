@@ -28,6 +28,13 @@ const relaySweep = 5 * time.Second
 // site's assigned relay.
 var errNotRelay = errors.New("node agent is not its site's assigned relay")
 
+// relayRecords stores how agents reach the hub and each site's relay, for
+// the UI and API (store.Relays).
+type relayRecords interface {
+	SetPath(ctx context.Context, id *agentv1.Identity, mode agentv1.AgentMode, path string, via *agentv1.Identity) error
+	SetSiteRelay(ctx context.Context, fleet, site string, sr store.SiteRelay) error
+}
+
 // relaySender is this replica's gateway, as the assigner needs it.
 type relaySender interface {
 	Send(ctx context.Context, id *agentv1.Identity, f *agentv1.Frame) error
@@ -40,11 +47,12 @@ type relaySite struct {
 }
 
 type relayAssigner struct {
-	store  relays.Store
-	gw     relaySender
-	policy relays.Policy
-	log    *slog.Logger
-	now    func() time.Time
+	store   relays.Store
+	gw      relaySender
+	records relayRecords // nil: not recorded
+	policy  relays.Policy
+	log     *slog.Logger
+	now     func() time.Time
 
 	mu      sync.Mutex // serialises decisions, and guards the fields below
 	sites   map[string]*relaySite
@@ -162,14 +170,25 @@ func siteRelayFrame(asg relays.Assignment, to *agentv1.Identity) *agentv1.Frame 
 	return &agentv1.Frame{Body: &agentv1.Frame_SiteRelay{SiteRelay: sr}}
 }
 
-// notice is a SiteRelay to send once a.mu is released.
+// notice is a SiteRelay to send once a.mu is released, and to record if
+// the assignment changed.
 type notice struct {
-	asg relays.Assignment
-	to  []*agentv1.Identity
+	asg         relays.Assignment
+	to          []*agentv1.Identity
+	changed     bool
+	fleet, site string
 }
 
 // send delivers n, each send bounded by policyTimeout.
 func (a *relayAssigner) send(ctx context.Context, n notice) {
+	if n.changed && a.records != nil {
+		rctx, cancel := context.WithTimeout(ctx, policyTimeout)
+		sr := store.SiteRelay{Relay: n.asg.Relay, Mode: n.asg.Mode, Trust: "blind", Epoch: n.asg.Epoch, Since: n.asg.Since, LostAt: n.asg.LostAt}
+		if err := a.records.SetSiteRelay(rctx, n.fleet, n.site, sr); err != nil {
+			a.log.WarnContext(ctx, "recording the site relay", "fleet", n.fleet, "site", n.site, "err", err)
+		}
+		cancel()
+	}
 	if n.asg.Epoch == 0 {
 		return // never assigned: agents connect directly anyway
 	}
@@ -194,7 +213,7 @@ func (a *relayAssigner) update(ctx context.Context, id, newcomer *agentv1.Identi
 	}
 	switch {
 	case changed:
-		n := notice{asg: asg}
+		n := notice{asg: asg, changed: true, fleet: id.GetFleet(), site: id.GetSite()}
 		for _, c := range a.site(id).agents {
 			n.to = append(n.to, c.Identity)
 		}
@@ -205,8 +224,25 @@ func (a *relayAssigner) update(ctx context.Context, id, newcomer *agentv1.Identi
 	return notice{}
 }
 
+// recordPath stores how the agent reached the hub.
+func (a *relayAssigner) recordPath(ctx context.Context, c gateway.Conn) {
+	if a.records == nil {
+		return
+	}
+	path := store.PathDirect
+	if c.Via != nil {
+		path = store.PathRelayed
+	}
+	ctx, cancel := context.WithTimeout(ctx, policyTimeout)
+	defer cancel()
+	if err := a.records.SetPath(ctx, c.Identity, c.Mode, path, c.Via); err != nil {
+		a.log.WarnContext(ctx, "recording how an agent connected", "agent", store.AgentKey(c.Identity), "err", err)
+	}
+}
+
 // agentConnected records a tunnel and tells the agent its site's relay.
 func (a *relayAssigner) agentConnected(ctx context.Context, c gateway.Conn) {
+	a.recordPath(ctx, c)
 	a.mu.Lock()
 	a.site(c.Identity).agents[store.AgentKey(c.Identity)] = c
 	n := a.update(ctx, c.Identity, c.Identity)
@@ -318,8 +354,9 @@ func (e relayEvents) Disconnected(ctx context.Context, c gateway.Conn, reason st
 
 // withRelays makes the gateway keep site relays assigned. It must run
 // after the other Events wrappers are in place.
-func withRelays(cfg *gateway.Config, p relays.Policy, log *slog.Logger) *relayAssigner {
+func withRelays(cfg *gateway.Config, p relays.Policy, records relayRecords, log *slog.Logger) *relayAssigner {
 	a := newRelayAssigner(&relays.MemoryStore{}, nil, p, log)
+	a.records = records
 	if cfg.Events == nil {
 		cfg.Events = gateway.LogEvents{Logger: log}
 	}

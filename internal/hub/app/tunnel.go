@@ -184,7 +184,7 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 		log.InfoContext(ctx, "no NATS configured: single gateway replica, events logged")
 	}
 	pusher := withPolicies(&gcfg, pool, log)
-	assigner := withRelays(&gcfg, relays.Policy{Grace: cfg.Tunnel.RelayGrace, ReturnAfter: cfg.Tunnel.RelayReturnAfter}, log)
+	assigner := withRelays(&gcfg, relays.Policy{Grace: cfg.Tunnel.RelayGrace, ReturnAfter: cfg.Tunnel.RelayReturnAfter}, &store.Relays{Pool: pool}, log)
 	gw := gateway.New(gcfg)
 	pusher.gw = gw
 	assigner.gw = gw

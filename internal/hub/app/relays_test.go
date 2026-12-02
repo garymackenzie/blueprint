@@ -148,7 +148,7 @@ func TestRelayAssignment(t *testing.T) {
 func TestRelayEventsPassThrough(t *testing.T) {
 	t.Parallel()
 	var cfg gateway.Config
-	a := withRelays(&cfg, relays.Policy{}, slog.New(slog.DiscardHandler))
+	a := withRelays(&cfg, relays.Policy{}, nil, slog.New(slog.DiscardHandler))
 	a.gw = &relayRecorder{}
 	if cfg.OnRelay == nil || cfg.AllowRelay == nil {
 		t.Fatal("hooks not installed")
@@ -176,5 +176,53 @@ func TestSiteRelayFrame(t *testing.T) {
 	a.send(ctx, notice{to: []*agentv1.Identity{{}}}) // epoch 0: nothing sent
 	if err := a.Run(ctx); err != nil || rec.sent != 0 {
 		t.Fatalf("run: %v, sent %d", err, rec.sent)
+	}
+}
+
+// fakeRecords records what the assigner stores for the UI.
+type fakeRecords struct {
+	mu    sync.Mutex
+	paths map[string]string
+	sites []store.SiteRelay
+}
+
+func (f *fakeRecords) SetPath(_ context.Context, id *agentv1.Identity, _ agentv1.AgentMode, path string, via *agentv1.Identity) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.paths == nil {
+		f.paths = map[string]string{}
+	}
+	f.paths[store.AgentKey(id)] = path + " " + identityLabel(via)
+	return nil
+}
+
+func (f *fakeRecords) SetSiteRelay(_ context.Context, _, _ string, sr store.SiteRelay) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sites = append(f.sites, sr)
+	return errors.New("database down") // logged, not fatal
+}
+
+func TestRelayRecordsForTheUI(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rec := &fakeRecords{}
+	a := newRelayAssigner(&relays.MemoryStore{}, &relayRecorder{}, relays.Policy{}, slog.New(slog.DiscardHandler))
+	a.records = rec
+	clusterID := &agentv1.Identity{Fleet: "f", Site: "s", Cluster: "c"}
+	nodeID := &agentv1.Identity{Fleet: "f", Site: "s", Cluster: "c", Node: "n"}
+	cluster := relayConn(clusterID, agentv1.AgentMode_AGENT_MODE_CLUSTER, time.Now(), true, "10.0.0.1:8444")
+	node := relayConn(nodeID, agentv1.AgentMode_AGENT_MODE_NODE, time.Now(), false)
+	node.Via = clusterID
+	a.agentConnected(ctx, cluster)
+	a.relayChanged(ctx, cluster, true)
+	a.agentConnected(ctx, node)
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.paths[store.AgentKey(clusterID)] != "direct none" || rec.paths[store.AgentKey(nodeID)] != "relayed f/s/c/" {
+		t.Fatalf("paths %v", rec.paths)
+	}
+	if len(rec.sites) != 1 || !relays.Same(rec.sites[0].Relay, clusterID) || rec.sites[0].Trust != "blind" {
+		t.Fatalf("site relays %+v", rec.sites)
 	}
 }
