@@ -11,6 +11,7 @@ import (
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/hub/gateway"
+	"github.com/garymackenzie/blueprint/internal/hub/natsbus"
 	"github.com/garymackenzie/blueprint/internal/hub/relays"
 	"github.com/garymackenzie/blueprint/internal/hub/store"
 )
@@ -50,9 +51,16 @@ type relayAssigner struct {
 	store   relays.Store
 	gw      relaySender
 	records relayRecords // nil: not recorded
-	policy  relays.Policy
-	log     *slog.Logger
-	now     func() time.Time
+	// Across replicas (NATS): remoteUp says whether a relay this replica
+	// doesn't hold is connected elsewhere (its agent's route), announce
+	// tells the other replicas a site's relay changed. Nil with one replica.
+	remoteUp func(ctx context.Context, id *agentv1.Identity) bool
+	announce func(fleet, site string) error
+	// shared is true when the store is shared by every replica.
+	shared bool
+	policy relays.Policy
+	log    *slog.Logger
+	now    func() time.Time
 
 	mu      sync.Mutex // serialises decisions, and guards the fields below
 	sites   map[string]*relaySite
@@ -121,6 +129,15 @@ func relayUp(s *relaySite, asg relays.Assignment) bool {
 	return ok && asg.Mode == agentv1.AgentMode_AGENT_MODE_NODE
 }
 
+// held reports whether this replica holds the relay's relay tunnel or
+// tunnel itself, so its own view of the relay decides.
+func (a *relayAssigner) held(s *relaySite, asg relays.Assignment) bool {
+	k := store.AgentKey(asg.Relay)
+	_, relay := s.relays[k]
+	_, agent := s.agents[k]
+	return relay || agent
+}
+
 // reconcile decides the site's assignment again and stores it. Called with
 // a.mu held. It returns the assignment in effect and whether it changed.
 func (a *relayAssigner) reconcile(ctx context.Context, id *agentv1.Identity) (relays.Assignment, bool, error) {
@@ -130,7 +147,8 @@ func (a *relayAssigner) reconcile(ctx context.Context, id *agentv1.Identity) (re
 		if err != nil {
 			return relays.Assignment{}, false, fmt.Errorf("reading site relay: %w", err)
 		}
-		next, changed := relays.Decide(cur, candidates(s), relayUp(s, cur), a.now(), a.policy)
+		up := relayUp(s, cur) || (cur.Relay != nil && a.remoteUp != nil && !a.held(s, cur) && a.remoteUp(ctx, cur.Relay))
+		next, changed := relays.Decide(cur, candidates(s), up, a.now(), a.policy)
 		if next.Relay != nil && !next.LostAt.IsZero() || next.Relay != nil && next.Mode != agentv1.AgentMode_AGENT_MODE_CLUSTER {
 			a.pending[siteOf(id)] = struct{}{} // a decision is due later
 		} else {
@@ -188,6 +206,11 @@ func (a *relayAssigner) send(ctx context.Context, n notice) {
 			a.log.WarnContext(ctx, "recording the site relay", "fleet", n.fleet, "site", n.site, "err", err)
 		}
 		cancel()
+	}
+	if n.changed && a.announce != nil {
+		if err := a.announce(n.fleet, n.site); err != nil {
+			a.log.WarnContext(ctx, "announcing the site relay", "fleet", n.fleet, "site", n.site, "err", err)
+		}
 	}
 	if n.asg.Epoch == 0 {
 		return // never assigned: agents connect directly anyway
@@ -274,6 +297,29 @@ func (a *relayAssigner) relayChanged(ctx context.Context, c gateway.Conn, up boo
 	n := a.update(ctx, c.Identity, nil)
 	a.mu.Unlock()
 	a.send(ctx, n)
+}
+
+// announced tells this replica's agents at a site about a relay change
+// another replica decided.
+func (a *relayAssigner) announced(ctx context.Context, fleet, site string) {
+	a.mu.Lock()
+	s := a.sites[fleet+"/"+site]
+	var to []*agentv1.Identity
+	if s != nil {
+		for _, c := range s.agents {
+			to = append(to, c.Identity)
+		}
+	}
+	a.mu.Unlock()
+	if len(to) == 0 {
+		return
+	}
+	asg, _, err := a.store.Get(ctx, fleet, site)
+	if err != nil {
+		a.log.WarnContext(ctx, "reading an announced site relay", "fleet", fleet, "site", site, "err", err)
+		return
+	}
+	a.send(ctx, notice{asg: asg, to: to})
 }
 
 // allowRelay is the gateway's AllowRelay: cluster agents may always open a
@@ -364,4 +410,17 @@ func withRelays(cfg *gateway.Config, p relays.Policy, records relayRecords, log 
 	cfg.OnRelay = a.relayChanged
 	cfg.AllowRelay = a.allowRelay
 	return a
+}
+
+// shareRelays makes every replica decide site relays from NATS (one
+// consistent relay per site, which trusted mode relies on) and tell its
+// agents about changes other replicas make.
+func shareRelays(ctx context.Context, a *relayAssigner, bus *natsbus.Bus) error {
+	sr, err := bus.SiteRelays(ctx)
+	if err != nil {
+		return err
+	}
+	a.store, a.announce, a.shared = sr, sr.Announce, true
+	a.remoteUp = func(ctx context.Context, id *agentv1.Identity) bool { return bus.Reachable(ctx, id) == nil }
+	return sr.OnAnnounce(a.announced)
 }
