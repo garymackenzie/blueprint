@@ -34,3 +34,18 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- printf "%s-database" (include "hub.fullname" .) -}}
 {{- end -}}
 {{- end -}}
+
+{{/* NATS is used: agent tunnels are on and nats.url is set. */}}
+{{- define "hub.natsOn" -}}
+{{- if and (ne .Values.ca.mode "off") .Values.nats.url -}}true{{- end -}}
+{{- end -}}
+
+{{/* The hub signs in to NATS with a creds file or nkey from a Secret. */}}
+{{- define "hub.natsAuth" -}}
+{{- if and (include "hub.natsOn" .) .Values.nats.auth.existingSecret -}}true{{- end -}}
+{{- end -}}
+
+{{/* The hub verifies NATS with a CA, or presents a client certificate, from a Secret. */}}
+{{- define "hub.natsTLS" -}}
+{{- if and (include "hub.natsOn" .) .Values.nats.tls.existingSecret -}}true{{- end -}}
+{{- end -}}

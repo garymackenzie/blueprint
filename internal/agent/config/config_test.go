@@ -214,6 +214,60 @@ func TestNodeInventorySettings(t *testing.T) {
 	}
 }
 
+func TestNodeFirmwareSettings(t *testing.T) {
+	t.Parallel()
+	hn := func() (string, error) { return "n1", nil }
+	base := map[string]string{"BP_FLEET": "f", "BP_SITE": "s"}
+	with := func(kv ...string) func(string) string {
+		m := map[string]string{}
+		for k, v := range base {
+			m[k] = v
+		}
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return env(m)
+	}
+	tests := []struct {
+		name     string
+		args     []string
+		env      func(string) string
+		interval time.Duration
+		socket   string
+		wantErr  bool
+	}{
+		{name: "defaults", env: with(), interval: 6 * time.Hour, socket: "/run/bp-agent-bmc.sock"},
+		{name: "environment", env: with("BP_FIRMWARE_INTERVAL", "1h", "BP_BMC_SOCKET", "/tmp/b.sock"), interval: time.Hour, socket: "/tmp/b.sock"},
+		{name: "flags win", args: []string{"--firmware-interval", "10m", "--bmc-socket", ""}, env: with("BP_FIRMWARE_INTERVAL", "1h"), interval: 10 * time.Minute},
+		{name: "below the minimum", args: []string{"--firmware-interval", "9m"}, env: with(), wantErr: true},
+		{name: "not a duration", env: with("BP_FIRMWARE_INTERVAL", "daily"), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c, err := Load(node, tt.args, tt.env, hn)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Load() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err != nil {
+				if !errors.Is(err, ErrInvalid) {
+					t.Errorf("error %v is not ErrInvalid", err)
+				}
+				return
+			}
+			if c.BMCLinkSocket != "/run/bp-agent-bmc-link.sock" {
+				t.Errorf("BMCLinkSocket = %q", c.BMCLinkSocket)
+			}
+			if c.FirmwareInterval != tt.interval || c.BMCSocket != tt.socket {
+				t.Errorf("FirmwareInterval, BMCSocket = %v, %q; want %v, %q", c.FirmwareInterval, c.BMCSocket, tt.interval, tt.socket)
+			}
+		})
+	}
+	if c, err := Load(cluster, nil, env(map[string]string{"BP_FLEET": "f", "BP_SITE": "s", "BP_CLUSTER": "c"}), nil); err != nil || c.FirmwareInterval != 0 || c.BMCSocket != "" {
+		t.Errorf("cluster agent firmware settings = %v %q, %v", c.FirmwareInterval, c.BMCSocket, err)
+	}
+}
+
 func TestMCPNeverAllowWrite(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []agentv1.AgentMode{node, cluster} {

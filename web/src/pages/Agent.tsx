@@ -2,6 +2,7 @@ import { ArrowLeft, Search, X } from "lucide-react";
 import { useDeferredValue, useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
 import { EventList, PodLogs } from "../components/AgentTools";
+import { FirmwareStatusLine } from "../components/FirmwareStatus";
 import { JsonView } from "../components/JsonView";
 import { PolicyPanel } from "../components/PolicyPanel";
 import { ToolsPanel } from "../components/ToolsPanel";
@@ -70,6 +71,8 @@ export function AgentPage() {
           <EventList agent={agent} filter={{ type: "Warning" }} limit={5} />
         </section>
       )}
+
+      {agent.node && (layer === 0 || layer === 1) && <FirmwareStatusLine agent={agent} />}
 
       <div className="flex flex-wrap gap-2 border-b border-white/5 pb-3">
         <Tab active={layer === 0} onClick={() => { setLayer(0); setKind(""); }} label="All layers" count={total} />
