@@ -60,8 +60,11 @@ type Server struct {
 	ListenOff bool
 	// MaxStreams bounds the node agents carried at once (default 64).
 	MaxStreams int
-	Version    string
-	Log        *slog.Logger
+	// MaxRegistration bounds the registrations carried at once (default
+	// DefaultMaxRegistration); each LAN address is also rate limited.
+	MaxRegistration int
+	Version         string
+	Log             *slog.Logger
 	// MinBackoff and MaxBackoff bound reconnect delays (default 1s and 5m).
 	MinBackoff, MaxBackoff time.Duration
 
@@ -73,6 +76,7 @@ type Server struct {
 	addr    net.Addr  // where the LAN listener listens, once it does
 	once    sync.Once
 	trust   trustState // trusted mode: serving certificate, refusals
+	regs    regLimits  // registration streams (ADR-0022)
 }
 
 type upstream struct {
@@ -81,6 +85,8 @@ type upstream struct {
 	sendMu   sync.Mutex
 	trust    atomic.Int32 // agentv1.RelayTrust granted by the hub
 	interval time.Duration
+	// registration: the hub accepts registration streams (ADR-0022).
+	registration bool
 }
 
 // heartbeat is the hub's heartbeat interval (default 30s).
@@ -115,6 +121,9 @@ func (s *Server) init() {
 		}
 		if s.MaxStreams <= 0 {
 			s.MaxStreams = 64
+		}
+		if s.MaxRegistration <= 0 {
+			s.MaxRegistration = DefaultMaxRegistration
 		}
 		if s.MinBackoff <= 0 {
 			s.MinBackoff = time.Second
@@ -301,6 +310,7 @@ func (s *Server) session(ctx context.Context) error {
 		return errors.New("hub's first relay frame was not RelayHelloAck")
 	}
 	up.trust.Store(int32(ack.GetTrust()))
+	up.registration = ack.GetRegistration()
 	interval := ack.GetHeartbeatInterval().AsDuration()
 	if interval <= 0 {
 		interval = 30 * time.Second
@@ -416,6 +426,10 @@ func (s *Server) serveLAN(ctx context.Context, c net.Conn) {
 	s.mu.Lock()
 	up := s.up
 	s.mu.Unlock()
+	if open.GetPurpose() != relayv1.StreamPurpose_STREAM_PURPOSE_TUNNEL_UNSPECIFIED {
+		s.serveRegistration(ctx, c, br, open, up) // always blind
+		return
+	}
 	// Trusted when the hub trusts this relay, unless the node refuses to
 	// be vouched for (BP_RELAY_TRUST=never): it is then carried blind.
 	trust := agentv1.RelayTrust_RELAY_TRUST_BLIND
