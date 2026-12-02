@@ -641,3 +641,35 @@ func TestReconnectSessionResultsAndRelayHooks(t *testing.T) {
 		t.Fatalf("dropped connection reported as %+v", results[2])
 	}
 }
+
+func TestDialTLSHook(t *testing.T) {
+	t.Parallel()
+	ca, root := testCA(t)
+	g := newFakeGateway(t, ca, root)
+	var servers []string
+	c := &Client{
+		URL: strings.Replace(g.srv.URL, "https://", "wss://", 1) + "/v1/tunnel", RootCAs: g.roots,
+		DialTLS: func(ctx context.Context, network, addr string, hub *tls.Config) (net.Conn, error) {
+			servers = append(servers, hub.ServerName)
+			var d net.Dialer
+			raw, err := d.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			tc := tls.Client(raw, hub)
+			return tc, tc.HandshakeContext(ctx)
+		},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+	c.SetCredentials(agentCreds(t, ca))
+	waitFor(t, "connection over DialTLS", c.Connected)
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if len(servers) != 1 || servers[0] != "127.0.0.1" {
+		t.Fatalf("hub TLS server names %v", servers)
+	}
+}

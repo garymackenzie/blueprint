@@ -1,0 +1,6 @@
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Site
+metadata: {fleet: lab, name: site-bad}
+os:
+  sysctls:
+    net.ipv4.ip_forward: {value: "0"}   # locked by Global: the site is invalid

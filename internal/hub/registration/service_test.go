@@ -120,7 +120,7 @@ func (m *memStore) Register(_ context.Context, tokenID string, check CheckFunc, 
 	}
 	r := &Registration{
 		ID: fmt.Sprintf("r%d", len(m.regs)+1), KeyFingerprint: nr.KeyFingerprint, PublicKey: nr.PublicKey,
-		Mode: nr.Mode, TokenID: t.ID, Facts: nr.Facts, Status: status, Reason: d.Reason, Identity: id,
+		Mode: nr.Mode, TokenID: t.ID, Facts: nr.Facts, Status: status, Reason: d.Reason, Identity: id, Via: nr.Via,
 	}
 	m.regs = append(m.regs, r)
 	t.Uses++

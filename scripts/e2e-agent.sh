@@ -40,6 +40,10 @@ fi
 [[ "$(kubectl auth can-i delete pods --all-namespaces --as "${sa}")" == "no" ]]
 # Pod logs for get_logs (ADR-0016), but never exec, attach or port-forward.
 [[ "$(kubectl auth can-i get pods --subresource=log --all-namespaces --as "${sa}")" == "yes" ]]
+# Leader election (ADR-0019): update its own Lease only, nothing elsewhere.
+[[ "$(kubectl auth can-i update lease/bp-agent-relay -n "${ns}" --as "${sa}")" == "yes" ]]
+[[ "$(kubectl auth can-i update lease/kube-scheduler -n kube-system --as "${sa}")" == "no" ]]
+[[ "$(kubectl auth can-i update lease/some-other-lease -n "${ns}" --as "${sa}")" == "no" ]]
 for sub in exec attach portforward; do
   [[ "$(kubectl auth can-i create pods --subresource=${sub} --all-namespaces --as "${sa}")" == "no" ]]
 done
