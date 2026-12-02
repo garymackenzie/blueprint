@@ -58,10 +58,10 @@ Site retail/site-0004: online, 4/4 agents online, 1 cluster(s), 3 node(s), last 
 Labels: city=Bangalore hardware=Raspberry Pi k8s=k3s lat=13.273 lon=77.227 region=asia
 
 AGENT   MODE     CLUSTER  STATUS  LAST HEARD  RESOURCES  SYNC
-edge-1  cluster  edge-1   online  1s ago      15         ok
-node-1  node              online  11s ago     7          ok
-node-2  node              online  14s ago     7          ok
-node-3  node              online  15s ago     7          ok
+edge-1  cluster  edge-1   online  1s ago      17         ok
+node-1  node              online  11s ago     413        ok
+node-2  node              online  14s ago     413        ok
+node-3  node              online  15s ago     413        ok
 ```
 
 `SYNC` says `syncing` while an agent sends the hub a fresh full copy of its state.
@@ -69,14 +69,16 @@ node-3  node              online  15s ago     7          ok
 ### What a node reports
 
 ```console
-$ bp node inventory retail/site-0004/node-1 --layer os
-LAYER  KIND         NAME               NAMESPACE  CHANGED
-os     OSRelease    os                            1m ago
-os     PackageSet   installed                     1m ago
-os     Sysctl       kernel                        1m ago
-os     SystemdUnit  chronyd.service               1m ago
-os     SystemdUnit  k3s-agent.service             1m ago
-os     SystemdUnit  sshd.service                  1m ago
+$ bp node inventory retail/site-0004/node-1 --layer os --limit 8
+LAYER  KIND         NAME                              NAMESPACE  CHANGED
+os     Kernel       kernel                                       1m ago
+os     ManagedFile  /etc/chrony.conf                             1m ago
+os     ManagedFile  /etc/rancher/k3s/config.yaml                 1m ago
+os     ManagedFile  /etc/sysctl.d/90-kubernetes.conf             1m ago
+os     OSRelease    os                                           1m ago
+os     Package      NetworkManager                               1m ago
+os     Package      NetworkManager-tui                           1m ago
+os     Package      SLES-release                                 1m ago
 ```
 
 | Option | Effect |
