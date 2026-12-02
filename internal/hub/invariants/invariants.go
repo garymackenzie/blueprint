@@ -283,7 +283,9 @@ func Builtin() *Library {
 
 // builtinRules lists the built-in rules.
 func builtinRules() []Rule {
-	return nil
+	return []Rule{
+		noPrivilegedPods(), noHostNamespaces(), imagesFromAllowedRegistries(), containersHaveLimits(),
+	}
 }
 
 // Rule returns the rule with id.
