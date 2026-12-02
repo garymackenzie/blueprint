@@ -138,6 +138,12 @@ func TestSiteLabels(t *testing.T) {
 	if code := patch("admin", "/api/v1/sites/lab/store-1/labels", `{"labels":{"lat":"51.5","lon":"-0.1","region":""}}`); code != http.StatusOK || inv.labels["lat"] != "51.5" {
 		t.Errorf("set labels: %d %v", code, inv.labels)
 	}
+	if code := patch("admin", "/api/v1/sites/lab/store-1/labels", `{"labels":{"blueprint.io/approval":"never"}}`); code != http.StatusBadRequest {
+		t.Errorf("a policy label in the inventory: %d, want 400 (ADR-0020)", code)
+	}
+	if code := patch("admin", "/api/v1/sites/lab/store-1/labels", `{"labels":{"blueprint.io/approval":""}}`); code != http.StatusOK {
+		t.Errorf("removing a stale policy label: %d", code)
+	}
 	if code := patch("labadmin", "/api/v1/sites/lab/store-1/labels", `{"labels":{"a":"b"}}`); code != http.StatusOK {
 		t.Errorf("lab admin in its fleet: %d", code)
 	}

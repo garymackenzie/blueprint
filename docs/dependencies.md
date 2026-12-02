@@ -19,6 +19,7 @@ Adding a dependency means adding a row here, with a justification, in the same P
 | `go.yaml.in/yaml/v3` v3.0.5 | hub, `bp` CLI (`pkg/desired`) | Parsing desired-state YAML with line and column for every field (ADR-0021); `sigs.k8s.io/yaml` converts to JSON first and loses positions. Already in the module graph through `sigs.k8s.io/yaml`, pure Go; not linked into `bp-agent` |
 | `golang.org/x/crypto` (`acme/autocert`) v0.59.0 | hub only | Let's Encrypt for the hub certificate (ADR-0008 `letsencrypt` mode): the Go team's ACME client, TLS-ALPN-01, no CGO |
 | `github.com/modelcontextprotocol/go-sdk` v1.9.0 (and its `github.com/google/jsonschema-go`, `github.com/yosida95/uritemplate/v3`, `github.com/segmentio/encoding` and `asm`, `golang.org/x/oauth2`) | agent, hub | MCP tools over the tunnel (ADR-0016, #21): the official SDK; pure Go plus Go assembly, no CGO (builds for arm64); +1.8 MB on `bp-agent` |
+| `github.com/google/jsonschema-go` v0.4.3 (direct) | hub, `bp` CLI (`pkg/desired`) | Generating the desired-state JSON Schema (draft 2020-12) from the Go types, and checking the examples against it (ADR-0021). Already in the graph (and in `bp-agent`) through the MCP SDK, pure Go; `pkg/desired` itself is not linked into `bp-agent` |
 
 ### Web UI (`web/`, ADR-0015)
 

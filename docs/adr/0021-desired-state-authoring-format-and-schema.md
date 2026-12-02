@@ -24,7 +24,7 @@ Operators write desired state as YAML files. A mistake is reported with the file
 2. **Go types are the source of truth.** `pkg/desired` defines the types with `json` tags. Parsing walks the YAML node tree (`go.yaml.in/yaml/v3`, which keeps line and column) against those types, so unknown fields, wrong types and duplicate keys are reported where they are. Semantic checks (enums, version constraints, selectors, label values, lock paths) run on the decoded documents and report through the same position index.
 3. **JSON Schema (draft 2020-12) is generated** from the types with `github.com/google/jsonschema-go`, plus the enums and patterns the types can't express, and committed as `schemas/desired/v1alpha1.schema.json`. A test fails when the committed file is stale (`go test ./pkg/desired -update` refreshes it) and checks every example against it. `desired.Schema()` returns the same bytes for the hub and the CLI.
 4. **Versioning.** `v1alpha1` may change incompatibly until P2 ends. After that, `v1beta1` and `v1` follow: each new version ships a converter from the previous one in `pkg/desired`, and the hub keeps reading the previous version for at least one release.
-5. **Tooling.** `bp desired validate <dir|file>...` parses, validates and resolves locally, with no hub, and prints `file:line:col` errors. Examples live in `examples/desired/`.
+5. **Tooling.** `bp desired validate <dir|file>...` parses and validates locally, with no hub, and prints `file:line:col` errors; `bp desired render --site S [--cluster C] [--label k=v]` prints the merged state for one target with the file and line that set each value. Examples live in `examples/desired/`.
 
 ## Alternatives considered
 
