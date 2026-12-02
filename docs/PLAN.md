@@ -111,7 +111,9 @@ Both parts are built from **one Go codebase** into a single static binary with t
   - CNI and CSI config;
   - Operators (Helm charts and custom resources);
   - Workloads;
-  - **Invariants**, i.e. assertions such as "no privileged pods outside kube-system" or "BIOS Secure Boot enabled".
+  - **Invariants**, i.e. assertions such as "no privileged pods outside kube-system" or "BIOS Secure Boot enabled". They are built-in Go rules enabled and configured by name; each gives pass, fail or unknown with evidence and a severity, and missing data is never a pass ([ADR-0025](adr/0025-invariants-as-built-in-go-rules.md)).
+
+  Groups pick their sites with label selectors on site labels. Every collection is a set of named entries; a more specific layer overrides by key, `ensure: absent` says something must not exist, `remove: true` stops managing an inherited entry, `locks:` stop lower layers changing a value, and two equally ranked groups that disagree are an error ([ADR-0020](adr/0020-desired-state-layers-and-merge.md)). Operators write YAML checked against a versioned JSON Schema generated from the Go types in `pkg/desired` ([ADR-0021](adr/0021-desired-state-authoring-format-and-schema.md)); examples are in `examples/desired/`. The policy labels `blueprint.io/approval` and `blueprint.io/maintenance-window` are carried on the layer files.
 
   Groups pick their sites with label selectors on site labels. Every collection is a set of named entries; a more specific layer overrides by key, `ensure: absent` says something must not exist, `remove: true` stops managing an inherited entry, `locks:` stop lower layers changing a value, and two equally ranked groups that disagree are an error ([ADR-0020](adr/0020-desired-state-layers-and-merge.md)). Operators write YAML checked against a versioned JSON Schema generated from the Go types in `pkg/desired` ([ADR-0021](adr/0021-desired-state-authoring-format-and-schema.md)); examples are in `examples/desired/`. The policy labels `blueprint.io/approval` and `blueprint.io/maintenance-window` are carried on the layer files.
 
@@ -330,7 +332,7 @@ blueprint/
   internal/hub/{gateway,store,render,drift,planner,policy,rollout,change,artifacts,provision,audit}
   internal/hub/planner/providers/{anthropic,openaicompat}
   pkg/desired/                                 # layer model, validation and merge (shared)
-  policies/                                    # default Rego
+  policies/                                    # default Rego (policy engine, P3)
   deploy/{helm,images}
   web/   sim/   evals/
 ```
