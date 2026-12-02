@@ -20,7 +20,7 @@ import (
 var update = flag.Bool("update", false, "rewrite testdata/golden")
 
 // loadDir parses every YAML file under dir into a set, files in name order.
-func loadDir(t *testing.T, dir string) *desired.Set {
+func loadDir(t testing.TB, dir string) *desired.Set {
 	t.Helper()
 	var docs []desired.Doc
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
