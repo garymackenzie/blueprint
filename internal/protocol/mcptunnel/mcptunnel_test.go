@@ -276,6 +276,64 @@ func TestLastUsed(t *testing.T) {
 	}
 }
 
+// The peer may act on a message as soon as send hands it over (answer it,
+// or move a test clock on), so Write must record the use before then. A
+// later touch would stamp the stream with the peer's time instead: #202.
+func TestWriteMarksUseBeforeHandingOver(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	now := time.Unix(1000, 0)
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	var c *Conn
+	var seen time.Time
+	send := func(_ context.Context, m *agentv1.McpMessage) error {
+		if m.GetEnd() {
+			return nil
+		}
+		seen = c.LastUsed()
+		mu.Lock()
+		now = now.Add(time.Hour) // the peer's time moves on once it has the message
+		mu.Unlock()
+		return nil
+	}
+	c, err := New(t.Context(), NewStreamID(), send, Options{Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	now = now.Add(time.Minute)
+	want := now
+	mu.Unlock()
+	if err = c.Write(t.Context(), &jsonrpc.Request{Method: "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	if !seen.Equal(want) {
+		t.Fatalf("LastUsed when the peer got the message = %v, want %v", seen, want)
+	}
+	if got := c.LastUsed(); !got.Equal(want) {
+		t.Fatalf("LastUsed after Write = %v, want %v (not the peer's later time)", got, want)
+	}
+}
+
+// A write the tunnel refuses still counts as use: it was attempted, and the
+// SDK writes nothing more after the error, so the stream still goes idle.
+func TestFailedWriteMarksUse(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1000, 0)
+	send := func(context.Context, *agentv1.McpMessage) error { return errors.New("tunnel gone") }
+	c, err := New(t.Context(), NewStreamID(), send, Options{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if err = c.Write(t.Context(), &jsonrpc.Request{Method: "ping"}); err == nil {
+		t.Fatal("Write succeeded through a failing send")
+	}
+	if got := c.LastUsed(); !got.Equal(now) {
+		t.Fatalf("LastUsed = %v, want %v", got, now)
+	}
+}
+
 func TestSentCountsMessagesHandedOver(t *testing.T) {
 	t.Parallel()
 	msg := &jsonrpc.Request{Method: "ping"}

@@ -39,15 +39,12 @@ func newHub(t *testing.T, cfg Config) *hub {
 	go func() { defer close(done); _ = srv.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
 	// Run sets the server's context; wait until sessions can start.
-	for {
+	waitFor(t, "Run to start", func() bool {
 		srv.mu.Lock()
-		ready := srv.ctx != nil
-		srv.mu.Unlock()
-		if ready {
-			return h
-		}
-		time.Sleep(time.Millisecond)
-	}
+		defer srv.mu.Unlock()
+		return srv.ctx != nil
+	})
+	return h
 }
 
 func (h *hub) fromAgent(_ context.Context, m *agentv1.McpMessage) error {
@@ -73,6 +70,17 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
+}
+
+// lastUsed is when the agent's end of stream id was last used (zero if the
+// agent no longer has it), for failure messages.
+func (h *hub) lastUsed(id string) time.Time {
+	h.srv.mu.Lock()
+	defer h.srv.mu.Unlock()
+	if sess := h.srv.sessions[id]; sess != nil {
+		return sess.conn.LastUsed()
+	}
+	return time.Time{}
 }
 
 func (h *hub) endsSent() []string {
@@ -263,8 +271,16 @@ func TestIdleSessionsClose(t *testing.T) {
 	mu.Unlock()
 	busy, _ := h.connect()
 	h.srv.closeIdle()
-	<-idle.Done()
-	if _, err := busy.CallTool(t.Context(), &mcp.CallToolParams{Name: "read_a"}); err != nil {
+	// closeIdle ends the stream before it returns; the bound is only so a
+	// regression fails in seconds rather than at the 10-minute test timeout.
+	select {
+	case <-idle.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatalf("idle session not closed: last used %v, cutoff %v", h.lastUsed(idle.SessionID()), clock().Add(-time.Minute))
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := busy.CallTool(ctx, &mcp.CallToolParams{Name: "read_a"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := h.srv.Sessions(); got != 1 {
