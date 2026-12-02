@@ -120,6 +120,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	}
 
 	site := setupSiteRelay(cfg, mgr != nil, tun, log)
+	routeRegistration(mgr, site, log)
 
 	elector, err := leaderElector(cfg, mgr != nil, log)
 	if err != nil {
@@ -274,6 +275,18 @@ func identityManager(cfg config.Config, log *slog.Logger) (*identity.Manager, *t
 		},
 		Log: log,
 	}, tun, nil
+}
+
+// routeRegistration sends the agent's registration and renewal the way
+// its tunnel goes, through the site relay or directly (ADR-0022). Not over
+// plain http or through an HTTP proxy: the client refuses those routes.
+func routeRegistration(mgr *identity.Manager, site *siteRelay, log *slog.Logger) {
+	if mgr == nil || site == nil {
+		return
+	}
+	if c, ok := mgr.Hub.(*identity.Client); ok && !c.UseRoute(site.path) {
+		log.Info("registration goes directly to the hub, never through the site relay", "reason", "plain http or an HTTP proxy")
+	}
 }
 
 // identityRetry is how long to wait before retrying after an identity error.
