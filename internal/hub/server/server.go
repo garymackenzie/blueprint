@@ -90,6 +90,9 @@ type Options struct {
 	// Policies keeps tool policies and delivers them (ADR-0016). Nil
 	// disables the routes.
 	Policies PolicyStore
+	// RelayTrust keeps fleets' site relay trust modes (ADR-0019). Nil
+	// disables the routes.
+	RelayTrust RelayTrustStore
 }
 
 type principalKey struct{}
@@ -146,6 +149,7 @@ func New(o Options) http.Handler {
 	registerSessionRoutes(o, route)
 	registerToolRoutes(o, route)
 	registerPolicyRoutes(o, route)
+	registerRelayTrustRoutes(o, route)
 	if o.UI != nil {
 		route("GET /", o.UI)
 	}
