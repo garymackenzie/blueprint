@@ -103,7 +103,7 @@ func TestDesiredRevisions(t *testing.T) {
 	}
 
 	trail, err := s.Audit(ctx, "retail", 0, 10)
-	if err != nil || len(trail) != 2 || trail[0].To != int64(m2.ID) || trail[0].From != int64(m1.ID) || trail[1].From != 0 || trail[0].TokenID != "tok-1" {
+	if err != nil || len(trail) != 2 || trail[0].To != m2.ID || trail[0].From != m1.ID || trail[1].From != 0 || trail[0].TokenID != "tok-1" {
 		t.Fatalf("audit = %+v, %v", trail, err)
 	}
 }

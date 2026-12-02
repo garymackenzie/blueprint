@@ -318,21 +318,8 @@ func (s *DesiredRevisions) Decide(ctx context.Context, fleet string, id desireds
 	return meta, nil
 }
 
-// HeadChange is one row of the desired-state audit trail.
-type HeadChange struct {
-	ID          int64     `json:"id"`
-	At          time.Time `json:"at"`
-	Fleet       string    `json:"fleet"`
-	Action      string    `json:"action"`
-	From        int64     `json:"from,omitempty"`
-	To          int64     `json:"to"`
-	NeededAdmin bool      `json:"needed_admin,omitempty"`
-	ChangedBy   string    `json:"changed_by"`
-	TokenID     string    `json:"token_id,omitempty"`
-}
-
 // Audit lists the fleet's audit trail, newest first, before id (0: all).
-func (s *DesiredRevisions) Audit(ctx context.Context, fleet string, before int64, limit int) ([]HeadChange, error) {
+func (s *DesiredRevisions) Audit(ctx context.Context, fleet string, before int64, limit int) ([]desiredstore.AuditEntry, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 500
 	}
@@ -341,9 +328,12 @@ func (s *DesiredRevisions) Audit(ctx context.Context, fleet string, before int64
 	if err != nil {
 		return nil, fmt.Errorf("listing desired-state audit: %w", err)
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (HeadChange, error) {
-		var c HeadChange
-		return c, row.Scan(&c.ID, &c.At, &c.Fleet, &c.Action, &c.From, &c.To, &c.NeededAdmin, &c.ChangedBy, &c.TokenID)
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (desiredstore.AuditEntry, error) {
+		var c desiredstore.AuditEntry
+		var from, to int64
+		err := row.Scan(&c.ID, &c.At, &c.Fleet, &c.Action, &from, &to, &c.NeededAdmin, &c.ChangedBy, &c.TokenID)
+		c.From, c.To = desiredstore.ID(from), desiredstore.ID(to)
+		return c, err
 	})
 }
 

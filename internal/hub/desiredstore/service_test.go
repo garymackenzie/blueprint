@@ -127,6 +127,16 @@ func (f *fakeRepo) Decide(_ context.Context, fleet string, id ID, d Decision) (M
 	return p.Meta, nil
 }
 
+func (f *fakeRepo) Audit(_ context.Context, fleet string, _ int64, _ int) ([]AuditEntry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []AuditEntry
+	for i := len(f.audit) - 1; i >= 0; i-- {
+		out = append(out, AuditEntry{ID: int64(i + 1), Fleet: fleet, Action: f.audit[i]})
+	}
+	return out, nil
+}
+
 type fakeTargets []desired.Target
 
 func (t fakeTargets) Targets(context.Context, string) ([]desired.Target, error) { return t, nil }
@@ -398,6 +408,21 @@ func TestRevertAndDiff(t *testing.T) {
 	changes, err := s.Diff(ctx, "retail", 1, 2)
 	if err != nil || len(changes) != 1 || changes[0].Scope != "Site s1" || changes[0].Op != desired.OpAdd {
 		t.Fatalf("Diff = %+v, %v", changes, err)
+	}
+	if log, _ := s.Log(ctx, "retail", 0, 10); len(log) != 2 || log[0].ID != 2 {
+		t.Errorf("Log = %+v", log)
+	}
+	if fs, fErr := s.Files(ctx, "retail", 2); fErr != nil || len(fs) != 2 {
+		t.Errorf("Files = %v, %v", fs, fErr)
+	}
+	if _, err = s.Files(ctx, "lab", 2); !errors.Is(err, ErrNotFound) {
+		t.Errorf("another fleet's files: %v", err)
+	}
+	if a, _ := s.Audit(ctx, "retail", 0, 10); len(a) != 2 || a[0].Action != ActionPush {
+		t.Errorf("Audit = %+v", a)
+	}
+	if p, pErr := s.Pending(ctx, "retail", true); pErr != nil || len(p) != 0 {
+		t.Errorf("Pending = %+v, %v", p, pErr)
 	}
 	if all, _ := s.Diff(ctx, "retail", 0, 2); len(all) != 2 {
 		t.Errorf("Diff from nothing = %+v", all)
