@@ -7,8 +7,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -211,4 +213,58 @@ func registeredIdentity(a *Agent) *agentv1.Identity {
 		return &agentv1.Identity{Fleet: id.GetFleet(), Site: id.GetSite(), Cluster: id.GetCluster()}
 	}
 	return &agentv1.Identity{Fleet: id.GetFleet(), Site: id.GetSite(), Node: id.GetNode()}
+}
+
+// TestSimulatedAgentsAnswerTools: the hub calls the simulated agents' MCP
+// tools over their real tunnels (ADR-0016), as the demo does.
+func TestSimulatedAgentsAnswerTools(t *testing.T) {
+	api, tunnelURL := startHub(t)
+	fleet := NewFleet(unique(t, "simtools"), 1, 11)
+	sink := &TunnelSink{HubURL: api, TunnelURL: tunnelURL, DevToken: "sim-token", MinBackoff: 50 * time.Millisecond}
+	r := NewRunner(fleet, sink, Options{})
+	call := func(id *agentv1.Identity, tool, args string) string {
+		t.Helper()
+		path := strings.Join([]string{id.GetFleet(), id.GetSite(), orDash(id.GetCluster()), orDash(id.GetNode())}, "/")
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, api+"/api/v1/agents/"+path+"/tools/"+tool+"/call",
+			strings.NewReader(`{"arguments":`+args+`}`))
+		req.Header.Set("Authorization", "Bearer sim-token")
+		var body []byte
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			resp, err := http.DefaultClient.Do(req.Clone(context.Background()))
+			if err == nil {
+				body, _ = io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					return string(body)
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s on %s: %v %s", tool, path, err, body)
+			}
+			req.Body = io.NopCloser(strings.NewReader(`{"arguments":` + args + `}`))
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	runSink(t, sink, r, func() {
+		for _, a := range r.Agents() {
+			id := registeredIdentity(a)
+			if a.Mode() == agentv1.AgentMode_AGENT_MODE_NODE {
+				if out := call(id, "get_node_inventory", `{"kind":"OSRelease"}`); !strings.Contains(out, `"kind":"OSRelease"`) {
+					t.Errorf("node inventory: %s", out)
+				}
+				continue
+			}
+			logs := call(id, "get_logs", `{"namespace":"retail","pod":"pos-0","tailLines":20}`)
+			if !strings.Contains(logs, "[redacted]") || strings.Contains(logs, "-pw@") || !strings.Contains(logs, `"untrusted":true`) {
+				t.Errorf("logs not redacted: %s", logs)
+			}
+			if ev := call(id, "get_events", `{"namespace":"retail","name":"pos-0"}`); !strings.Contains(ev, `"reason":"Started"`) {
+				t.Errorf("events: %s", ev)
+			}
+			if info := call(id, "get_cluster_info", `{}`); !strings.Contains(info, `"agentVersion":"bp-sim"`) {
+				t.Errorf("cluster info: %s", info)
+			}
+		}
+	})
 }

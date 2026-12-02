@@ -5,6 +5,7 @@ Protobuf definitions for Blueprint. The generated Go code lives in `api/gen/go` 
 | Package | Purpose | Status |
 |---|---|---|
 | `blueprint.agent.v1alpha1` | Agent⇄hub tunnel frames (ADR-0002, ADR-0007) | pre-stable |
+| `blueprint.relay.v1alpha1` | Site relay tunnel and LAN preamble (ADR-0019) | pre-stable |
 
 ## Workflow
 
