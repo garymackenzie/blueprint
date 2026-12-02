@@ -123,6 +123,10 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		opts.Policies = policyAPI{store: &store.ToolPolicies{Pool: pool}, changes: tunnel.policies}
 		opts.RelayTrust = relayTrustAPI{store: &store.RelayTrust{Pool: pool}, consistent: tunnel.relaysConsistent, changed: tunnel.assigner.trustChanged}
 	}
+	if tunnel != nil && tunnel.registration != nil && registrar != nil {
+		// Relayed registration streams reach the machine routes only (ADR-0022).
+		tunnel.registration.setHandler(server.MachineHandler(opts))
+	}
 	srv := &http.Server{
 		Handler:           server.New(opts),
 		ReadHeaderTimeout: 5 * time.Second,

@@ -265,7 +265,7 @@ func (h *regHandlers) register(w http.ResponseWriter, r *http.Request) {
 	}
 	f := body.Facts
 	res, err := h.reg.Register(r.Context(), registration.RegisterRequest{
-		Token: body.Token, Mode: parseMode(body.Mode), CSR: body.CSR, Via: relayFrom(r.Context()),
+		Token: body.Token, Mode: parseMode(body.Mode), CSR: body.CSR, Via: RelayFrom(r.Context()),
 		Facts: registration.Facts{
 			Serial: f.Serial, Manufacturer: f.Manufacturer, Model: f.Model, Hostname: f.Hostname,
 			MACs: f.MACs, TPMEndorsementKey: f.TPMEndorsementKey, Cluster: f.Cluster,
@@ -312,7 +312,7 @@ func (h *regHandlers) renew(w http.ResponseWriter, r *http.Request) {
 		h.apiError(w, r, err)
 		return
 	}
-	chain, err := h.reg.Renew(r.Context(), registration.RenewRequest{CSR: body.CSR, Signature: body.Signature, Via: relayFrom(r.Context())})
+	chain, err := h.reg.Renew(r.Context(), registration.RenewRequest{CSR: body.CSR, Signature: body.Signature, Via: RelayFrom(r.Context())})
 	if errors.Is(err, registration.ErrStaleKey) {
 		// A valid but superseded key: a retry or a copy of the key. Worth a look.
 		h.o.Logger.WarnContext(r.Context(), "renewal with a superseded key: possible copied key", "detail", err.Error())
@@ -494,8 +494,8 @@ func WithRelay(ctx context.Context, via *agentv1.Identity) context.Context {
 	return context.WithValue(ctx, relayKey{}, via)
 }
 
-// relayFrom is the relay a request came through, or nil for a direct one.
-func relayFrom(ctx context.Context) *agentv1.Identity {
+// RelayFrom is the relay a request came through, or nil for a direct one.
+func RelayFrom(ctx context.Context) *agentv1.Identity {
 	via, _ := ctx.Value(relayKey{}).(*agentv1.Identity)
 	return via
 }

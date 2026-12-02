@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -80,6 +81,11 @@ type Tunnel struct {
 	// tunnel on streams and on streams still in their handshake.
 	RelayGrace, RelayReturnAfter     time.Duration
 	RelayMaxStreams, RelayMaxPending int
+	// Registration through site relays (ADR-0022): the most registration
+	// streams open at once per relay tunnel, and, for TLS terminated in
+	// front of the hub, the host:port (the ingress) they are forwarded to.
+	RelayMaxRegistration      int
+	RelayRegistrationUpstream string
 }
 
 // NATSAuth holds the files the hub uses to authenticate to NATS and verify
@@ -160,6 +166,10 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&relayStreams, "relay-max-streams", relayStreams, "most agents one site relay may carry [BP_RELAY_MAX_STREAMS]")
 	relayPending := envOr("BP_RELAY_MAX_PENDING", "32")
 	fs.StringVar(&relayPending, "relay-max-pending", relayPending, "most relayed agents in their handshake at once, per relay [BP_RELAY_MAX_PENDING]")
+	relayRegistration := envOr("BP_RELAY_MAX_REGISTRATION", "8")
+	fs.StringVar(&relayRegistration, "relay-max-registration", relayRegistration, "most registrations at once through one site relay [BP_RELAY_MAX_REGISTRATION]")
+	fs.StringVar(&c.Tunnel.RelayRegistrationUpstream, "relay-registration-upstream", envOr("BP_RELAY_REGISTRATION_UPSTREAM", ""),
+		"host:port that terminates the hub's TLS (the ingress), where registrations through site relays are forwarded; empty: the hub serves them itself when it holds its certificate [BP_RELAY_REGISTRATION_UPSTREAM]")
 
 	fs.StringVar(&c.Tunnel.NATSAuth.Creds, "nats-creds", envOr("BP_NATS_CREDS", ""), "NATS JWT credentials file [BP_NATS_CREDS]")
 	fs.StringVar(&c.Tunnel.NATSAuth.NKey, "nats-nkey", envOr("BP_NATS_NKEY", ""), "NATS nkey seed file, instead of a creds file [BP_NATS_NKEY]")
@@ -210,9 +220,16 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	}{
 		"ingest workers": {ingestWorkers, &c.Tunnel.IngestWorkers}, "history months": {historyMonths, &c.Tunnel.HistoryMonths},
 		"relay max streams": {relayStreams, &c.Tunnel.RelayMaxStreams}, "relay max pending": {relayPending, &c.Tunnel.RelayMaxPending},
+		"relay max registration": {relayRegistration, &c.Tunnel.RelayMaxRegistration},
 	} {
 		if *v.dst, err = strconv.Atoi(v.raw); err != nil || *v.dst < 1 {
 			return Config{}, fmt.Errorf("%w: %s %q must be a positive number", ErrInvalid, name, v.raw)
+		}
+	}
+	if up := c.Tunnel.RelayRegistrationUpstream; up != "" {
+		host, port, splitErr := net.SplitHostPort(up)
+		if n, portErr := strconv.Atoi(port); splitErr != nil || host == "" || strings.Contains(host, "/") || portErr != nil || n < 1 || n > 65535 {
+			return Config{}, fmt.Errorf("%w: relay registration upstream %q must be host:port", ErrInvalid, up)
 		}
 	}
 	if c.MaxOffline, err = time.ParseDuration(maxOffline); err != nil || c.MaxOffline <= 0 {
