@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -39,6 +41,8 @@ func desiredCmd(e env, sub string, args []string) error {
 		return desiredValidate(e, args)
 	case "render":
 		return desiredRender(e, args)
+	case "explain":
+		return desiredExplain(e, args)
 	case "push":
 		return desiredPush(e, args)
 	case "pull":
@@ -105,6 +109,81 @@ func desiredRender(e env, args []string) error {
 	enc := json.NewEncoder(e.out)
 	enc.SetIndent("", "  ")
 	return enc.Encode(eff)
+}
+
+// explainView is the hub's answer to GET .../explain (server.ExplainView).
+type explainView struct {
+	Path  string              `json:"path"`
+	Steps []desired.TraceStep `json:"steps"`
+}
+
+// desiredExplain is `bp desired explain FLEET/SITE[/CLUSTER] PATH
+// [FILE|DIR...] [--label k=v]... [-o json]`: every scope that set,
+// overrode, removed or locked a value for a target (#31). With files it
+// works locally on them; otherwise it asks the hub, which uses the fleet's
+// current revision and the site's labels.
+func desiredExplain(e env, args []string) error {
+	fs := flag.NewFlagSet("desired explain", flag.ContinueOnError)
+	o := outputFlag(fs)
+	labels := labelFlags{}
+	fs.Var(labels, "label", "")
+	pos, err := parse(fs, args, -1)
+	if err != nil {
+		return err
+	}
+	if err = checkOutput(*o); err != nil {
+		return err
+	}
+	if len(pos) < 2 {
+		return fmt.Errorf("%w: desired explain FLEET/SITE[/CLUSTER] PATH [FILE|DIR...]", ErrUsage)
+	}
+	target := strings.Split(pos[0], "/")
+	if len(target) == 2 {
+		target = append(target, "")
+	}
+	if len(target) != 3 || target[0] == "" || target[1] == "" {
+		return fmt.Errorf("%w: expected FLEET/SITE or FLEET/SITE/CLUSTER", ErrUsage)
+	}
+	path, err := desired.ParsePath(pos[1])
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrUsage, err)
+	}
+	var view explainView
+	if files := pos[2:]; len(files) > 0 {
+		set, lerr := loadSet(files)
+		if lerr != nil {
+			return lerr
+		}
+		if set.Fleet != target[0] {
+			return fmt.Errorf("the files are for fleet %s, not %s", set.Fleet, target[0])
+		}
+		view = explainView{Path: path.String(), Steps: set.Trace(desired.Target{Site: target[1], Cluster: target[2], SiteLabels: labels}, path)}
+	} else {
+		q := url.Values{"path": {path.String()}}
+		if target[2] != "" {
+			q.Set("cluster", target[2])
+		}
+		u := "/api/v1/desired/" + url.PathEscape(target[0]) + "/sites/" + url.PathEscape(target[1]) + "/explain?" + q.Encode()
+		if err = e.hub.do(e.ctx, http.MethodGet, u, nil, &view); err != nil {
+			return err
+		}
+	}
+	if *o == "json" {
+		return printJSON(e.out, view)
+	}
+	if len(view.Steps) == 0 {
+		_, err = fmt.Fprintf(e.out, "%s: no scope sets it for %s\n", view.Path, pos[0])
+		return err
+	}
+	rows := make([][]string, 0, len(view.Steps))
+	for _, st := range view.Steps {
+		where := st.File
+		if st.Line > 0 {
+			where = fmt.Sprintf("%s:%d", st.File, st.Line)
+		}
+		rows = append(rows, []string{string(st.Action), st.Scope, where, string(st.Value)})
+	}
+	return table(e.out, "ACTION\tSCOPE\tWHERE\tVALUE", rows)
 }
 
 // loadSet reads the YAML files at paths (directories are walked) into a

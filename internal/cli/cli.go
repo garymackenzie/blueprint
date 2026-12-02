@@ -77,11 +77,14 @@ Access (ADR-0014; the first admin token: bp-hub admin-token create):
   bp api-token revoke ID
   bp whoami                                 who the current token belongs to
 
-Desired state (ADR-0020, ADR-0021; local files, no hub):
+Desired state (ADR-0020, ADR-0021, ADR-0024; validate and render use local files):
   bp desired validate PATH...               parse and check YAML files or directories
   bp desired render --site S PATH...        the merged state for a site or cluster, and
          [--cluster C] [--label k=v]...       which file set each value (--label: the
                                             site's labels, for group selectors)
+  bp desired explain FLEET/SITE[/CLUSTER] PATH  every scope that set, overrode, removed or
+         [FILE|DIR... [--label k=v]...]       locked a value, from the hub's current revision,
+         [-o json]                            or from local files when given
 
 Desired-state revisions on the hub (ADR-0023):
   bp desired push DIR -m MESSAGE            validate, show the changes, create a revision
