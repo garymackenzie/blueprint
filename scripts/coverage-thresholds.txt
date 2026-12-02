@@ -5,6 +5,7 @@
 internal/version                       90
 internal/protocol                      90
 internal/protocol/mcptunnel            90
+internal/protocol/relaymux             88
 internal/pki                           90
 internal/logging                       90
 internal/hub/config                    90
