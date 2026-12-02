@@ -159,3 +159,10 @@ In order:
   - hub memory per agent becomes the limit at the P9 scale tests (move more fleets to trusted mode, or revisit the default);
   - the relay misses its footprint budget on the Pi rig;
   - recovery after a relay kill misses 2 minutes in the chaos test.
+
+## Update 2026-12-02: as built (#22)
+
+- **Returning to the relay is a fast reconnect,** not make-before-break: every reconnect re-sends the snapshot and ends MCP sessions anyway, so overlapping two sessions would gain nothing (agreed with the project owner).
+- **A fleet's trust mode** applies at once on the hub replica where it was changed and within 30 s on the others. Agents already relayed blind move to vouched at their next reconnect; leaving trusted mode closes every vouched stream at once, so those agents reconnect blind.
+- **The relay pings vouched node agents** on the LAN at the hub's heartbeat interval, as the gateway pings direct tunnels (the hub doesn't ping a vouched stream; the relay tunnel's own pings cover the WAN).
+- **Simulator and chaos test:** `bp-sim --relay` runs the real relay and path code; `TestRelayChaos` kills a relay carrying 20 node agents and sees them all back online in about 30 s (target 2 minutes). `TestTrustedRelayEndToEnd` checks that a trusted fleet's node agents end up vouched for.
