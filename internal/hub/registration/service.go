@@ -57,6 +57,11 @@ var (
 	// a retry or a copy of the key. Worth an alert.
 	ErrStaleKey = fmt.Errorf("%w: another renewal already replaced the key", ErrRenewalProof)
 	ErrKeyReuse = errors.New("renewal needs a new key")
+	// ErrMisdirected means a request came through a site relay that may not
+	// carry it: a token for another fleet or site, or a renewal for an
+	// identity at another site (ADR-0022). The agent should try another way;
+	// it is never a reason to discard its identity.
+	ErrMisdirected = errors.New("request is not for this relay's fleet and site")
 )
 
 // Agent is an issued identity bound to one key.
@@ -95,6 +100,9 @@ type Registration struct {
 	Identity  *agentv1.Identity
 	DecidedBy string
 	CreatedAt time.Time
+	// Via is the site relay the registration arrived through (IdentityKey),
+	// or empty for a direct one: a hint for the admin, not proof (ADR-0022).
+	Via string
 }
 
 // NewRegistration is what the store needs to record a first-time registration.
@@ -103,6 +111,8 @@ type NewRegistration struct {
 	PublicKey      []byte
 	Mode           agentv1.AgentMode
 	Facts          Facts
+	// Via is the relay it arrived through (IdentityKey), or empty.
+	Via string
 }
 
 // DecideFunc applies policy inside the store's transaction.
@@ -199,6 +209,9 @@ type RegisterRequest struct {
 	// CSR is a registration CSR (pki.NewRegistrationCSR) proving key possession.
 	CSR   []byte
 	Facts Facts
+	// Via is the authenticated site relay that carried the request, or nil
+	// for a direct one (ADR-0022).
+	Via *agentv1.Identity
 }
 
 // Register records a machine's request to join and applies policy. Calling it
@@ -225,14 +238,25 @@ func (s *Service) Register(ctx context.Context, req RegisterRequest) (Registrati
 		return Registration{}, fmt.Errorf("encoding public key: %w", err)
 	}
 	now := s.now()
+	via := ""
+	if req.Via != nil {
+		via = IdentityKey(req.Via)
+	}
 	return s.Store.Register(ctx, id,
 		func(t Token, retry bool) error {
+			var err error
 			if retry {
-				return t.VerifySecret(hash)
+				err = t.VerifySecret(hash)
+			} else {
+				err = t.Check(hash, now)
 			}
-			return t.Check(hash, now)
+			if err != nil {
+				return err
+			}
+			// Only after the secret: nothing about the token is revealed.
+			return relayMayCarry(t, req.Via)
 		},
-		NewRegistration{KeyFingerprint: fp, PublicKey: der, Mode: req.Mode, Facts: facts},
+		NewRegistration{KeyFingerprint: fp, PublicKey: der, Mode: req.Mode, Facts: facts, Via: via},
 		func(t Token, candidates []InventoryEntry, conflict bool) Decision {
 			return Decide(Inputs{Mode: req.Mode, Token: t, Facts: facts, Candidates: candidates, Conflict: conflict, Lab: s.Lab})
 		})
@@ -306,6 +330,21 @@ type RenewRequest struct {
 	CSR []byte
 	// Signature is pki.SignRenewal(currentKey, CSR).
 	Signature []byte
+	// Via is the authenticated site relay that carried the request, or nil.
+	Via *agentv1.Identity
+}
+
+// relayMayCarry checks a registration token against the relay that carried
+// it: the token's fleet must be the relay's, and its site, if it has one,
+// the relay's site (ADR-0022).
+func relayMayCarry(t Token, via *agentv1.Identity) error {
+	if via == nil {
+		return nil
+	}
+	if t.Fleet != via.GetFleet() || (t.Site != "" && t.Site != via.GetSite()) {
+		return ErrMisdirected
+	}
+	return nil
 }
 
 // Renew rotates an agent to a new key with a fresh certificate (ADR-0008). The
@@ -326,6 +365,12 @@ func (s *Service) Renew(ctx context.Context, req RenewRequest) ([]*x509.Certific
 	newPub, err := x509.MarshalPKIXPublicKey(csr.PublicKey)
 	if err != nil {
 		return nil, fmt.Errorf("encoding public key: %w", err)
+	}
+	// A relay carries renewals for its own site only, as it carries tunnels
+	// (ADR-0019). Checked on the request alone, before any lookup, so it
+	// doesn't reveal which identities exist.
+	if req.Via != nil && (id.GetFleet() != req.Via.GetFleet() || id.GetSite() != req.Via.GetSite()) {
+		return nil, ErrMisdirected
 	}
 	agent, err := s.Store.AgentByIdentity(ctx, id)
 	if errors.Is(err, ErrNotFound) {
