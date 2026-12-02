@@ -28,6 +28,7 @@ func Schema() ([]byte, error) {
 	enum(at(s, "os", "packages", "*", "ensure"), string(EnsurePresent), string(EnsureAbsent))
 	enum(at(s, "kubernetes", "distribution"), Distributions...)
 	enum(at(s, "cni", "type"), CNITypes...)
+	enum(at(s, "invariants", "*", "severity"), Severities...)
 	labels := at(s, "labels")
 	labels.Properties = map[string]*jsonschema.Schema{
 		LabelApproval:          {Type: "string"},

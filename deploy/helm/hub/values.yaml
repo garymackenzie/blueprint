@@ -49,6 +49,27 @@ tls:
   # provided: Secret with tls.crt and tls.key
   existingSecret: ""
 
+# Optional Ingress for the hub's HTTP API, UI and machine registration,
+# terminating TLS in front of the hub (tls.mode off). Never for agent tunnels.
+ingress:
+  enabled: false
+  className: ""
+  # The name agents and users reach the hub at, e.g. hub.example.com.
+  host: ""
+  # kubernetes.io/tls Secret for host (e.g. from cert-manager).
+  tlsSecret: ""
+  annotations: {}
+
+# Site relays (ADR-0019, ADR-0022).
+relay:
+  # Registration and renewal through site relays (ADR-0022) are forwarded,
+  # still encrypted, to whatever terminates the hub's TLS: host:port. Empty
+  # means <ingress.host>:443 when the ingress is enabled and tls.mode is off;
+  # with tls.mode on, the hub serves them itself and this is not needed.
+  registrationUpstream: ""
+  # Most registrations at once through one site relay.
+  maxRegistration: 8
+
 # Agent tunnels (ADR-0009): mutual TLS, so put a TCP pass-through (L4) load
 # balancer in front, never an HTTP ingress. Enabled when ca.mode is set.
 tunnel:

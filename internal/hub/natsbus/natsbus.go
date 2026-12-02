@@ -53,6 +53,10 @@ const (
 	// PolicySubject announces a tool-policy change; the message is the fleet
 	// whose agents should get their policy again (ADR-0016).
 	PolicySubject = "bp.policy.changed"
+	// DesiredPrefix announces a fleet's new desired-state head:
+	// bp.desired.head.<fleet>, the message a JSON desiredstore.HeadChanged
+	// (ADR-0023).
+	DesiredPrefix = "bp.desired.head"
 	// agentHeader carries the agent's identity (as subject tokens), verified
 	// by the gateway holding its tunnel.
 	agentHeader = "Bp-Agent"
@@ -91,12 +95,13 @@ type Bus struct {
 	js jetstream.JetStream
 	// Names, namespaced if a Namespace was given: the routing bucket, the
 	// event and to-agent subject prefixes, the state stream and its subjects.
-	bucket, eventsPrefix, toPrefix, stateStream, statePrefix, mcpPrefix, policySubject string
-	kv                                                                                 jetstream.KeyValue
-	replica                                                                            string
-	routeTTL                                                                           time.Duration
-	log                                                                                *slog.Logger
-	gw                                                                                 Gateway
+	bucket, eventsPrefix, toPrefix, stateStream, statePrefix, mcpPrefix, policySubject, desiredPrefix string
+	kv                                                                                                jetstream.KeyValue
+	replica                                                                                           string
+	namespace                                                                                         string // "" for the default names
+	routeTTL                                                                                          time.Duration
+	log                                                                                               *slog.Logger
+	gw                                                                                                Gateway
 	// ctx is for work started by NATS callbacks (forwarding frames); it ends
 	// at Close.
 	ctx    context.Context
@@ -151,9 +156,9 @@ func Connect(ctx context.Context, url, replica string, log *slog.Logger, opts ..
 		return nil, fmt.Errorf("JetStream: %w", err)
 	}
 	b := &Bus{
-		nc: nc, js: js, replica: replica, routeTTL: cfg.routeTTL, log: log, subs: map[string]*agentSub{},
+		nc: nc, js: js, replica: replica, namespace: cfg.namespace, routeTTL: cfg.routeTTL, log: log, subs: map[string]*agentSub{},
 		bucket: Bucket, eventsPrefix: EventsPrefix, toPrefix: ToPrefix, stateStream: StateStream, statePrefix: StatePrefix,
-		mcpPrefix: MCPPrefix, policySubject: PolicySubject,
+		mcpPrefix: MCPPrefix, policySubject: PolicySubject, desiredPrefix: DesiredPrefix,
 	}
 	if ns := cfg.namespace; ns != "" {
 		// Every name moves under bp.ns.<ns>, outside the default names.
@@ -161,6 +166,7 @@ func Connect(ctx context.Context, url, replica string, log *slog.Logger, opts ..
 		b.eventsPrefix, b.toPrefix, b.statePrefix = "bp.ns."+ns+".agent.events", "bp.ns."+ns+".agent.to", "bp.ns."+ns+".state"
 		b.mcpPrefix = "bp.ns." + ns + ".mcp.reply"
 		b.policySubject = "bp.ns." + ns + ".policy.changed"
+		b.desiredPrefix = "bp.ns." + ns + ".desired.head"
 	}
 	if b.kv, err = js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
 		Bucket: b.bucket, Description: "agent -> gateway replica holding its tunnel", History: 1,
@@ -674,6 +680,28 @@ func (b *Bus) PublishPolicyChanged(fleet string) error {
 func (b *Bus) OnPolicyChanged(fn func(ctx context.Context, fleet string)) error {
 	if _, err := b.nc.Subscribe(b.policySubject, func(m *nats.Msg) { fn(b.ctx, string(m.Data)) }); err != nil {
 		return fmt.Errorf("subscribing to tool policy changes: %w", err)
+	}
+	return nil
+}
+
+// PublishDesiredHead announces a fleet's new desired-state head to every
+// replica. The fleet is a DNS label, so it is one subject token.
+func (b *Bus) PublishDesiredHead(fleet string, payload []byte) error {
+	if err := b.nc.Publish(b.desiredPrefix+"."+fleet, payload); err != nil {
+		return fmt.Errorf("announcing desired-state head: %w", err)
+	}
+	return nil
+}
+
+// OnDesiredHead calls fn with each fleet's head-change message, on any
+// replica, until the bus closes. fn runs on NATS's dispatcher: it should
+// return quickly.
+func (b *Bus) OnDesiredHead(fn func(ctx context.Context, fleet string, payload []byte)) error {
+	prefix := b.desiredPrefix + "."
+	if _, err := b.nc.Subscribe(prefix+"*", func(m *nats.Msg) {
+		fn(b.ctx, strings.TrimPrefix(m.Subject, prefix), m.Data)
+	}); err != nil {
+		return fmt.Errorf("subscribing to desired-state heads: %w", err)
 	}
 	return nil
 }

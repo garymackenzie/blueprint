@@ -31,6 +31,13 @@ func TestDesiredValidate(t *testing.T) {
 	if code != 1 || !strings.Contains(errOut, "1 problem(s) in the desired state:\n"+bad+":4:6: os.pakages: unknown field") {
 		t.Errorf("bad file: %d %q", code, errOut)
 	}
+	invs := write("invariants.yaml", "apiVersion: desired.blueprint.dev/v1alpha1\nkind: Global\nmetadata: {fleet: f}\ninvariants:\n"+
+		"  no-such-rule: {}\n  no-privileged-pods: {params: {exceptNamespace: [kube-system]}}\n")
+	code, _, errOut, _ = runWith(t, none, nil, "", "desired", "validate", invs)
+	if code != 1 || !strings.Contains(errOut, invs+`:6:3: invariants.no-privileged-pods: params: json: unknown field "exceptNamespace"`) ||
+		!strings.Contains(errOut, invs+`:5:3: invariants.no-such-rule: unknown invariant "no-such-rule"; known: containers-have-limits,`) {
+		t.Errorf("invariants: %d %q", code, errOut)
+	}
 	empty := write("empty.yml", "# nothing yet\n")
 	if code, _, errOut, _ = runWith(t, none, nil, "", "desired", "validate", empty); code != 1 || !strings.Contains(errOut, "no desired-state documents") {
 		t.Errorf("empty: %d %q", code, errOut)
@@ -120,7 +127,7 @@ func TestDesiredExplainFromTheHub(t *testing.T) {
 	if code != 0 || !strings.Contains(out, `set     Global    global.yaml:30  "10"`) || !strings.Contains(out, "lock    Group pi") {
 		t.Errorf("explain: %d %q %q", code, out, errOut)
 	}
-	if want := "/api/v1/desired/retail/lyon/explain?cluster=edge&path=os.sysctls%5Bvm.swappiness%5D.value"; got != want {
+	if want := "/api/v1/desired/retail/sites/lyon/explain?cluster=edge&path=os.sysctls%5Bvm.swappiness%5D.value"; got != want {
 		t.Errorf("request = %s, want %s", got, want)
 	}
 }
