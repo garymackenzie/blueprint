@@ -1,0 +1,135 @@
+# One manifest per kind the cluster agent watches, setting every field the
+# render tables say it reports (TestClusterItemPathsExistInReports).
+kind: Global
+metadata: {fleet: f}
+workloads:
+  manifests:
+    node:
+      manifest:
+        apiVersion: v1
+        kind: Node
+        metadata: {name: n1, labels: {role: edge}, annotations: {note: x}}
+        spec: {unschedulable: true, taints: [{key: k, effect: NoSchedule}], podCIDR: 10.42.0.0/24}
+    namespace:
+      manifest: {apiVersion: v1, kind: Namespace, metadata: {name: pos, labels: {team: retail}}}
+    configmap:
+      manifest:
+        apiVersion: v1
+        kind: ConfigMap
+        metadata: {name: cilium-config, namespace: kube-system}
+        data: {enable-ipv6: "false"}
+    pod:
+      manifest:
+        apiVersion: v1
+        kind: Pod
+        metadata: {name: p1, namespace: pos}
+        spec:
+          nodeName: n1
+          serviceAccountName: api
+          hostNetwork: false
+          hostPID: false
+          hostIPC: false
+          securityContext: {runAsNonRoot: true}
+          priorityClassName: high
+          runtimeClassName: kata
+          tolerations: [{key: k, operator: Exists}]
+          nodeSelector: {role: edge}
+          containers:
+            - name: api
+              image: registry.example/api:1
+              imagePullPolicy: IfNotPresent
+              resources: {limits: {cpu: "1"}}
+              securityContext: {privileged: false}
+              ports: [{containerPort: 8080}]
+          initContainers:
+            - {name: init, image: "registry.example/init:1"}
+    deployment:
+      manifest:
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata: {name: api, namespace: pos}
+        spec:
+          replicas: 2
+          selector: {matchLabels: {app: api}}
+          strategy: {type: RollingUpdate}
+          minReadySeconds: 5
+          template:
+            metadata: {labels: {app: api}}
+            spec:
+              nodeName: n1
+              serviceAccountName: api
+              hostNetwork: false
+              hostPID: false
+              hostIPC: false
+              securityContext: {runAsNonRoot: true}
+              priorityClassName: high
+              runtimeClassName: kata
+              tolerations: [{key: k, operator: Exists}]
+              nodeSelector: {role: edge}
+              containers:
+                - name: api
+                  image: registry.example/api:1
+                  imagePullPolicy: IfNotPresent
+                  resources: {limits: {cpu: "1"}}
+                  securityContext: {privileged: false}
+                  ports: [{containerPort: 8080}]
+              initContainers:
+                - {name: init, image: "registry.example/init:1"}
+    statefulset:
+      manifest:
+        apiVersion: apps/v1
+        kind: StatefulSet
+        metadata: {name: db, namespace: pos}
+        spec: {replicas: 1, serviceName: db, updateStrategy: {type: RollingUpdate}, template: {spec: {containers: [{name: db, image: "db:1"}]}}}
+    daemonset:
+      manifest:
+        apiVersion: apps/v1
+        kind: DaemonSet
+        metadata: {name: agent, namespace: pos}
+        spec: {updateStrategy: {type: OnDelete}, template: {spec: {containers: [{name: agent, image: "agent:1"}]}}}
+    storageclass:
+      manifest:
+        apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata: {name: fast}
+        provisioner: driver.longhorn.io
+        reclaimPolicy: Delete
+        volumeBindingMode: Immediate
+        allowVolumeExpansion: true
+        parameters: {numberOfReplicas: "2"}
+    csidriver:
+      manifest:
+        apiVersion: storage.k8s.io/v1
+        kind: CSIDriver
+        metadata: {name: driver.longhorn.io}
+        spec: {attachRequired: true, podInfoOnMount: true, volumeLifecycleModes: [Persistent], storageCapacity: false, fsGroupPolicy: File}
+    volume:
+      manifest:
+        apiVersion: longhorn.io/v1beta2
+        kind: Volume
+        metadata: {name: v1, namespace: longhorn-system}
+        spec: {size: "1073741824", numberOfReplicas: 2, frontend: blockdev, dataLocality: best-effort, accessMode: rwo}
+    replica:
+      manifest:
+        apiVersion: longhorn.io/v1beta2
+        kind: Replica
+        metadata: {name: r1, namespace: longhorn-system}
+        spec: {volumeName: v1, nodeID: n1, diskID: d1}
+    crd:
+      manifest:
+        apiVersion: apiextensions.k8s.io/v1
+        kind: CustomResourceDefinition
+        metadata: {name: widgets.example.com}
+        spec: {group: example.com, scope: Namespaced}
+    helmchart:
+      manifest:
+        apiVersion: helm.cattle.io/v1
+        kind: HelmChart
+        metadata: {name: traefik, namespace: kube-system}
+        spec: {chart: traefik, version: 30.0.0, repo: "https://traefik.github.io/charts", targetNamespace: traefik, bootstrap: false}
+    subscription:
+      manifest:
+        apiVersion: operators.coreos.com/v1alpha1
+        kind: Subscription
+        metadata: {name: etcd, namespace: operators}
+        spec: {channel: stable, name: etcd, source: operatorhubio, sourceNamespace: olm, startingCSV: etcd.v1, installPlanApproval: Manual}

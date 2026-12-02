@@ -179,15 +179,18 @@ func TestTickRestartsPodInStatus(t *testing.T) {
 		t.Fatalf("tick: %v", f)
 	}
 	var body struct {
-		RestartCount *float64 `json:"restartCount"`
-		Status       struct {
-			RestartCount float64 `json:"restartCount"`
+		Status struct {
+			RestartCount      *float64 `json:"restartCount"`
+			ContainerStatuses []struct {
+				RestartCount float64 `json:"restartCount"`
+			} `json:"containerStatuses"`
 		} `json:"status"`
 	}
 	if err := json.Unmarshal(ch[0].GetResource().GetJson(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.RestartCount != nil || body.Status.RestartCount != 1 {
-		t.Fatalf("restart count: top level %v, status %v", body.RestartCount, body.Status.RestartCount)
+	// As the cluster agent reports it (observe): per container.
+	if cs := body.Status.ContainerStatuses; body.Status.RestartCount != nil || len(cs) != 1 || cs[0].RestartCount != 1 {
+		t.Fatalf("restart count: status %v, containers %v", body.Status.RestartCount, cs)
 	}
 }
