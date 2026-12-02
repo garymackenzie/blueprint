@@ -29,8 +29,9 @@ type testRelay struct {
 	sendMu sync.Mutex
 	done   chan struct{} // the relay tunnel ended
 
-	mu   sync.Mutex
-	auth map[uint32]string // stream → identity the hub authenticated
+	mu    sync.Mutex
+	auth  map[uint32]string // stream → identity the hub authenticated
+	trust agentv1.RelayTrust
 }
 
 func (h *harness) tlsConfig(a *agent) *tls.Config {
@@ -72,9 +73,10 @@ func (h *harness) openRelay(ctx context.Context, a agent) (*testRelay, int, erro
 	if err != nil {
 		return nil, code, err
 	}
-	if r.ack = f.GetHelloAck(); r.ack == nil || r.ack.GetTrust() != agentv1.RelayTrust_RELAY_TRUST_BLIND {
-		return nil, code, errors.New("no blind RelayHelloAck")
+	if r.ack = f.GetHelloAck(); r.ack == nil {
+		return nil, code, errors.New("no RelayHelloAck")
 	}
+	r.trust = r.ack.GetTrust()
 	r.mux = relaymux.New(context.WithoutCancel(ctx), relaymux.Config{Send: r.send, Window: r.ack.GetInitialWindow(), Opener: true})
 	go func() {
 		defer close(r.done)
@@ -87,6 +89,12 @@ func (h *harness) openRelay(ctx context.Context, a agent) (*testRelay, int, erro
 			if a := f.GetAuthenticated(); a != nil {
 				r.mu.Lock()
 				r.auth[a.GetStreamId()] = identityKey(a.GetIdentity())
+				r.mu.Unlock()
+				continue
+			}
+			if tu := f.GetTrust(); tu != nil {
+				r.mu.Lock()
+				r.trust = tu.GetTrust()
 				r.mu.Unlock()
 				continue
 			}
@@ -176,6 +184,9 @@ func TestRelayedTunnel(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return h.gw.RelayTunnels() == 1 })
+	if r.ack.GetTrust() != agentv1.RelayTrust_RELAY_TRUST_BLIND {
+		t.Fatalf("relay granted %v without a trust policy", r.ack.GetTrust())
+	}
 	c, s, _, err := r.dialThrough(ctx, h, node)
 	if err != nil {
 		t.Fatal(err)

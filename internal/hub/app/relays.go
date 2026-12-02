@@ -39,6 +39,7 @@ type relayRecords interface {
 // relaySender is this replica's gateway, as the assigner needs it.
 type relaySender interface {
 	Send(ctx context.Context, id *agentv1.Identity, f *agentv1.Frame) error
+	SetRelayTrust(ctx context.Context, id *agentv1.Identity, trust agentv1.RelayTrust)
 }
 
 // relaySite is what this replica knows about one site's agents.
@@ -56,11 +57,16 @@ type relayAssigner struct {
 	// tells the other replicas a site's relay changed. Nil with one replica.
 	remoteUp func(ctx context.Context, id *agentv1.Identity) bool
 	announce func(fleet, site string) error
-	// shared is true when the store is shared by every replica.
-	shared bool
-	policy relays.Policy
-	log    *slog.Logger
-	now    func() time.Time
+	// shared is true when the store is shared by every replica; multi when
+	// there may be more than one replica (NATS).
+	shared, multi bool
+	// fleetTrust reads a fleet's relay trust mode (nil: always blind).
+	fleetTrust func(ctx context.Context, fleet string) (string, error)
+	trustMu    sync.Mutex
+	trustCache map[string]cachedTrust
+	policy     relays.Policy
+	log        *slog.Logger
+	now        func() time.Time
 
 	mu      sync.Mutex // serialises decisions, and guards the fields below
 	sites   map[string]*relaySite
@@ -179,8 +185,8 @@ func identityLabel(id *agentv1.Identity) string {
 }
 
 // siteRelayFrame is asg as a SiteRelay frame for agent to.
-func siteRelayFrame(asg relays.Assignment, to *agentv1.Identity) *agentv1.Frame {
-	sr := &agentv1.SiteRelay{Epoch: asg.Epoch, Trust: agentv1.RelayTrust_RELAY_TRUST_BLIND}
+func siteRelayFrame(asg relays.Assignment, to *agentv1.Identity, trust agentv1.RelayTrust) *agentv1.Frame {
+	sr := &agentv1.SiteRelay{Epoch: asg.Epoch, Trust: trust}
 	if asg.Relay != nil {
 		sr.Relay, sr.Addresses, sr.RelayMode = asg.Relay, slices.Clone(asg.Addresses), asg.Mode
 		sr.YouAreRelay = relays.Same(asg.Relay, to)
@@ -199,9 +205,13 @@ type notice struct {
 
 // send delivers n, each send bounded by policyTimeout.
 func (a *relayAssigner) send(ctx context.Context, n notice) {
+	trust := a.trustFor(ctx, n.asg)
+	if n.changed {
+		a.applyTrust(ctx, n.fleet, n.site, n.asg, trust)
+	}
 	if n.changed && a.records != nil {
 		rctx, cancel := context.WithTimeout(ctx, policyTimeout)
-		sr := store.SiteRelay{Relay: n.asg.Relay, Mode: n.asg.Mode, Trust: "blind", Epoch: n.asg.Epoch, Since: n.asg.Since, LostAt: n.asg.LostAt}
+		sr := store.SiteRelay{Relay: n.asg.Relay, Mode: n.asg.Mode, Trust: trustName(trust), Epoch: n.asg.Epoch, Since: n.asg.Since, LostAt: n.asg.LostAt}
 		if err := a.records.SetSiteRelay(rctx, n.fleet, n.site, sr); err != nil {
 			a.log.WarnContext(ctx, "recording the site relay", "fleet", n.fleet, "site", n.site, "err", err)
 		}
@@ -217,7 +227,7 @@ func (a *relayAssigner) send(ctx context.Context, n notice) {
 	}
 	for _, id := range n.to {
 		sctx, cancel := context.WithTimeout(ctx, policyTimeout)
-		if err := a.gw.Send(sctx, id, siteRelayFrame(n.asg, id)); err != nil {
+		if err := a.gw.Send(sctx, id, siteRelayFrame(n.asg, id, trust)); err != nil {
 			a.log.DebugContext(ctx, "sending an agent its site relay", "agent", store.AgentKey(id), "err", err)
 		}
 		cancel()
@@ -253,7 +263,10 @@ func (a *relayAssigner) recordPath(ctx context.Context, c gateway.Conn) {
 		return
 	}
 	path := store.PathDirect
-	if c.Via != nil {
+	switch {
+	case c.Vouched:
+		path = store.PathVouched
+	case c.Via != nil:
 		path = store.PathRelayed
 	}
 	ctx, cancel := context.WithTimeout(ctx, policyTimeout)
@@ -311,14 +324,15 @@ func (a *relayAssigner) announced(ctx context.Context, fleet, site string) {
 		}
 	}
 	a.mu.Unlock()
-	if len(to) == 0 {
-		return
+	if s == nil {
+		return // nothing of that site here
 	}
 	asg, _, err := a.store.Get(ctx, fleet, site)
 	if err != nil {
 		a.log.WarnContext(ctx, "reading an announced site relay", "fleet", fleet, "site", site, "err", err)
 		return
 	}
+	a.applyTrust(ctx, fleet, site, asg, a.trustFor(ctx, asg))
 	a.send(ctx, notice{asg: asg, to: to})
 }
 
@@ -342,13 +356,17 @@ func (a *relayAssigner) allowRelay(ctx context.Context, c gateway.Conn) error {
 func (a *relayAssigner) Run(ctx context.Context) error {
 	t := time.NewTicker(relaySweep)
 	defer t.Stop()
+	trust := time.NewTicker(trustTTL)
+	defer trust.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
+			a.sweep(ctx)
+		case <-trust.C: // picks up trust changes made on other replicas
+			a.refreshTrust(ctx, func(string) bool { return true })
 		}
-		a.sweep(ctx)
 	}
 }
 
@@ -409,6 +427,7 @@ func withRelays(cfg *gateway.Config, p relays.Policy, records relayRecords, log 
 	cfg.Events = relayEvents{Events: cfg.Events, assigner: a}
 	cfg.OnRelay = a.relayChanged
 	cfg.AllowRelay = a.allowRelay
+	cfg.RelayTrust = a.trustAtConnect
 	return a
 }
 

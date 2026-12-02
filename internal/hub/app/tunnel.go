@@ -188,6 +188,8 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 	gw := gateway.New(gcfg)
 	pusher.gw = gw
 	assigner.gw = gw
+	assigner.multi = bus != nil
+	assigner.fleetTrust = (&store.RelayTrust{Pool: pool}).Get
 	local.Tunnels = gw
 	var router agentmcp.Router = local
 	if bus != nil {
