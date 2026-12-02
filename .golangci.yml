@@ -73,6 +73,9 @@ linters:
             - "**/pkg/desired/**/*.go"
             - "**/internal/hub/drift/*.go"
             - "**/internal/hub/drift/**/*.go"
+            - "**/internal/hub/invariants/*.go"
+            - "**/internal/hub/invariants/**/*.go"
+            - "**/internal/hub/desiredstore/*.go"
             - "**/internal/hub/render/*.go"
             - "**/internal/hub/render/**/*.go"
           deny:

@@ -49,7 +49,7 @@ Every edge site runs **Blueprint Agents**. They keep a connection back to the **
 ```
                        ┌──────────────────────────── Blueprint Hub (internet-connected) ─────────────────────┐
   Operators ──UI/CLI──▶│ API (gRPC + REST)                                                                    │
-                       │  ├─ Desired-State Store   versioned layered docs (Git export)                        │
+                       │  ├─ Desired-State Store   versioned layered docs (opt-in Git sync)                   │
                        │  ├─ Observed-State Store  Postgres, split by cluster                                 │
                        │  ├─ Drift Engine          deterministic diff → DriftReport + fingerprint             │
                        │  ├─ Planner               model provider interface (Anthropic | OpenAI-compatible)   │
@@ -111,11 +111,13 @@ Both parts are built from **one Go codebase** into a single static binary with t
   - CNI and CSI config;
   - Operators (Helm charts and custom resources);
   - Workloads;
-  - **Invariants**, i.e. assertions such as "no privileged pods outside kube-system" or "BIOS Secure Boot enabled".
+  - **Invariants**, i.e. assertions such as "no privileged pods outside kube-system" or "BIOS Secure Boot enabled". They are built-in Go rules enabled and configured by name; each gives pass, fail or unknown with evidence and a severity, and missing data is never a pass ([ADR-0025](adr/0025-invariants-as-built-in-go-rules.md)).
 
   Groups pick their sites with label selectors on site labels. Every collection is a set of named entries; a more specific layer overrides by key, `ensure: absent` says something must not exist, `remove: true` stops managing an inherited entry, `locks:` stop lower layers changing a value, and two equally ranked groups that disagree are an error ([ADR-0020](adr/0020-desired-state-layers-and-merge.md)). Operators write YAML checked against a versioned JSON Schema generated from the Go types in `pkg/desired` ([ADR-0021](adr/0021-desired-state-authoring-format-and-schema.md)); examples are in `examples/desired/`. The policy labels `blueprint.io/approval` and `blueprint.io/maintenance-window` are carried on the layer files.
 
-  Layers are immutable revisions with author, message and parent. They can be exported to Git for backup or review; Git is never the way changes are delivered.
+  Groups pick their sites with label selectors on site labels. Every collection is a set of named entries; a more specific layer overrides by key, `ensure: absent` says something must not exist, `remove: true` stops managing an inherited entry, `locks:` stop lower layers changing a value, and two equally ranked groups that disagree are an error ([ADR-0020](adr/0020-desired-state-layers-and-merge.md)). Operators write YAML checked against a versioned JSON Schema generated from the Go types in `pkg/desired` ([ADR-0021](adr/0021-desired-state-authoring-format-and-schema.md)); examples are in `examples/desired/`. The policy labels `blueprint.io/approval` and `blueprint.io/maintenance-window` are carried on the layer files.
+
+  Layers are immutable revisions with author, message and parent ([ADR-0023](adr/0023-desired-state-revisions-and-git-sync.md)). The hub's API and `bp desired push` are the main way to change them. **Git is a second, opt-in path per fleet:** the hub can export each revision to a Git branch, import new commits from it through the same validation, or both. An imported change that sets `blueprint.io/approval: never` waits for an admin, and if Blueprint and Git both change before syncing, sync stops until an admin picks a side.
 - **Renderer:** merges the layers into one checklist per cluster (and per site for nodes without a cluster): the objects agents report, the fields to compare and how, and which file set each value. Node-level items apply to every node of the target; Helm charts are compared at release level (the helm-controller `HelmChart`) until chart templating arrives with the artifact cache (P5); values agents can't see are listed as not checked. Each checklist has a SHA-256 digest so unchanged targets are skipped ([ADR-0024](adr/0024-render-desired-state-into-comparable-items.md)).
 - **Drift Engine:** compares the rendered desired state with the observed state, layer by layer, and produces a `DriftReport` of `{layer, resource, path, expected, actual}` entries plus any failed invariants. It also produces a normalised **drift fingerprint** so the same drift on different clusters can be grouped.
 - **UI and CLI:**
@@ -189,6 +191,7 @@ After each layer converges, the hub re-checks the drift before planning the next
 
 - **Connections:** around 20k clusters means 100k+ agents. Node agents normally connect through an **elected relay** at each site (the cluster agent's leader, or a node agent when Kubernetes is down). They fall back to connecting directly to the hub. In normal running the hub holds about 20k connections.
   - The relay is **blind** by default: each agent's own mutual-TLS tunnel runs end to end inside the relay's connection, so a compromised relay can only drop traffic. A fleet can opt in to a **trusted** relay (cluster agents only), which checks each node's certificate and vouches for it, saving the hub a TLS session per agent (ADR-0019).
+  - Registration and certificate renewal go through the relay too, always blind, so a site where only the relay reaches the hub can enrol and renew (ADR-0022).
   - Agents find the relay from `BP_RELAY_ADDR`, from the hub (`SiteRelay`), or by mDNS; all are hints only. The hub picks each site's relay; the cluster agent's replicas elect a leader with a Kubernetes Lease.
 - **Hub:**
   - stateless gateway replicas behind an L4 load balancer, each agent sticking to one replica;
@@ -330,7 +333,7 @@ blueprint/
   internal/hub/{gateway,store,render,drift,planner,policy,rollout,change,artifacts,provision,audit}
   internal/hub/planner/providers/{anthropic,openaicompat}
   pkg/desired/                                 # layer model, validation and merge (shared)
-  policies/                                    # default Rego
+  policies/                                    # default Rego (policy engine, P3)
   deploy/{helm,images}
   web/   sim/   evals/
 ```

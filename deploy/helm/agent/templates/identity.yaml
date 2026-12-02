@@ -25,6 +25,17 @@ rules:
     resources: ["secrets"]
     resourceNames: [{{ .Values.identitySecret | quote }}]
     verbs: ["get", "patch"]
+  {{- if .Values.leaderElection.enabled }}
+  # Leader election (ADR-0019): its own Lease only. "create" can't be
+  # limited to a name, so the first replica can create any Lease here.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: [{{ .Values.leaderElection.leaseName | quote }}]
+    verbs: ["get", "update"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
