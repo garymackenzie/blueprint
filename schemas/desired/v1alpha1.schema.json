@@ -616,6 +616,15 @@
           "remove": {
             "type": "boolean"
           },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low"
+            ]
+          },
           "params": {
             "type": "object",
             "additionalProperties": true

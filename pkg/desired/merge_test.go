@@ -304,3 +304,26 @@ func TestMergeNamed(t *testing.T) {
 		t.Error("mergeNamed changed its input")
 	}
 }
+
+func TestResolveInvariants(t *testing.T) {
+	t.Parallel()
+	s := set(t, map[string]string{
+		"global.yaml": "kind: Global\nmetadata: {fleet: f}\ninvariants:\n" +
+			"  no-privileged-pods: {severity: medium, params: {exceptNamespaces: [a, b], other: 1}}\n  secure-boot-enabled: {}\n",
+		"site.yaml": "kind: Site\nmetadata: {fleet: f, name: s}\ninvariants:\n" +
+			"  no-privileged-pods: {severity: high, params: {exceptNamespaces: [c]}}\n  secure-boot-enabled: {remove: true}\n",
+	})
+	eff, probs := s.Resolve(Target{Site: "s"})
+	if probs.Err() != nil {
+		t.Fatalf("Resolve: %v", probs)
+	}
+	want := map[string]*Invariant{
+		"no-privileged-pods": {Severity: "high", Params: map[string]any{"exceptNamespaces": []any{"c"}, "other": float64(1)}},
+	}
+	if diff := cmp.Diff(want, eff.Spec.Invariants); diff != "" {
+		t.Errorf("invariants (-want +got):\n%s", diff)
+	}
+	if got := eff.Explain["invariants.no-privileged-pods.severity"].Scope; got != "Site s" {
+		t.Errorf("severity explained by %q", got)
+	}
+}

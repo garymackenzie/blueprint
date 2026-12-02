@@ -93,10 +93,9 @@ func (c *fakePacketConn) WriteToUDP(_ []byte, addr *net.UDPAddr) (int, error) {
 	return 0, nil
 }
 
-func TestResponderAnswersOnLinkAndRateLimits(t *testing.T) { //nolint:paralleltest // replaces onLink
-	saved := onLink
-	defer func() { onLink = saved }()
-	onLink = func(ip net.IP) bool { return ip.Equal(net.ParseIP("10.0.0.7")) }
+func TestResponderAnswersOnLinkAndRateLimits(t *testing.T) {
+	t.Parallel()
+	onLink := func(ip net.IP) bool { return ip.Equal(net.ParseIP("10.0.0.7")) }
 	near := &net.UDPAddr{IP: net.ParseIP("10.0.0.7"), Port: 5353}
 	far := &net.UDPAddr{IP: net.ParseIP("203.0.113.9"), Port: 5353}
 	c := &fakePacketConn{}
@@ -104,7 +103,7 @@ func TestResponderAnswersOnLinkAndRateLimits(t *testing.T) { //nolint:parallelte
 	for range answerRate + 5 {
 		c.in = append(c.in, fakePacket{mdnsQuery(2), near})
 	}
-	(&Responder{}).serve(t.Context(), c, mdnsAd)
+	(&Responder{onLink: onLink}).serve(t.Context(), c, mdnsAd)
 	if len(c.answers) != answerRate {
 		t.Fatalf("%d answers, want %d (none off-link, rate limited)", len(c.answers), answerRate)
 	}

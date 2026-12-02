@@ -83,7 +83,7 @@ func (s *TunnelSink) useRelay(a *Agent, c *tunnel.Client) (*simRelay, *relay.Pat
 		Claimed: a.Identity(), Reconnect: c.Reconnect, Log: s.Log,
 		ProbeInterval: s.RelayTimings.ProbeInterval, MinDirect: s.RelayTimings.MinDirect,
 	}
-	c.DialContext, c.OnSessionResult = path.DialContext, path.Report
+	c.DialTLS, c.OnSessionResult = path.DialTLS, path.Report
 	next := c.OnFrame
 	c.OnFrame = func(ctx context.Context, f *agentv1.Frame) {
 		if sr := f.GetSiteRelay(); sr != nil {

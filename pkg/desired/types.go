@@ -235,10 +235,13 @@ type Namespace struct {
 	Exclusive *bool `json:"exclusive,omitempty"`
 }
 
-// Invariant enables a named rule from the invariant library (#32).
+// Invariant enables a named rule from the invariant library (#32,
+// ADR-0025).
 type Invariant struct {
-	Remove bool           `json:"remove,omitempty"`
-	Params map[string]any `json:"params,omitempty"`
+	Remove bool `json:"remove,omitempty"`
+	// Severity overrides the rule's default severity (Severities).
+	Severity string         `json:"severity,omitempty"`
+	Params   map[string]any `json:"params,omitempty"`
 }
 
 // Layer is a drift layer. Values equal the agent protocol's Layer enum.
