@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -224,5 +225,55 @@ func TestRelayRecordsForTheUI(t *testing.T) {
 	}
 	if len(rec.sites) != 1 || !relays.Same(rec.sites[0].Relay, clusterID) || rec.sites[0].Trust != "blind" {
 		t.Fatalf("site relays %+v", rec.sites)
+	}
+}
+
+func TestRelayAssignmentAcrossReplicas(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	shared := &relays.MemoryStore{} // stands in for the NATS bucket
+	now := time.Unix(1_800_000_000, 0)
+	var remote atomic.Bool
+	var announced []string
+	newReplica := func(rec *relayRecorder) *relayAssigner {
+		a := newRelayAssigner(shared, rec, relays.Policy{Grace: 30 * time.Second}, slog.New(slog.DiscardHandler))
+		a.now = func() time.Time { return now }
+		a.remoteUp = func(context.Context, *agentv1.Identity) bool { return remote.Load() }
+		a.announce = func(fleet, site string) error { announced = append(announced, fleet+"/"+site); return nil }
+		a.shared = true
+		return a
+	}
+	recA, recB := &relayRecorder{}, &relayRecorder{}
+	a, b := newReplica(recA), newReplica(recB)
+	clusterID := &agentv1.Identity{Fleet: "f", Site: "s", Cluster: "c"}
+	nodeID := &agentv1.Identity{Fleet: "f", Site: "s", Cluster: "c", Node: "n"}
+	cluster := relayConn(clusterID, agentv1.AgentMode_AGENT_MODE_CLUSTER, now, true, "10.0.0.1:8444")
+
+	// Replica A holds the relay and decides; B holds a node agent.
+	a.agentConnected(ctx, cluster)
+	a.relayChanged(ctx, cluster, true)
+	if len(announced) != 1 || announced[0] != "f/s" {
+		t.Fatalf("announced %v", announced)
+	}
+	remote.Store(true)
+	b.agentConnected(ctx, relayConn(nodeID, agentv1.AgentMode_AGENT_MODE_NODE, now, false))
+	if sr := recB.of(nodeID); sr.GetRelay().GetCluster() != "c" {
+		t.Fatalf("node on B told %v", sr)
+	}
+	// B doesn't hold the relay but sees it connected elsewhere: no grace.
+	now = now.Add(time.Minute)
+	b.sweep(ctx)
+	b.agentDisconnected(ctx, relayConn(&agentv1.Identity{Fleet: "f", Site: "s", Node: "x"}, agentv1.AgentMode_AGENT_MODE_NODE, now, false))
+	if asg, _, _ := shared.Get(ctx, "f", "s"); !asg.LostAt.IsZero() {
+		t.Fatal("B started the grace period for a relay connected elsewhere")
+	}
+	// An announcement from another replica reaches B's agents.
+	recB.mu.Lock()
+	recB.last = nil
+	recB.mu.Unlock()
+	b.announced(ctx, "f", "s")
+	b.announced(ctx, "f", "elsewhere") // no agents here: nothing to do
+	if sr := recB.of(nodeID); sr.GetRelay().GetCluster() != "c" {
+		t.Fatalf("after announcement B's node told %v", sr)
 	}
 }

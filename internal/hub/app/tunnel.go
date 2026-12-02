@@ -214,6 +214,11 @@ func newTunnel(ctx context.Context, cfg config.Config, log *slog.Logger, authori
 			_ = raw.Close()
 			return nil, err
 		}
+		if err = shareRelays(ctx, assigner, bus); err != nil {
+			bus.Close()
+			_ = raw.Close()
+			return nil, err
+		}
 	}
 	mux := http.NewServeMux()
 	mux.Handle("GET "+gateway.Path, gw)
