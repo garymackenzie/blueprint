@@ -25,6 +25,7 @@ import (
 	"github.com/garymackenzie/blueprint/internal/hub/app"
 	"github.com/garymackenzie/blueprint/internal/hub/ca"
 	"github.com/garymackenzie/blueprint/internal/hub/config"
+	"github.com/garymackenzie/blueprint/internal/hub/natsbus/natstest"
 	hubstore "github.com/garymackenzie/blueprint/internal/hub/store"
 	"github.com/garymackenzie/blueprint/internal/sim"
 )
@@ -75,6 +76,7 @@ func startHub(t *testing.T, dbURL string, heartbeat time.Duration) (httpAddr, tu
 		t.Fatal(err)
 	}
 	tunnelAddr = freeAddr(t)
+	natsNS := natstest.Namespace(t, os.Getenv("BP_TEST_NATS_URL"), "scale")
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -83,7 +85,7 @@ func startHub(t *testing.T, dbURL string, heartbeat time.Duration) (httpAddr, tu
 			CA: ca.Config{Mode: ca.ModeLab, Dir: filepath.Join(t.TempDir(), "ca")}, AutoApprove: true, MaxOffline: time.Hour,
 			Tunnel: config.Tunnel{
 				Addr: tunnelAddr, Hostnames: []string{"127.0.0.1"}, Heartbeat: heartbeat, Revalidate: time.Minute,
-				NATSURL: os.Getenv("BP_TEST_NATS_URL"), ReplicaID: "scale-hub", NATSNamespace: "scale" + randHex(t),
+				NATSURL: os.Getenv("BP_TEST_NATS_URL"), ReplicaID: "scale-hub", NATSNamespace: natsNS,
 				IngestWorkers: 8, HistoryMonths: 1,
 			},
 		}, slog.New(slog.DiscardHandler), ln)
