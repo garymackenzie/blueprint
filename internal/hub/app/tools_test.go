@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
@@ -65,6 +66,10 @@ func TestToolCallerAdapter(t *testing.T) {
 		if _, err = bad.Tools(ctx, id); !errors.Is(err, tcase.want) {
 			t.Errorf("Tools error %v, want %v", err, tcase.want)
 		}
+	}
+	rpc := toolCaller{client: fakeAgentTools{err: fmt.Errorf("calling: %w", &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: `unknown tool "get_logs"`})}}
+	if res, err = rpc.Call(ctx, id, "get_logs", nil, time.Second); err != nil || !res.IsError || res.Text != `unknown tool "get_logs"` {
+		t.Fatalf("protocol error = %+v %v", res, err)
 	}
 	other := errors.New("boom")
 	if _, err = (toolCaller{client: fakeAgentTools{err: other}}).Call(ctx, id, "x", nil, time.Second); !errors.Is(err, other) {

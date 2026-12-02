@@ -160,3 +160,67 @@ func TestLoadTunnel(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadNATSAuth(t *testing.T) {
+	t.Parallel()
+	base := func(extra map[string]string) map[string]string {
+		m := map[string]string{"BP_DATABASE_URL": dbURL, "BP_NATS_URL": "tls://nats:4222"}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
+	}
+	tests := []struct {
+		name    string
+		args    []string
+		env     map[string]string
+		want    NATSAuth
+		wantErr string
+	}{
+		{name: "none", env: base(nil)},
+		{
+			name: "creds, CA and client certificate from the environment",
+			env: base(map[string]string{
+				"BP_NATS_CREDS": "/s/hub.creds", "BP_NATS_CA": "/t/ca.crt", "BP_NATS_CERT": "/t/tls.crt", "BP_NATS_KEY": "/t/tls.key",
+			}),
+			want: NATSAuth{Creds: "/s/hub.creds", CA: "/t/ca.crt", Cert: "/t/tls.crt", Key: "/t/tls.key"},
+		},
+		{
+			name: "nkey from a flag beats the environment",
+			args: []string{"--nats-nkey", "/f/hub.nk"},
+			env:  base(map[string]string{"BP_NATS_NKEY": "/e/hub.nk"}),
+			want: NATSAuth{NKey: "/f/hub.nk"},
+		},
+		{name: "a CA alone", env: base(map[string]string{"BP_NATS_CA": "/t/ca.crt"}), want: NATSAuth{CA: "/t/ca.crt"}},
+		{
+			name:    "creds and nkey",
+			env:     base(map[string]string{"BP_NATS_CREDS": "/s/hub.creds", "BP_NATS_NKEY": "/s/hub.nk"}),
+			wantErr: "not both",
+		},
+		{name: "certificate without key", env: base(map[string]string{"BP_NATS_CERT": "/t/tls.crt"}), wantErr: "together"},
+		{name: "key without certificate", env: base(map[string]string{"BP_NATS_KEY": "/t/tls.key"}), wantErr: "together"},
+		{
+			name:    "credentials without a NATS URL",
+			env:     map[string]string{"BP_DATABASE_URL": dbURL, "BP_NATS_CREDS": "/s/hub.creds"},
+			wantErr: "BP_NATS_URL",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c, err := Load(tt.args, env(tt.env))
+			if tt.wantErr != "" {
+				if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want ErrInvalid mentioning %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Tunnel.NATSAuth != tt.want {
+				t.Fatalf("NATSAuth = %+v, want %+v", c.Tunnel.NATSAuth, tt.want)
+			}
+		})
+	}
+}
