@@ -308,3 +308,26 @@ func (s *Service) Decide(ctx context.Context, fleet string, id ID, d Decision) (
 	}
 	return m, nil
 }
+
+// Log is the fleet's head chain, newest first (see Repo.Log).
+func (s *Service) Log(ctx context.Context, fleet string, before ID, limit int) ([]Meta, error) {
+	return s.Repo.Log(ctx, fleet, before, limit)
+}
+
+// Files are a revision's files, sorted by path.
+func (s *Service) Files(ctx context.Context, fleet string, id ID) ([]desired.SourceFile, error) {
+	if _, err := s.Repo.Meta(ctx, fleet, id); err != nil {
+		return nil, err
+	}
+	return s.Repo.Files(ctx, fleet, id)
+}
+
+// Pending lists the fleet's pending revisions (open only, or all).
+func (s *Service) Pending(ctx context.Context, fleet string, all bool) ([]Pending, error) {
+	return s.Repo.Pending(ctx, fleet, all)
+}
+
+// Audit is the fleet's audit trail, newest first.
+func (s *Service) Audit(ctx context.Context, fleet string, before int64, limit int) ([]AuditEntry, error) {
+	return s.Repo.Audit(ctx, fleet, before, limit)
+}

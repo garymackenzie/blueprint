@@ -186,6 +186,20 @@ type Decision struct {
 	By     Author
 }
 
+// AuditEntry is one row of the audit trail: a head move or a decision on
+// a pending revision.
+type AuditEntry struct {
+	ID          int64     `json:"id"`
+	At          time.Time `json:"at"`
+	Fleet       string    `json:"fleet"`
+	Action      string    `json:"action"`
+	From        ID        `json:"from,omitempty"`
+	To          ID        `json:"to"`
+	NeededAdmin bool      `json:"needed_admin,omitempty"`
+	ChangedBy   string    `json:"changed_by"`
+	TokenID     string    `json:"token_id,omitempty"`
+}
+
 // Repo stores revisions (Postgres in production, internal/hub/store).
 type Repo interface {
 	// Create stores r and, unless it is pending, moves the fleet's head
@@ -209,6 +223,9 @@ type Repo interface {
 	// moves the head from its parent by compare-and-set (*ConflictError).
 	// It returns ErrNotPending when there is no such open revision.
 	Decide(ctx context.Context, fleet string, id ID, d Decision) (Meta, error)
+	// Audit is the fleet's audit trail, newest first, before an entry ID
+	// (0: from the newest), at most limit.
+	Audit(ctx context.Context, fleet string, before int64, limit int) ([]AuditEntry, error)
 }
 
 // Targets lists what must render for a fleet: every site (Cluster empty,

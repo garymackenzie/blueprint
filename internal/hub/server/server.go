@@ -90,6 +90,9 @@ type Options struct {
 	// Policies keeps tool policies and delivers them (ADR-0016). Nil
 	// disables the routes.
 	Policies PolicyStore
+	// Desired keeps desired-state revisions (ADR-0023). Nil disables the
+	// routes.
+	Desired DesiredStore
 }
 
 type principalKey struct{}
@@ -146,6 +149,7 @@ func New(o Options) http.Handler {
 	registerSessionRoutes(o, route)
 	registerToolRoutes(o, route)
 	registerPolicyRoutes(o, route)
+	registerDesiredRoutes(o, route)
 	if o.UI != nil {
 		route("GET /", o.UI)
 	}

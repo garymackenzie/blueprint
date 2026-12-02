@@ -109,6 +109,17 @@ func TestHubPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait(ctx, t, policy, "policy change")
+	head := make(chan struct{}, 1)
+	if err = a.OnDesiredHead(func(context.Context, string, []byte) { head <- struct{}{} }); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.PublishDesiredHead("secure", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	wait(ctx, t, head, "desired-state head change")
 
 	// The state stream, its ingest consumer and the lag metric.
 	cctx, stopIngest := context.WithCancel(ctx)
