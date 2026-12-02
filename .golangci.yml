@@ -55,6 +55,8 @@ linters:
               desc: agents have no database; hub-only dependency
             - pkg: github.com/prometheus/client_golang
               desc: too heavy for the agent footprint budget; use hand-rolled exposition
+            - pkg: github.com/go-git/go-git
+              desc: Git sync of desired state is hub-only (ADR-0023)
             # ADR-0011: these link every typed Kubernetes API into the agent (+18 MB).
             - pkg: k8s.io/client-go/informers
               desc: build informers from tools/cache and the dynamic/metadata clients (ADR-0011)
