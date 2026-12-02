@@ -7,10 +7,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	hubstore "github.com/garymackenzie/blueprint/internal/hub/store"
 )
 
 // recoveryTarget is the chaos test's bound (ADR-0019 §6): every node agent
@@ -127,6 +130,54 @@ func TestRelayChaos(t *testing.T) {
 
 	cancel()
 	if err := <-done; err != nil {
+		t.Fatalf("sink: %v", err)
+	}
+}
+
+// TestTrustedRelayEndToEnd sets a fleet to trusted relays and checks that
+// the site's node agents end up vouched for by their cluster agent relay,
+// against a real hub.
+func TestTrustedRelayEndToEnd(t *testing.T) {
+	api, tunnelURL := startHub(t)
+	fleet := NewFleet(unique(t, "trust"), 1, 5)
+	pool, err := hubstore.Open(context.Background(), os.Getenv("BP_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err = (&hubstore.RelayTrust{Pool: pool}).Set(context.Background(), fleet.Name, hubstore.TrustTrusted, "test", ""); err != nil {
+		t.Fatal(err)
+	}
+	s := &TunnelSink{
+		HubURL: api, TunnelURL: tunnelURL, DevToken: "sim-token", MinBackoff: 50 * time.Millisecond,
+		Relay: true, RelayTimings: RelayTimings{ProbeInterval: 2 * time.Second, MinDirect: 5 * time.Second},
+	}
+	agents := NewRunner(fleet, s, Options{}).Agents()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx, agents, ready) }()
+	<-ready
+	if up := s.WaitConnected(ctx, time.Minute); up != len(agents) {
+		t.Fatalf("%d of %d agents connected", up, len(agents))
+	}
+	site := fleet.Sites[0].Name
+	vouched := func() int {
+		var n int
+		_ = pool.QueryRow(context.Background(), `SELECT count(*) FROM agent_state WHERE fleet_id = $1 AND site_id = $2 AND mode = 'node' AND path = 'vouched'`,
+			fleet.Name, site).Scan(&n)
+		return n
+	}
+	nodes := len(fleet.Sites[0].NodeNames)
+	took := eventually(t, "every node agent vouched for by the trusted relay", time.Minute, func() bool { return vouched() == nodes && s.Connected() == len(agents) })
+	t.Logf("%d node agents vouched for after %s", nodes, took.Round(time.Millisecond))
+	var trust string
+	if err = pool.QueryRow(context.Background(), `SELECT trust FROM site_relays WHERE fleet_id = $1 AND site_id = $2`, fleet.Name, site).Scan(&trust); err != nil || trust != "trusted" {
+		t.Fatalf("site relay trust %q %v", trust, err)
+	}
+	cancel()
+	if err = <-done; err != nil {
 		t.Fatalf("sink: %v", err)
 	}
 }
