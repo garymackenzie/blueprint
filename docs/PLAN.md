@@ -331,13 +331,8 @@ blueprint/
   internal/agent/cluster/{state,tools,ownership}
   internal/hub/{gateway,store,render,drift,planner,policy,rollout,change,artifacts,provision,audit}
   internal/hub/planner/providers/{anthropic,openaicompat}
-<<<<<<< HEAD
-  pkg/desired/                                 # layer model + renderer (shared)
-  policies/                                    # default Rego (policy engine, P3)
-=======
   pkg/desired/                                 # layer model, validation and merge (shared)
-  policies/                                    # default Rego
->>>>>>> origin/main
+  policies/                                    # default Rego (policy engine, P3)
   deploy/{helm,images}
   web/   sim/   evals/
 ```
