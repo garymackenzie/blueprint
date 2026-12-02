@@ -61,6 +61,12 @@ type Config struct {
 	MCPNeverAllowWrite bool
 	// Relay configures the site relay (ADR-0019).
 	Relay Relay
+	// LeaderElection makes the cluster agent's replicas elect one leader
+	// with the Lease LeaseName in PodNamespace (default: the pod's own);
+	// only the leader connects to the hub. PodName names this replica.
+	LeaderElection        bool
+	LeaseName             string
+	PodName, PodNamespace string
 	// HTTPAddr serves /healthz, /readyz and /metrics.
 	HTTPAddr  string
 	LogLevel  string
@@ -110,6 +116,7 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 	neverWrite := envOr("BP_MCP_NEVER_ALLOW_WRITE", "false")
 	fs.StringVar(&neverWrite, "mcp-never-allow-write", neverWrite, "keep read-write MCP tools off whatever the hub's tool policy says [BP_MCP_NEVER_ALLOW_WRITE]")
 	var interval string // node mode only
+	leader := "false"   // cluster mode only
 	fs.StringVar(&insecure, "allow-insecure-hub", insecure, "lab only: allow a plain http:// hub URL; the registration token travels unencrypted [BP_ALLOW_INSECURE_HUB]")
 	if mode == agentv1.AgentMode_AGENT_MODE_CLUSTER {
 		fs.StringVar(&c.IdentitySecret, "identity-secret", envOr("BP_IDENTITY_SECRET", "bp-agent-identity"), "Secret holding the agent's key and certificate [BP_IDENTITY_SECRET]")
@@ -118,6 +125,10 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 			return nil
 		})
 		c.WatchExclude = splitList(envOr("BP_WATCH_EXCLUDE", ""))
+		leader = envOr("BP_LEADER_ELECTION", "false")
+		fs.StringVar(&leader, "leader-election", leader, "elect one leader among the cluster agent's replicas with a Lease [BP_LEADER_ELECTION]")
+		fs.StringVar(&c.LeaseName, "lease-name", envOr("BP_LEASE_NAME", "bp-agent-relay"), "the leader election Lease [BP_LEASE_NAME]")
+		c.PodName, c.PodNamespace = getenv("BP_POD_NAME"), getenv("BP_POD_NAMESPACE")
 	}
 	if mode == agentv1.AgentMode_AGENT_MODE_NODE {
 		fs.StringVar(&c.StateDir, "state-dir", envOr("BP_STATE_DIR", "/var/lib/blueprint/identity"), "where the agent keeps its key and certificate [BP_STATE_DIR]")
@@ -149,7 +160,7 @@ func Load(mode agentv1.AgentMode, args []string, getenv func(string) string, hos
 	if c.MCPNeverAllowWrite, err = strconv.ParseBool(neverWrite); err != nil {
 		return Config{}, fmt.Errorf("%w: BP_MCP_NEVER_ALLOW_WRITE must be true or false, got %q", ErrInvalid, neverWrite)
 	}
-	if err = errors.Join(c.applyInventory(interval), c.applyRelay(relay)); err != nil {
+	if err = errors.Join(c.applyInventory(interval), c.applyRelay(relay), c.applyLeader(leader)); err != nil {
 		return Config{}, err
 	}
 

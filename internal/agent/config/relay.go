@@ -84,3 +84,11 @@ func (c *Config) applyRelay(r *relayRaw) error {
 	}
 	return nil
 }
+
+func (c *Config) applyLeader(raw string) error {
+	var err error
+	if c.LeaderElection, err = strconv.ParseBool(raw); err != nil {
+		return fmt.Errorf("%w: BP_LEADER_ELECTION must be true or false, got %q", ErrInvalid, raw)
+	}
+	return nil
+}

@@ -118,21 +118,16 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 
 	site := setupSiteRelay(cfg, mgr != nil, tun, log)
 
+	elector, err := leaderElector(cfg, mgr != nil, log)
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
 	g, gctx := errgroup.WithContext(ctx)
-	site.start(gctx, g)
 	if mgr != nil {
-		g.Go(func() error { return runIdentity(gctx, mgr, log) })
-		g.Go(func() error {
-			// The hub replaces its copy with the first snapshot: don't send
-			// one of a half-listed cluster or a half-read host.
-			switch {
-			case watcher != nil:
-				waitSynced(gctx, watcher.Synced, initialSyncTimeout, log)
-			case inventory != nil:
-				waitSynced(gctx, inventory.collected, initialSyncTimeout, log)
-			}
-			return tun.Run(gctx)
-		})
+		// With leader election only the leader connects (ADR-0019 §4).
+		hub := hubConnection(mgr, tun, site, watcher, inventory, log)
+		g.Go(func() error { return elector.run(gctx, hub) })
 	}
 	if watcher != nil {
 		g.Go(func() error { return watcher.Run(gctx) })
@@ -163,6 +158,28 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		return nil
 	})
 	return g.Wait()
+}
+
+// hubConnection runs the agent's connection to the hub: identity, tunnel
+// and site relay.
+func hubConnection(mgr *identity.Manager, tun *tunnel.Client, site *siteRelay, watcher *k8s.Watcher, inventory *nodeInventory, log *slog.Logger) func(context.Context) error {
+	return func(ctx context.Context) error {
+		g, gctx := errgroup.WithContext(ctx)
+		site.start(gctx, g)
+		g.Go(func() error { return runIdentity(gctx, mgr, log) })
+		g.Go(func() error {
+			// The hub replaces its copy with the first snapshot: don't send
+			// one of a half-listed cluster or a half-read host.
+			switch {
+			case watcher != nil:
+				waitSynced(gctx, watcher.Synced, initialSyncTimeout, log)
+			case inventory != nil:
+				waitSynced(gctx, inventory.collected, initialSyncTimeout, log)
+			}
+			return tun.Run(gctx)
+		})
+		return g.Wait()
+	}
 }
 
 // identityManager returns the identity manager for a node agent with a hub, or
