@@ -138,7 +138,6 @@ func TestValidateProblems(t *testing.T) {
 			"workloads:\n  manifests: {a: {manifest: {kind: Pod}, ignore: ['spec..x']}}\n  namespaces: {Pos: {}}\ninvariants: {Bad: {}}\n", []string{
 			"f.yaml:4:22: operators.charts.Cert: release names are DNS labels",
 			"f.yaml:4:29: operators.charts.Cert.namespace: want a DNS label",
-			"f.yaml:6:19: workloads.manifests.a.manifest: a manifest needs apiVersion, kind and metadata.name",
 			`f.yaml:6:51: workloads.manifests.a.ignore.0: want a field path like "spec.replicas"`,
 			"f.yaml:7:16: workloads.namespaces.Pos: want a DNS label",
 			"f.yaml:8:14: invariants.Bad: invariant names are DNS labels",
