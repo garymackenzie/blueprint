@@ -387,6 +387,26 @@ func TestRenewalEndsBackoffEarly(t *testing.T) {
 	}
 }
 
+// TestReconnectEndsBackoffEarly: a reconnect request (the site relay is
+// back) doesn't wait out a backoff that grew while the hub was unreachable.
+func TestReconnectEndsBackoffEarly(t *testing.T) {
+	t.Parallel()
+	ca, _ := testCA(t)
+	c := &Client{Sleep: func(ctx context.Context, _ time.Duration) error { <-ctx.Done(); return ctx.Err() }}
+	c.SetCredentials(agentCreds(t, ca))
+	waited := make(chan error, 1)
+	go func() { waited <- c.wait(t.Context(), time.Hour) }()
+	c.Reconnect()
+	select {
+	case err := <-waited:
+		if err != nil {
+			t.Fatalf("wait: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reconnect did not end the backoff")
+	}
+}
+
 func TestHTTPSProxyRefused(t *testing.T) {
 	t.Parallel()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://hub.example:8443/v1/tunnel", nil)
@@ -639,5 +659,37 @@ func TestReconnectSessionResultsAndRelayHooks(t *testing.T) {
 	}
 	if !results[2].Established || results[2].HubClosed {
 		t.Fatalf("dropped connection reported as %+v", results[2])
+	}
+}
+
+func TestDialTLSHook(t *testing.T) {
+	t.Parallel()
+	ca, root := testCA(t)
+	g := newFakeGateway(t, ca, root)
+	var servers []string
+	c := &Client{
+		URL: strings.Replace(g.srv.URL, "https://", "wss://", 1) + "/v1/tunnel", RootCAs: g.roots,
+		DialTLS: func(ctx context.Context, network, addr string, hub *tls.Config) (net.Conn, error) {
+			servers = append(servers, hub.ServerName)
+			var d net.Dialer
+			raw, err := d.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			tc := tls.Client(raw, hub)
+			return tc, tc.HandshakeContext(ctx)
+		},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+	c.SetCredentials(agentCreds(t, ca))
+	waitFor(t, "connection over DialTLS", c.Connected)
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if len(servers) != 1 || servers[0] != "127.0.0.1" {
+		t.Fatalf("hub TLS server names %v", servers)
 	}
 }

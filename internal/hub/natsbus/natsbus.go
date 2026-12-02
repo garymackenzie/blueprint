@@ -98,6 +98,7 @@ type Bus struct {
 	bucket, eventsPrefix, toPrefix, stateStream, statePrefix, mcpPrefix, policySubject, desiredPrefix string
 	kv                                                                                                jetstream.KeyValue
 	replica                                                                                           string
+	namespace                                                                                         string // "" for the default names
 	routeTTL                                                                                          time.Duration
 	log                                                                                               *slog.Logger
 	gw                                                                                                Gateway
@@ -155,7 +156,7 @@ func Connect(ctx context.Context, url, replica string, log *slog.Logger, opts ..
 		return nil, fmt.Errorf("JetStream: %w", err)
 	}
 	b := &Bus{
-		nc: nc, js: js, replica: replica, routeTTL: cfg.routeTTL, log: log, subs: map[string]*agentSub{},
+		nc: nc, js: js, replica: replica, namespace: cfg.namespace, routeTTL: cfg.routeTTL, log: log, subs: map[string]*agentSub{},
 		bucket: Bucket, eventsPrefix: EventsPrefix, toPrefix: ToPrefix, stateStream: StateStream, statePrefix: StatePrefix,
 		mcpPrefix: MCPPrefix, policySubject: PolicySubject, desiredPrefix: DesiredPrefix,
 	}

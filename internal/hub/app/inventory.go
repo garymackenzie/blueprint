@@ -13,8 +13,21 @@ import (
 )
 
 // inventoryReader adapts store.Inventory to server.InventoryReader,
-// mapping the store's not-found to the server's.
-type inventoryReader struct{ *store.Inventory }
+// mapping the store's not-found to the server's. labelsChanged, when set,
+// hears each fleet whose site labels changed (desired state is rendered
+// again, #31).
+type inventoryReader struct {
+	*store.Inventory
+	labelsChanged func(ctx context.Context, fleet string)
+}
+
+func (r inventoryReader) SetSiteLabels(ctx context.Context, fleet, site string, labels map[string]string) (map[string]string, error) {
+	out, err := r.Inventory.SetSiteLabels(ctx, fleet, site, labels)
+	if err == nil && r.labelsChanged != nil {
+		r.labelsChanged(ctx, fleet)
+	}
+	return out, err
+}
 
 func notFound(err error) error {
 	if errors.Is(err, store.ErrSiteNotFound) {

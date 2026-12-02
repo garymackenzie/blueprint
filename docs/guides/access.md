@@ -34,6 +34,18 @@ bp tool-policy clear retail/lyon                       # back to the fleet's pol
 - `--allow-write` allows read-write tools. None exist yet: they arrive with change management, and even then every single write needs an approved, signed plan. Allowing them is logged as a warning, and every policy change is kept in a history.
 - **Site lock.** A site can refuse read-write tools whatever the hub says, by setting `BP_MCP_NEVER_ALLOW_WRITE=true` on its agents (or `mcp.neverAllowWrite=true` in the Helm chart). `bp tool-policy get` shows when a site has the lock.
 
+## Choose how site relays work
+
+At each site one agent relays the others' connections to the hub ([ADR-0019](../adr/0019-site-relay.md)). By default the relay is **blind**: every machine keeps its own end-to-end encrypted, authenticated connection inside it, and a hacked relay can only drop traffic. A fleet admin can make a fleet's relays **trusted** instead: the cluster agent checks each machine's certificate and speaks for it, which saves the hub memory and CPU per machine, but a hacked cluster agent could then pretend to be any machine at its site.
+
+```bash
+bp relay-trust get retail              # blind (the default) or trusted, and who changed it when
+bp relay-trust set retail trusted      # admin of the fleet; every change is recorded
+bp relay-trust set retail blind
+```
+
+Only a cluster agent can be a trusted relay: while a node agent relays (Kubernetes is down) the site is blind. The hub still refuses banned machines, and signed write instructions are still checked by the machine they are for. The web UI shows each site's mode, and marks machines a relay vouched for. With several hub replicas, trusted mode needs NATS (the hub refuses it otherwise).
+
 ## Get the first admin token
 
 The first admin token is made on the hub itself, because nobody can sign in yet.

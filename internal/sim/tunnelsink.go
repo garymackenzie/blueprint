@@ -24,6 +24,7 @@ import (
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/identity"
+	"github.com/garymackenzie/blueprint/internal/agent/relay"
 	"github.com/garymackenzie/blueprint/internal/agent/tools"
 	"github.com/garymackenzie/blueprint/internal/agent/tunnel"
 )
@@ -57,12 +58,27 @@ type TunnelSink struct {
 	MinBackoff time.Duration
 	// ChunkSize is resources per snapshot chunk (default 100).
 	ChunkSize int
-	Log       *slog.Logger
+	// Relay runs a site relay in each simulated cluster agent and sends the
+	// site's node agents through it (ADR-0019); RelayTimings shortens the
+	// path's probe and minimum-direct times for tests.
+	Relay        bool
+	RelayTimings RelayTimings
+	// RegisterThroughRelay, with Relay, sends registration and renewal the
+	// way a real agent does: through the relay path (ADR-0022). It needs an
+	// https HubURL. NoDirect refuses node agents' direct dials to the hub's
+	// API and gateway, as at a site where only the relay reaches the hub.
+	RegisterThroughRelay bool
+	NoDirect             bool
+	Log                  *slog.Logger
 
 	mu      sync.Mutex
 	clients map[string]*tunnel.Client // by simulated identity key
+	relays  map[string]*simRelay      // by site, with Relay
+	paths   map[string]*relay.Path    // by simulated identity key, with Relay
 	dropped atomic.Uint64
 	sent    atomic.Uint64
+	blocked atomic.Uint64 // direct dials refused (NoDirect)
+	renew   chan struct{} // closed by RenewNow
 }
 
 func simKey(id *agentv1.Identity) string {
@@ -101,6 +117,7 @@ func (s *TunnelSink) Run(ctx context.Context, agents []*Agent, ready chan<- stru
 	// answers the hub's MCP calls) are built before anything starts, so a
 	// failure here leaves nothing running.
 	servers := make([]*tools.Server, len(agents))
+	relays, paths := map[string]*simRelay{}, map[string]*relay.Path{}
 	for i, a := range agents {
 		c := &tunnel.Client{
 			URL: s.TunnelURL, RootCAs: roots, Version: "bp-sim", Log: s.Log, MinBackoff: s.MinBackoff,
@@ -120,16 +137,34 @@ func (s *TunnelSink) Run(ctx context.Context, agents []*Agent, ready chan<- stru
 		c.OnSessionEnd = ts.Reset
 		c.Capabilities = ts.Capabilities()
 		servers[i] = ts
+		if s.Relay {
+			r, p := s.useRelay(a, c)
+			paths[simKey(a.Identity())] = p
+			if r != nil {
+				relays[a.Identity().GetSite()] = r
+			}
+		}
 	}
+	hubs, err := s.registrationHubs(hub, agents, paths)
+	if err != nil {
+		return err
+	}
+	defer startRelays(gctx, g, relays, paths)()
 	for i, a := range agents {
 		c, ts := clients[simKey(a.Identity())], servers[i]
 		g.Go(func() error { return ts.Run(gctx) })
 		m := &identity.Manager{
-			Store: s.store(a), Hub: hub, Mode: a.Mode(), Token: tokens[a.Identity().GetSite()],
+			Store: s.store(a), Hub: hubs[i], Mode: a.Mode(), Token: tokens[a.Identity().GetSite()],
 			Facts: simFacts(a), Log: s.Log, Backoff: identity.Backoff{Min: time.Second, Max: 10 * time.Second},
 			OnIdentity: func(st identity.State) { c.SetCredentials(credentials(st, len(s.HubCA) > 0)) },
+			Sleep:      s.sleep,
 		}
-		g.Go(func() error { return c.Run(gctx) })
+		g.Go(func() error {
+			if r := relays[a.Identity().GetSite()]; r != nil && a.Mode() == agentv1.AgentMode_AGENT_MODE_CLUSTER {
+				waitListening(gctx, r) // its Hello reports the relay's address
+			}
+			return c.Run(gctx)
+		})
 		g.Go(func() error {
 			// Run only returns early on an unrecoverable error (e.g. a held
 			// re-registration): that agent stops, the rest of the fleet runs on.
@@ -141,7 +176,7 @@ func (s *TunnelSink) Run(ctx context.Context, agents []*Agent, ready chan<- stru
 		})
 	}
 	s.mu.Lock()
-	s.clients = clients
+	s.clients, s.relays, s.paths = clients, relays, paths
 	s.mu.Unlock()
 	close(ready)
 	err = g.Wait()

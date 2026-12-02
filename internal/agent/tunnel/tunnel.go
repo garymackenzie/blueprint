@@ -122,6 +122,10 @@ type Client struct {
 	// the hub still happens inside it), e.g. a stream through the site relay
 	// (ADR-0019). HTTPS_PROXY is not used then. Default: a TCP connection.
 	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	// DialTLS, if set, opens the connection and its TLS itself (taking
+	// precedence over DialContext): given the hub's TLS configuration, it
+	// may instead complete TLS with a trusted site relay (ADR-0019 §3).
+	DialTLS func(ctx context.Context, network, addr string, hub *tls.Config) (net.Conn, error)
 	// Sleep and Jitter are replaceable in tests.
 	Sleep  func(ctx context.Context, d time.Duration) error
 	Jitter func(max time.Duration) time.Duration
@@ -275,8 +279,10 @@ func (c *Client) Run(ctx context.Context) error {
 }
 
 // wait sleeps for the backoff, ending early if the certificate is renewed
-// (the gateway refuses the superseded key, so waiting longer is pointless).
-// It returns an error only when ctx ends.
+// (the gateway refuses the superseded key, so waiting longer is pointless)
+// or a reconnect is asked for (e.g. the site relay is back, and the backoff
+// grew while the hub was unreachable directly). It returns an error only
+// when ctx ends.
 func (c *Client) wait(ctx context.Context, d time.Duration) error {
 	wctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -285,6 +291,8 @@ func (c *Client) wait(ctx context.Context, d time.Duration) error {
 		defer close(done)
 		select {
 		case <-c.renewed:
+			cancel()
+		case <-c.reconnect:
 			cancel()
 		case <-wctx.Done():
 		}
@@ -323,8 +331,8 @@ func (c *Client) dial(ctx context.Context, heard *atomic.Int64) (*websocket.Conn
 	return DialHub(ctx, DialConfig{
 		URL: c.URL, Subprotocol: protocol.ID, RootCAs: roots, Compression: websocket.CompressionNoContextTakeover,
 		Certificate: func() *tls.Certificate { cr := c.credentials(); return &cr.Certificate },
-		DialContext: c.DialContext,
-		OnPing:      func() { heard.Store(time.Now().UnixNano()) },
+		DialContext: c.DialContext, DialTLS: c.DialTLS,
+		OnPing: func() { heard.Store(time.Now().UnixNano()) },
 	})
 }
 
@@ -341,6 +349,9 @@ type DialConfig struct {
 	Compression websocket.CompressionMode
 	// DialContext, if set, opens the underlying connection (no proxy then).
 	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	// DialTLS, if set, opens the connection with its TLS, given the hub's
+	// TLS configuration (its ServerName set from the address).
+	DialTLS func(ctx context.Context, network, addr string, hub *tls.Config) (net.Conn, error)
 	// OnPing runs when the hub pings.
 	OnPing func()
 }
@@ -360,6 +371,14 @@ func DialHub(ctx context.Context, cfg DialConfig) (*websocket.Conn, error) {
 	tr := &http.Transport{Proxy: refuseHTTPS(http.ProxyFromEnvironment), TLSClientConfig: tlsCfg, ForceAttemptHTTP2: false}
 	if cfg.DialContext != nil {
 		tr.Proxy, tr.DialContext = nil, cfg.DialContext
+	}
+	if cfg.DialTLS != nil {
+		tr.Proxy = nil
+		tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			hub := tlsCfg.Clone()
+			hub.ServerName, _, _ = net.SplitHostPort(addr)
+			return cfg.DialTLS(ctx, network, addr, hub)
+		}
 	}
 	defer tr.CloseIdleConnections()
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
