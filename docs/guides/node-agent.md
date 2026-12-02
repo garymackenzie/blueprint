@@ -186,6 +186,17 @@ All go in `/etc/blueprint/agent.env`:
 | `BP_BMC_ENDPOINT` | from SMBIOS | The BMC's Redfish address, if the server's SMBIOS table is wrong, e.g. `https://169.254.1.1` |
 | `BP_BMC_CA_FILE`, `BP_BMC_TLS_PIN` | | Verify the BMC's certificate against a CA, or its public key's SHA-256; required for an endpoint outside the Host Interface |
 | `BP_MCP_NEVER_ALLOW_WRITE` | `false` | Site lock: keep read-write tools off whatever the hub's tool policy says ([ADR-0016](../adr/0016-mcp-tools-over-the-tunnel.md)) |
+| `BP_RELAY_MODE` | `auto` | `auto`: reach the hub through the site relay when there is one; `direct`: always connect to the hub ([ADR-0019](../adr/0019-site-relay.md)) |
+| `BP_RELAY_ADDR` | | Relay addresses (`host:port`, comma-separated), tried before the one the hub names |
+| `BP_RELAY_ELIGIBLE` | `true` | This machine may become the site's relay (it listens only while the hub has made it the relay) |
+| `BP_RELAY_LISTEN` | `:8444` | The relay's LAN port, while this machine is the relay |
+| `BP_RELAY_ADVERTISE` | this host's addresses | What the hub tells other machines to dial for this relay |
+| `BP_RELAY_MAX_STREAMS` | `64` | The most machines this relay carries |
+| `BP_RELAY_PROBE_INTERVAL` | `1m` | How often a machine that fell back to the hub checks whether the relay is back |
+
+## Site relay
+
+At a site with many machines, one agent (normally the cluster agent) relays the others' connections, so the hub holds about one connection per site ([ADR-0019](../adr/0019-site-relay.md)). Each machine's own encrypted connection runs end to end inside it: the relay can't read or change it. A machine uses the relay from `BP_RELAY_ADDR` or the one the hub names; if the relay stops answering it connects to the hub directly within about a minute, and comes back once the relay has answered two checks in a row (after at least two minutes). Allow TCP 8444 between machines at a site.
 
 ## Footprint
 

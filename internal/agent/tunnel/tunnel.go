@@ -49,6 +49,8 @@ var ErrNotConnected = errors.New("tunnel not connected")
 // errRenewed ends a connection so the agent reconnects with its new certificate.
 var (
 	errRenewed = errors.New("certificate renewed: reconnecting")
+	// errReconnect ends a connection because Reconnect asked for a new one.
+	errReconnect = errors.New("reconnecting on request")
 	// errHubSilent: nothing (frame or ping) heard from the hub for
 	// silentAfter heartbeat intervals, so the connection is presumed dead.
 	errHubSilent = errors.New("nothing heard from the hub: connection presumed dead")
@@ -100,6 +102,15 @@ type Client struct {
 	OnSessionEnd func()
 	// Capabilities are reported in Hello, e.g. "mcp".
 	Capabilities []string
+	// RelayAddresses, if set, is reported in Hello: where node agents can
+	// reach this agent's relay (ADR-0019).
+	RelayAddresses func() []string
+	// OnCredentials, if set, also receives every certificate given to
+	// SetCredentials (e.g. for the site relay, which uses the same one).
+	OnCredentials func(Credentials)
+	// OnSessionResult, if set, is told how each connection attempt ended
+	// (the site relay's path choice uses it).
+	OnSessionResult func(SessionResult)
 	// State is reported in heartbeats and sent as a snapshot whenever the
 	// hub asks (HelloAck.snapshot_required, ResyncRequest). Default
 	// EmptyState.
@@ -115,12 +126,13 @@ type Client struct {
 	Sleep  func(ctx context.Context, d time.Duration) error
 	Jitter func(max time.Duration) time.Duration
 
-	mu      sync.Mutex
-	creds   *Credentials
-	have    chan struct{} // closed once credentials exist
-	renewed chan struct{}
-	conn    *conn
-	start   time.Time
+	mu        sync.Mutex
+	creds     *Credentials
+	have      chan struct{} // closed once credentials exist
+	renewed   chan struct{}
+	reconnect chan struct{}
+	conn      *conn
+	start     time.Time
 }
 
 type conn struct {
@@ -141,6 +153,7 @@ func (c *Client) init() {
 	if c.have == nil {
 		c.have = make(chan struct{})
 		c.renewed = make(chan struct{}, 1)
+		c.reconnect = make(chan struct{}, 1)
 		c.start = time.Now()
 	}
 	if c.MinBackoff <= 0 {
@@ -181,6 +194,9 @@ func (c *Client) SetCredentials(cr Credentials) {
 	first := c.creds == nil
 	c.creds = &cr
 	c.mu.Unlock()
+	if c.OnCredentials != nil {
+		c.OnCredentials(cr)
+	}
 	if first {
 		close(c.have)
 		return
@@ -195,6 +211,26 @@ func (c *Client) credentials() *Credentials {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.creds
+}
+
+// SessionResult is how one connection attempt ended.
+type SessionResult struct {
+	// Established is true once the hub answered Hello.
+	Established bool
+	// HubClosed is true when the hub ended the session with a close frame
+	// (shutdown, replacement), as opposed to the connection failing.
+	HubClosed bool
+	Err       error
+}
+
+// Reconnect ends the current connection, if any, and connects again at
+// once (e.g. to move back to the site relay).
+func (c *Client) Reconnect() {
+	c.init()
+	select {
+	case c.reconnect <- struct{}{}:
+	default:
+	}
 }
 
 // Connected reports whether the tunnel is up.
@@ -215,15 +251,18 @@ func (c *Client) Run(ctx context.Context) error {
 	attempt := 0
 	for {
 		began := time.Now()
-		err := c.session(ctx)
+		established, err := c.session(ctx)
 		if ctx.Err() != nil {
 			return nil //nolint:nilerr // stopping: the session ended because ctx was cancelled
+		}
+		if c.OnSessionResult != nil {
+			c.OnSessionResult(SessionResult{Established: established, HubClosed: websocket.CloseStatus(err) != -1, Err: err})
 		}
 		if time.Since(began) > c.MaxBackoff { // a long, healthy session resets the backoff
 			attempt = 0
 		}
 		delay := c.backoff(attempt)
-		if errors.Is(err, errRenewed) {
+		if errors.Is(err, errRenewed) || errors.Is(err, errReconnect) {
 			delay = 0
 		} else {
 			attempt++
@@ -352,35 +391,41 @@ func DialHub(ctx context.Context, cfg DialConfig) (*websocket.Conn, error) {
 	return ws, nil
 }
 
-// session runs one connection: dial, handshake, heartbeats and reads.
-func (c *Client) session(ctx context.Context) error {
-	select { // a renewal signalled before this dial is already covered by it
+// session runs one connection: dial, handshake, heartbeats and reads. It
+// reports whether the hub answered Hello.
+func (c *Client) session(ctx context.Context) (bool, error) {
+	select { // a renewal or reconnect signalled before this dial is covered by it
 	case <-c.renewed:
+	default:
+	}
+	select {
+	case <-c.reconnect:
 	default:
 	}
 	cr := c.credentials()
 	var heard atomic.Int64
 	ws, err := c.dial(ctx, &heard)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = ws.CloseNow() }()
 	ws.SetReadLimit(4 << 20)
 	cn := &conn{ws: ws, id: cr.Identity}
 	if err = cn.send(ctx, &agentv1.Frame{Body: &agentv1.Frame_Hello{Hello: &agentv1.Hello{
 		Mode: cr.Mode, AgentVersion: c.Version, ProtocolVersions: protocol.Supported(), Capabilities: c.Capabilities,
+		RelayAddresses: c.relayAddresses(),
 	}}}); err != nil {
-		return err
+		return false, err
 	}
 	hctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	ack, err := read(hctx, ws)
 	cancel()
 	if err != nil {
-		return fmt.Errorf("waiting for HelloAck: %w", err)
+		return false, fmt.Errorf("waiting for HelloAck: %w", err)
 	}
 	ha := ack.GetHelloAck()
 	if ha == nil {
-		return errors.New("hub's first frame was not HelloAck")
+		return false, errors.New("hub's first frame was not HelloAck")
 	}
 	cn.session = ha.GetSessionId()
 	interval := ha.GetHeartbeatInterval().AsDuration()
@@ -410,7 +455,7 @@ func (c *Client) session(ctx context.Context) error {
 	sctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	go c.readLoop(sctx, stop, ws, &heard, resync)
-	return c.heartbeatLoop(ctx, sctx, ws, cn, interval, &heard, resync)
+	return true, c.heartbeatLoop(ctx, sctx, ws, cn, interval, &heard, resync)
 }
 
 // readLoop hands the hub's frames to OnFrame and notes snapshot requests
@@ -451,6 +496,10 @@ func (c *Client) heartbeatLoop(ctx, sctx context.Context, ws *websocket.Conn, cn
 			t.Stop()
 			_ = ws.Close(websocket.StatusNormalClosure, "certificate renewed")
 			return errRenewed
+		case <-c.reconnect:
+			t.Stop()
+			_ = ws.Close(websocket.StatusNormalClosure, "reconnecting")
+			return errReconnect
 		case <-resync:
 			t.Stop()
 			if err := c.sendSnapshot(sctx, cn); err != nil {
@@ -471,6 +520,13 @@ func (c *Client) heartbeatLoop(ctx, sctx context.Context, ws *websocket.Conn, cn
 			return err
 		}
 	}
+}
+
+func (c *Client) relayAddresses() []string {
+	if c.RelayAddresses == nil {
+		return nil
+	}
+	return c.RelayAddresses()
 }
 
 func (c *Client) state() StateSource {
