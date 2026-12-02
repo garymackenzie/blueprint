@@ -25,7 +25,7 @@ fleets:
   - fleet: retail
     url: https://git.example.com/ops/desired.git
     path: /fleets/retail/
-    direction: export
+    direction: both
     tokenFile: /etc/blueprint/git/token
   - fleet: lab
     url: http://gitea.lab:3000/lab/desired.git
@@ -38,7 +38,7 @@ fleets:
 		t.Fatal(err)
 	}
 	r, l := c.Fleets[0], c.Fleets[1]
-	if r.Branch != "main" || r.Path != "fleets/retail" || r.Username != "git" || r.Interval != time.Minute || r.Committer.Name != "Blueprint" || !r.Exports() || r.Imports() {
+	if r.Branch != "main" || r.Path != "fleets/retail" || r.Username != "git" || r.Interval != time.Minute || r.Committer.Name != "Blueprint" || !r.Exports() || !r.Imports() {
 		t.Errorf("defaults: %+v", r)
 	}
 	if l.Branch != "release/v1" || l.Interval != 30*time.Second || l.Committer.Email != "hub@lab" || !l.Exports() || l.Imports() {
@@ -53,18 +53,17 @@ func TestConfigRefuses(t *testing.T) {
 	t.Parallel()
 	ok := "  - fleet: retail\n    url: https://git.example.com/r.git\n    direction: export\n"
 	tests := map[string]string{
-		"must be a DNS label":              "  - fleet: Retail\n    url: https://g/r.git\n    direction: export\n",
-		"must not contain credentials":     "  - fleet: retail\n    url: https://user:tok@g/r.git\n    direction: export\n",
-		"https:// (or http://":             "  - fleet: retail\n    url: ssh://g/r.git\n    direction: export\n",
-		"url must be an https":             "  - fleet: retail\n    url: /srv/git/r.git\n    direction: export\n",
-		"query or fragment":                "  - fleet: retail\n    url: https://g/r.git?x=1\n    direction: export\n",
-		"not a valid branch":               "  - fleet: retail\n    url: https://g/r.git\n    branch: a..b\n    direction: export\n",
-		"plain, non-hidden":                "  - fleet: retail\n    url: https://g/r.git\n    path: a/../b\n    direction: export\n",
-		"direction must be":                "  - fleet: retail\n    url: https://g/r.git\n    direction: sideways\n",
-		"import from Git is not available": "  - fleet: retail\n    url: https://g/r.git\n    direction: both\n",
-		"interval must be at least":        "  - fleet: retail\n    url: https://g/r.git\n    direction: export\n    interval: 1s\n",
-		"configured twice":                 ok + ok,
-		"field nope not found":             ok + "    nope: 1\n",
+		"must be a DNS label":          "  - fleet: Retail\n    url: https://g/r.git\n    direction: export\n",
+		"must not contain credentials": "  - fleet: retail\n    url: https://user:tok@g/r.git\n    direction: export\n",
+		"https:// (or http://":         "  - fleet: retail\n    url: ssh://g/r.git\n    direction: export\n",
+		"url must be an https":         "  - fleet: retail\n    url: /srv/git/r.git\n    direction: export\n",
+		"query or fragment":            "  - fleet: retail\n    url: https://g/r.git?x=1\n    direction: export\n",
+		"not a valid branch":           "  - fleet: retail\n    url: https://g/r.git\n    branch: a..b\n    direction: export\n",
+		"plain, non-hidden":            "  - fleet: retail\n    url: https://g/r.git\n    path: a/../b\n    direction: export\n",
+		"direction must be":            "  - fleet: retail\n    url: https://g/r.git\n    direction: sideways\n",
+		"interval must be at least":    "  - fleet: retail\n    url: https://g/r.git\n    direction: export\n    interval: 1s\n",
+		"configured twice":             ok + ok,
+		"field nope not found":         ok + "    nope: 1\n",
 	}
 	for want, body := range tests {
 		_, err := LoadConfig(writeConfig(t, "fleets:\n"+body))

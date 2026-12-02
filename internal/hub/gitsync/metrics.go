@@ -66,3 +66,15 @@ func (m *Metrics) failed(fleet string) {
 		m.errors.WithLabelValues(fleet).Inc()
 	}
 }
+
+func (m *Metrics) imported(fleet string) {
+	if m != nil {
+		m.imports.WithLabelValues(fleet).Inc()
+	}
+}
+
+func (m *Metrics) importFailed(fleet string) {
+	if m != nil {
+		m.failures.WithLabelValues(fleet).Inc()
+	}
+}
