@@ -2,15 +2,19 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/agent/config"
+	"github.com/garymackenzie/blueprint/internal/agent/identity"
 	"github.com/garymackenzie/blueprint/internal/agent/tunnel"
+	"github.com/garymackenzie/blueprint/internal/pki"
 )
 
 func relayConfig(mode agentv1.AgentMode, eligible bool) config.Config {
@@ -37,7 +41,7 @@ func TestSiteRelaySetup(t *testing.T) {
 
 	tun := &tunnel.Client{URL: "wss://hub.example:8443/v1/tunnel", Capabilities: []string{"mcp"}}
 	r := setupSiteRelay(relayConfig(agentv1.AgentMode_AGENT_MODE_NODE, false), true, tun, log)
-	if r == nil || r.server != nil || slices.Contains(tun.Capabilities, "relay") || tun.DialContext == nil {
+	if r == nil || r.server != nil || slices.Contains(tun.Capabilities, "relay") || tun.DialTLS == nil {
 		t.Fatalf("ineligible node: relay %v, capabilities %v", r, tun.Capabilities)
 	}
 
@@ -118,5 +122,40 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// Registration dials through the site relay's path when the hub is https,
+// and never over plain http (ADR-0022).
+func TestRouteRegistration(t *testing.T) {
+	t.Parallel()
+	log := slog.New(slog.DiscardHandler)
+	routeRegistration(nil, nil, log) // no hub: nothing to route
+	for _, tt := range []struct {
+		hub    string
+		routed bool
+	}{{"https://127.0.0.1:1", true}, {"http://127.0.0.1:1", false}} {
+		tun := &tunnel.Client{URL: "wss://127.0.0.1:1/v1/tunnel"}
+		site := setupSiteRelay(relayConfig(agentv1.AgentMode_AGENT_MODE_NODE, false), true, tun, log)
+		var dials atomic.Int32
+		site.path.Dial = func(context.Context, string, string) (net.Conn, error) {
+			dials.Add(1)
+			return nil, errors.New("no route to the hub")
+		}
+		c, err := identity.NewClient(tt.hub, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		routeRegistration(&identity.Manager{Hub: c}, site, log)
+		key, err := pki.NewKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = c.Status(t.Context(), key); err == nil {
+			t.Fatalf("%s: reached a hub that isn't there", tt.hub)
+		}
+		if got := dials.Load() > 0; got != tt.routed {
+			t.Errorf("%s: dialled through the site relay's path = %v, want %v", tt.hub, got, tt.routed)
+		}
 	}
 }

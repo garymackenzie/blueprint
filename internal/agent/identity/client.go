@@ -39,6 +39,10 @@ var (
 	// (re-register the agent: clear its identity and give it a token) or
 	// someone is impersonating the hub.
 	ErrRootChanged = fmt.Errorf("%w: certificate chain no longer leads to the root this agent registered with; re-register the agent if the hub's CA was replaced", ErrHub)
+	// ErrMisdirected: the site relay that carried the request may not carry
+	// it (421: a token for another fleet or site, or an identity at another
+	// site, ADR-0022). Retry another way; never a reason to start over.
+	ErrMisdirected = fmt.Errorf("%w: the site relay can't carry this request", ErrHub)
 	// ErrInsecureHub: the hub URL isn't https (and not localhost).
 	ErrInsecureHub = errors.New("hub URL must use https (plain http is allowed only for localhost, or in a lab with BP_ALLOW_INSECURE_HUB=true)")
 )
@@ -48,6 +52,52 @@ type Client struct {
 	// Base is the hub address, e.g. https://hub.example.com.
 	Base string
 	HTTP *http.Client
+
+	route RouteDialer // set by UseRoute
+}
+
+// RouteDialer picks how registration requests reach the hub: through the
+// site relay or directly (relay.Path, ADR-0022). The client runs its own
+// HTTPS over the connection, so a relay carries it blind.
+type RouteDialer interface {
+	DialRegistration(ctx context.Context, network, addr string) (net.Conn, error)
+	// RegistrationUnreachable reports that a request on the last route failed
+	// below HTTP or was misdirected (421): the next dial tries another way.
+	RegistrationUnreachable()
+}
+
+// UseRoute makes the client dial through r, and reports whether it does.
+// Only for an https hub without an HTTP proxy: a relay must never carry
+// the token in clear text, and a proxy's CONNECT can't go through one.
+func (c *Client) UseRoute(r RouteDialer) bool {
+	tr, ok := c.HTTP.Transport.(*http.Transport)
+	if !ok || !strings.HasPrefix(c.Base, "https://") {
+		return false
+	}
+	if tr.Proxy != nil {
+		req, err := http.NewRequest(http.MethodPost, c.Base, http.NoBody) //nolint:noctx // only asks the proxy setting
+		if err != nil {
+			return false
+		}
+		if proxy, perr := tr.Proxy(req); perr != nil || proxy != nil {
+			return false
+		}
+	}
+	tr.DialContext = r.DialRegistration
+	c.route = r
+	return true
+}
+
+// unreachable tells the route a request failed on it and drops the idle
+// connection, so the next request dials again.
+func (c *Client) unreachable() {
+	if c.route == nil {
+		return
+	}
+	c.route.RegistrationUnreachable()
+	if tr, ok := c.HTTP.Transport.(*http.Transport); ok {
+		tr.CloseIdleConnections()
+	}
 }
 
 // NewClient builds a client. caPEM, if not empty, is the only root trusted
@@ -184,6 +234,7 @@ func (c *Client) post(ctx context.Context, path string, body, out any) error {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
+		c.unreachable()
 		return fmt.Errorf("%w: %w", ErrHub, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -209,6 +260,9 @@ func (c *Client) post(ctx context.Context, path string, body, out any) error {
 		sentinel = ErrRejected
 	case http.StatusConflict:
 		sentinel = ErrConflict
+	case http.StatusMisdirectedRequest:
+		sentinel = ErrMisdirected
+		c.unreachable()
 	}
 	return fmt.Errorf("%w: %s %d %s", sentinel, path, resp.StatusCode, e.Error)
 }

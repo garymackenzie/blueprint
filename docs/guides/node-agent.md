@@ -193,10 +193,14 @@ All go in `/etc/blueprint/agent.env`:
 | `BP_RELAY_ADVERTISE` | this host's addresses | What the hub tells other machines to dial for this relay |
 | `BP_RELAY_MAX_STREAMS` | `64` | The most machines this relay carries |
 | `BP_RELAY_PROBE_INTERVAL` | `1m` | How often a machine that fell back to the hub checks whether the relay is back |
+| `BP_RELAY_MDNS` | `true` | Find the relay by mDNS (`_bp-relay._tcp.local`) when none is configured or named by the hub, and announce this machine's relay while it is one; answers are only hints |
+| `BP_RELAY_TRUST` | `allow` | `never`: this machine is only ever carried end to end, never vouched for by a trusted relay (it then uses blind relays or connects directly) |
 
 ## Site relay
 
-At a site with many machines, one agent (normally the cluster agent) relays the others' connections, so the hub holds about one connection per site ([ADR-0019](../adr/0019-site-relay.md)). Each machine's own encrypted connection runs end to end inside it: the relay can't read or change it. A machine uses the relay from `BP_RELAY_ADDR` or the one the hub names; if the relay stops answering it connects to the hub directly within about a minute, and comes back once the relay has answered two checks in a row (after at least two minutes). Allow TCP 8444 between machines at a site.
+At a site with many machines, one agent (normally the cluster agent) relays the others' connections, so the hub holds about one connection per site ([ADR-0019](../adr/0019-site-relay.md)). Each machine's own encrypted connection runs end to end inside it: the relay can't read or change it. A machine uses the relay from `BP_RELAY_ADDR`, the one the hub names, or one it finds by mDNS; if the relay stops answering it connects to the hub directly within about a minute, and comes back once the relay has answered two checks in a row (after at least two minutes). Allow TCP 8444 between machines at a site.
+
+Registration and certificate renewal go the same way ([ADR-0022](../adr/0022-registration-through-the-site-relay.md)), so a machine at a site where only the relay reaches the hub can still join and renew. They stay encrypted end to end, even through a trusted relay: the relay can't read the registration token. A new machine finds the relay from `BP_RELAY_ADDR` or by mDNS, even before it knows its fleet; if the relay can't carry the request it tries the hub directly. Registration never goes through a relay over plain http (`BP_ALLOW_INSECURE_HUB`) or when an HTTP proxy is configured.
 
 ## Footprint
 

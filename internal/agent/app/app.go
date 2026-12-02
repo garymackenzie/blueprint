@@ -120,22 +120,18 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	}
 
 	site := setupSiteRelay(cfg, mgr != nil, tun, log)
+	routeRegistration(mgr, site, log)
 
+	elector, err := leaderElector(cfg, mgr != nil, log)
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
 	g, gctx := errgroup.WithContext(ctx)
-	site.start(gctx, g)
 	if mgr != nil {
-		g.Go(func() error { return runIdentity(gctx, mgr, log) })
-		g.Go(func() error {
-			// The hub replaces its copy with the first snapshot: don't send
-			// one of a half-listed cluster or a half-read host.
-			switch {
-			case watcher != nil:
-				waitSynced(gctx, watcher.Synced, initialSyncTimeout, log)
-			case inventory != nil:
-				waitSynced(gctx, inventory.collected, initialSyncTimeout, log)
-			}
-			return tun.Run(gctx)
-		})
+		// With leader election only the leader connects (ADR-0019 §4).
+		hub := hubConnection(mgr, tun, site, watcher, inventory, log)
+		g.Go(func() error { return elector.run(gctx, hub) })
 	}
 	if watcher != nil {
 		g.Go(func() error { return watcher.Run(gctx) })
@@ -171,6 +167,28 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		return nil
 	})
 	return g.Wait()
+}
+
+// hubConnection runs the agent's connection to the hub: identity, tunnel
+// and site relay.
+func hubConnection(mgr *identity.Manager, tun *tunnel.Client, site *siteRelay, watcher *k8s.Watcher, inventory *nodeInventory, log *slog.Logger) func(context.Context) error {
+	return func(ctx context.Context) error {
+		g, gctx := errgroup.WithContext(ctx)
+		site.start(gctx, g)
+		g.Go(func() error { return runIdentity(gctx, mgr, log) })
+		g.Go(func() error {
+			// The hub replaces its copy with the first snapshot: don't send
+			// one of a half-listed cluster or a half-read host.
+			switch {
+			case watcher != nil:
+				waitSynced(gctx, watcher.Synced, initialSyncTimeout, log)
+			case inventory != nil:
+				waitSynced(gctx, inventory.collected, initialSyncTimeout, log)
+			}
+			return tun.Run(gctx)
+		})
+		return g.Wait()
+	}
 }
 
 // identityManager returns the identity manager for a node agent with a hub, or
@@ -257,6 +275,18 @@ func identityManager(cfg config.Config, log *slog.Logger) (*identity.Manager, *t
 		},
 		Log: log,
 	}, tun, nil
+}
+
+// routeRegistration sends the agent's registration and renewal the way
+// its tunnel goes, through the site relay or directly (ADR-0022). Not over
+// plain http or through an HTTP proxy: the client refuses those routes.
+func routeRegistration(mgr *identity.Manager, site *siteRelay, log *slog.Logger) {
+	if mgr == nil || site == nil {
+		return
+	}
+	if c, ok := mgr.Hub.(*identity.Client); ok && !c.UseRoute(site.path) {
+		log.Info("registration goes directly to the hub, never through the site relay", "reason", "plain http or an HTTP proxy")
+	}
 }
 
 // identityRetry is how long to wait before retrying after an identity error.

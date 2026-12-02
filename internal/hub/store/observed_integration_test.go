@@ -269,6 +269,53 @@ func TestObservedHeartbeatsAndResync(t *testing.T) {
 	}
 }
 
+// TestObservedHeartbeatOvertakenByDelta is #149: ingest workers apply an
+// agent's frames out of order, so a heartbeat sent just before a delta can
+// be handled after it. That stale heartbeat must not cost a resync.
+func TestObservedHeartbeatOvertakenByDelta(t *testing.T) {
+	o, clk := migratedObserved(t)
+	ctx := context.Background()
+	a, b := pod("a", "1"), pod("b", "1")
+	hb := func(gen uint64, rs ...*agentv1.Resource) *agentv1.Heartbeat {
+		h := protocol.HashOf(rs)
+		return &agentv1.Heartbeat{Generation: gen, StateHash: h.Bytes()}
+	}
+	for _, ch := range snapshot("s1", 1, 10, a) {
+		must(o.AddSnapshotChunk(ctx, node, nodeM, ch))
+	}
+	synced := must(o.Agent(ctx, node)).LastFullSync
+
+	// The agent sends heartbeat(1), then delta 1->2; the delta is applied first.
+	if dec := must(o.ApplyDelta(ctx, node, nodeM, &agentv1.StateDelta{
+		BaseGeneration: 1, Generation: 2, Changes: []*agentv1.Change{upsert(b)},
+	})); dec != state.DeltaApply {
+		t.Fatalf("delta: %v", dec)
+	}
+	clk.add(time.Second)
+	if v := must(o.Heartbeat(ctx, node, nodeM, hb(1, a))); v.Resync {
+		t.Fatalf("stale heartbeat asked for a resync: %+v", v)
+	}
+	if st := must(o.Agent(ctx, node)); !st.ResyncRequestedAt.IsZero() || !st.LastFullSync.Equal(synced) {
+		t.Fatalf("stale heartbeat recorded a resync: %+v", st)
+	}
+
+	// The next heartbeat is in step: the wait ends.
+	clk.add(time.Second)
+	if v := must(o.Heartbeat(ctx, node, nodeM, hb(2, a, b))); v.Resync || !v.BehindSince.IsZero() {
+		t.Fatalf("in-step heartbeat: %+v", v)
+	}
+
+	// An agent that really stays behind is resynced after the grace period.
+	if v := must(o.Heartbeat(ctx, node, nodeM, hb(1, a))); v.Resync {
+		t.Fatalf("resync before the grace period: %+v", v)
+	}
+	clk.add(2 * time.Minute)
+	if v := must(o.Heartbeat(ctx, node, nodeM, hb(1, a))); !v.Resync || v.Reason != agentv1.ResyncRequest_REASON_GENERATION_GAP {
+		t.Fatalf("behind past the grace period: %+v", v)
+	}
+	checkState(t, o, node, 2, a, b)
+}
+
 func TestObservedConcurrentDeltasForOneAgent(t *testing.T) {
 	o, _ := migratedObserved(t)
 	ctx := context.Background()
