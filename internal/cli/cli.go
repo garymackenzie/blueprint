@@ -91,6 +91,16 @@ Desired-state revisions on the hub (ADR-0023):
          [--parent N] [--dry-run]             (operator; parent: what bp desired pull saved)
   bp desired pull --fleet F DIR             write a revision's files (default: the head)
          [--revision N]
+  bp desired log --fleet F [--limit 20]     the fleet's revisions, newest first [-o json]
+  bp desired show --fleet F [REV]           a revision: who, why, when, its files
+         [--file PATH] [-o json]              (--file prints one)
+  bp desired diff --fleet F [FROM [TO]]     what changed (default: the head and its parent)
+  bp desired diff DIR                       local files against the head
+  bp desired revert --fleet F REV [-m MSG]  a new revision with REV's files (operator)
+  bp desired pending --fleet F [--all]      revisions held for an admin (Git imports
+                                              that set approval: never)
+  bp desired apply-pending --fleet F REV    make a held revision the head (admin)
+  bp desired reject-pending --fleet F REV   refuse it (admin)
 
 Other:
   bp version
