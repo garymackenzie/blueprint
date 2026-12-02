@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../../../schemas/desired/v1alpha1.schema.json
+# One site's exception: a regulated store where every change asks first.
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Site
+metadata: {fleet: retail, name: site-0042}
+labels:
+  blueprint.io/approval: always
+os:
+  packages:
+    tcpdump: {version: ">= 4.99"} # added here only
+  sysctls:
+    vm.swappiness: {remove: true} # no longer managed at this site
+workloads:
+  manifests:
+    pos-api:
+      manifest:
+        spec:
+          template:
+            spec:
+              containers:
+                - {name: api, image: "registry.example/pos-api:4.3.0-rc1"} # merges by name
+      ignore: [spec.replicas] # an autoscaler owns the replica count here
+---
+# yaml-language-server: $schema=../../../../schemas/desired/v1alpha1.schema.json
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Cluster
+metadata: {fleet: retail, site: site-0042, name: edge-1}
+kubernetes:
+  version: v1.33.5+k3s1 # this cluster trials the next patch release
