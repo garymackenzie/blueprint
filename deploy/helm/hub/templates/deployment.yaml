@@ -118,6 +118,12 @@ spec:
               value: {{ .Values.tunnel.heartbeat | quote }}
             - name: BP_TUNNEL_REVALIDATE
               value: {{ .Values.tunnel.revalidate | quote }}
+            - name: BP_RELAY_MAX_REGISTRATION
+              value: {{ .Values.relay.maxRegistration | quote }}
+            {{- with include "hub.registrationUpstream" . }}
+            - name: BP_RELAY_REGISTRATION_UPSTREAM
+              value: {{ . | quote }}
+            {{- end }}
             {{- with .Values.tunnel.hostnames }}
             - name: BP_TUNNEL_HOSTNAMES
               value: {{ join "," . | quote }}

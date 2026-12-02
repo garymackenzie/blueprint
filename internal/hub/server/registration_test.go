@@ -26,6 +26,7 @@ type fakeRegistrar struct {
 	reg      registration.Registration
 	chain    []*x509.Certificate
 	gotReq   registration.RegisterRequest
+	gotRenew registration.RenewRequest
 	gotCSR   []byte
 	gotToken registration.Token
 	gotDesc  string
@@ -53,6 +54,7 @@ func (f *fakeRegistrar) Issue(_ context.Context, csr []byte) ([]*x509.Certificat
 
 func (f *fakeRegistrar) Renew(_ context.Context, req registration.RenewRequest) ([]*x509.Certificate, error) {
 	f.gotCSR = append(append([]byte{}, req.CSR...), req.Signature...)
+	f.gotRenew = req
 	return f.chain, f.err
 }
 
@@ -188,6 +190,7 @@ func TestRegistrationErrorMapping(t *testing.T) {
 		{registration.ErrRenewalProof, http.StatusForbidden, true},
 		{fmt.Errorf("%w: %w", registration.ErrRenewalProof, pki.ErrInvalidCSR), http.StatusForbidden, true},
 		{registration.ErrKeyReuse, http.StatusBadRequest, true},
+		{registration.ErrMisdirected, http.StatusMisdirectedRequest, true}, // never 403 (ADR-0022)
 		{registration.ErrNotApproved, http.StatusConflict, true},
 		{registration.ErrAlreadyIssued, http.StatusConflict, true},
 		{registration.ErrKeyRegistered, http.StatusConflict, true},

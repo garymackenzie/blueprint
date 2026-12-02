@@ -160,13 +160,37 @@ type Agent struct {
 	Syncing      bool        `json:"syncing"` // no complete snapshot yet, or a resync is pending
 	ResyncReason string      `json:"resync_reason,omitempty"`
 	Resources    int         `json:"resources"`
+	// Path is how the agent last reached the hub (ADR-0019): "direct",
+	// "relayed" (its own tunnel, end to end through a relay) or "vouched"
+	// (a trusted relay spoke for it); Via is that relay.
+	Path string    `json:"path,omitempty"`
+	Via  *AgentRef `json:"via,omitempty"`
+}
+
+// AgentRef names an agent at the same site.
+type AgentRef struct {
+	Cluster string `json:"cluster,omitempty"`
+	Node    string `json:"node,omitempty"`
+}
+
+// SiteRelay is a site's relay (ADR-0019).
+type SiteRelay struct {
+	Agent *AgentRef `json:"agent,omitempty"` // nil: no relay, agents connect directly
+	Mode  string    `json:"mode,omitempty"`
+	// Trust is the mode in effect: "blind" (the default, and always while a
+	// node agent is the relay) or "trusted".
+	Trust string    `json:"trust"`
+	Epoch uint64    `json:"epoch"`
+	Since time.Time `json:"since"`
+	Lost  bool      `json:"lost,omitempty"` // the relay is gone, in its grace period
 }
 
 // SiteDetail is a site with its agents ("agent_list": "agents" is the
 // site's counts).
 type SiteDetail struct {
 	Site
-	Agents []Agent `json:"agent_list"`
+	Agents []Agent    `json:"agent_list"`
+	Relay  *SiteRelay `json:"relay,omitempty"`
 }
 
 // ResourceQuery selects a page of an agent's resources.
