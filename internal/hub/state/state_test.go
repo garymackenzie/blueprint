@@ -60,7 +60,25 @@ func TestCheckHeartbeat(t *testing.T) {
 		{"hash differs", known, hb(5, other), true, agentv1.ResyncRequest_REASON_HASH_MISMATCH, time.Time{}},
 		{"malformed hash", known, &agentv1.Heartbeat{Generation: 5, StateHash: []byte{1}}, true, agentv1.ResyncRequest_REASON_HASH_MISMATCH, time.Time{}},
 		{"no state on the hub", Current{}, hb(5, h), true, agentv1.ResyncRequest_REASON_HUB_RESTART, time.Time{}},
-		{"agent went back", known, hb(2, h), true, agentv1.ResyncRequest_REASON_GENERATION_GAP, time.Time{}},
+		// Overtaken by a delta (#149): ingest workers apply frames out of
+		// order, so a heartbeat sent before the delta can land after it.
+		{"agent behind: wait", known, hb(4, other), false, none, now},
+		{
+			"agent behind, already waiting",
+			Current{Known: true, Generation: 5, Hash: h, BehindSince: now.Add(-time.Minute)},
+			hb(4, other), false, none, now.Add(-time.Minute),
+		},
+		{
+			"agent behind too long",
+			Current{Known: true, Generation: 5, Hash: h, BehindSince: now.Add(-2 * time.Minute)},
+			hb(2, h), true, agentv1.ResyncRequest_REASON_GENERATION_GAP, now.Add(-2 * time.Minute),
+		},
+		{
+			"in step again after a stale heartbeat",
+			Current{Known: true, Generation: 5, Hash: h, BehindSince: now.Add(-time.Minute)},
+			hb(5, h), false, none,
+			time.Time{},
+		},
 		{"agent ahead: wait", known, hb(7, h), false, none, now},
 		{
 			"agent ahead too long",
