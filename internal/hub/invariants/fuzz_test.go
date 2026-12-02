@@ -14,12 +14,16 @@ var fuzzKinds = [][2]string{
 	{nodeAPIVersion, "FirmwareStatus"},
 	{nodeAPIVersion, "BIOSSettings"},
 	{nodeAPIVersion, "FirmwareComponent"},
+	{nodeAPIVersion, "OSRelease"},
+	{nodeAPIVersion, "Kernel"},
 }
 
 // allParams enables every built-in rule with params that pass its
 // required checks.
 var allParams = map[string]map[string]any{
 	"images-from-allowed-registries": {"registries": []any{"registry.example"}},
+	"kernel-min-version":             {"minVersion": "6.4", "byOS": map[string]any{"sles": "6.12"}},
+	"os-release-allowed":             {"allowed": []any{"sles"}},
 }
 
 // FuzzRules feeds arbitrary bodies to every built-in rule: observed state
@@ -30,6 +34,7 @@ func FuzzRules(f *testing.F) {
 		`{}`, `[]`, `null`, `{"spec":{"containers":[{"name":"a","securityContext":{"privileged":true}}]}}`,
 		`{"spec":{"containers":[{"resources":{"limits":{"cpu":1}}}],"hostPID":"yes"}}`, `{"spec":{"containers":[null]}}`,
 		`{"state":"available","secureBoot":{"enabled":false},"status":{"health":"Critical"}}`,
+		`{"release":"6.4.0-1","rollback":null}`, `{"release":{"id":"sles","versionId":"16"},"rollback":{"possible":false}}`,
 	} {
 		f.Add(seed)
 	}

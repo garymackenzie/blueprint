@@ -285,6 +285,7 @@ func Builtin() *Library {
 func builtinRules() []Rule {
 	return []Rule{
 		secureBootEnabled(), firmwareComponentsHealthy(),
+		kernelMinVersion(), osReleaseAllowed(), osRollbackAvailable(),
 		noPrivilegedPods(), noHostNamespaces(), imagesFromAllowedRegistries(), containersHaveLimits(),
 	}
 }
