@@ -177,7 +177,7 @@ func TestDriftReportsDeleteGone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	n, err := d.DeleteGone(ctx, "retail")
+	n, err := d.DeleteGone(ctx)
 	if err != nil || n != 1 {
 		t.Fatalf("DeleteGone = %d, %v", n, err)
 	}
@@ -191,6 +191,61 @@ func TestDriftReportsDeleteGone(t *testing.T) {
 	if h, err := d.History(ctx, render.TargetID{Fleet: "retail", Site: "gone"}, time.Time{}, 10); err != nil || len(h) != 1 {
 		t.Errorf("gone's history = %v, %v", h, err)
 	}
+}
+
+func TestDriftReportsDueAndSweepLock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d, r := migratedDrift(t)
+	results := []render.Result{
+		okResult("fresh", "", `{"a":1}`), okResult("old", "", `{"a":1}`), okResult("rerendered", "", `{"a":1}`),
+		okResult("older-engine", "", `{"a":1}`), okResult("never", "edge", `{"a":1}`),
+	}
+	if _, err := r.Put(ctx, "retail", 1, results, true); err != nil {
+		t.Fatal(err)
+	}
+	digest := results[0].Digest
+	put := func(site string, at time.Time, change func(*drift.Report)) {
+		t.Helper()
+		rep := drift.Invalid(render.TargetID{Fleet: "retail", Site: site}, 1, digest)
+		if change != nil {
+			change(rep)
+		}
+		if _, err := d.Put(ctx, storedAt(rep, inputA, at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("fresh", driftT0, nil)
+	put("old", driftT0.Add(-time.Hour), nil)
+	put("rerendered", driftT0, func(rep *drift.Report) { rep.Render = renderedSum })
+	put("older-engine", driftT0, func(rep *drift.Report) { rep.Engine = drift.EngineVersion - 1 })
+	put("gone", driftT0, nil)
+
+	due, err := d.Due(ctx, drift.EngineVersion, driftT0.Add(-10*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sites []string
+	for _, id := range due {
+		sites = append(sites, id.Site+"/"+id.Cluster)
+	}
+	if diff := cmp.Diff([]string{"never/edge", "old/", "older-engine/", "rerendered/"}, sites); diff != "" {
+		t.Errorf("due (-want +got):\n%s", diff)
+	}
+
+	unlock, ok, err := d.LockSweep(ctx)
+	if err != nil || !ok {
+		t.Fatalf("LockSweep = %v, %v", ok, err)
+	}
+	if _, again, lErr := d.LockSweep(ctx); lErr != nil || again {
+		t.Fatalf("a second LockSweep while held = %v, %v", again, lErr)
+	}
+	unlock()
+	unlock2, ok, err := d.LockSweep(ctx)
+	if err != nil || !ok {
+		t.Fatalf("LockSweep after unlock = %v, %v", ok, err)
+	}
+	unlock2()
 }
 
 func TestDriftHistoryPartitions(t *testing.T) {

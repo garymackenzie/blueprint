@@ -64,15 +64,15 @@ accounts {
 }
 ```
 
-In short, the hub may publish and subscribe on `bp.agent.events.>`, `bp.agent.to.>`, `bp.mcp.reply.*`, `bp.policy.changed`, `bp.relay.changed`, `bp.desired.head.*` and `bp.inventory.changed.*`, publish agent state on `bp.state.>` and changed renders on `bp.render.>`, use the `agent-routes` and `site-relays` (ADR-0019) key-value buckets and the `AGENT_STATE` stream with its `ingest` consumer, and receive replies on `_INBOX_bphub.>`.
+In short, the hub may publish and subscribe on `bp.agent.events.>`, `bp.agent.to.>`, `bp.mcp.reply.*`, `bp.policy.changed`, `bp.relay.changed`, `bp.desired.head.*` and `bp.inventory.changed.*`, publish agent state on `bp.state.>`, publish and subscribe to changed renders on `bp.render.>`, publish drift checks on `bp.drift.work.>` and changed drift reports on `bp.drift.changed.>` (ADR-0026), use the `agent-routes` and `site-relays` (ADR-0019) key-value buckets, the `AGENT_STATE` stream with its `ingest` consumer and the `DRIFT_WORK` stream with its `drift` consumer, and receive replies on `_INBOX_bphub.>`.
 
-**With `BP_NATS_NAMESPACE`** (several hubs on one NATS server), the names change: `bp.` becomes `bp.ns.<namespace>.`, and `KV_agent-routes`, `$KV.agent-routes`, `KV_site-relays`, `$KV.site-relays` and `AGENT_STATE` get `-<namespace>` on the end. Copy the file and adjust it, or give each hub its own NATS account, which keeps them apart without namespaces.
+**With `BP_NATS_NAMESPACE`** (several hubs on one NATS server), the names change: `bp.` becomes `bp.ns.<namespace>.`, and `KV_agent-routes`, `$KV.agent-routes`, `KV_site-relays`, `$KV.site-relays`, `AGENT_STATE` and `DRIFT_WORK` get `-<namespace>` on the end. Copy the file and adjust it, or give each hub its own NATS account, which keeps them apart without namespaces.
 
 **With NATS accounts managed by `nsc`** (JWT mode), give the hub's user the same lists:
 
 ```bash
 nsc add user bp-hub \
-  --allow-pub 'bp.agent.events.>,bp.agent.to.>,bp.mcp.reply.*,bp.policy.changed,bp.relay.changed,bp.desired.head.*,bp.inventory.changed.*,bp.state.>,bp.render.>' \
+  --allow-pub 'bp.agent.events.>,bp.agent.to.>,bp.mcp.reply.*,bp.policy.changed,bp.relay.changed,bp.desired.head.*,bp.inventory.changed.*,bp.state.>,bp.render.>,bp.drift.work.>,bp.drift.changed.>' \
   --allow-pub '$KV.agent-routes.>,$JS.API.INFO,$JS.API.DIRECT.GET.KV_agent-routes.>' \
   --allow-pub '$JS.API.STREAM.INFO.KV_agent-routes,$JS.API.STREAM.CREATE.KV_agent-routes,$JS.API.STREAM.UPDATE.KV_agent-routes' \
   --allow-pub '$KV.site-relays.>,$JS.API.DIRECT.GET.KV_site-relays.>' \
@@ -80,7 +80,10 @@ nsc add user bp-hub \
   --allow-pub '$JS.API.STREAM.INFO.AGENT_STATE,$JS.API.STREAM.CREATE.AGENT_STATE,$JS.API.STREAM.UPDATE.AGENT_STATE' \
   --allow-pub '$JS.API.CONSUMER.CREATE.AGENT_STATE.ingest,$JS.API.CONSUMER.INFO.AGENT_STATE.ingest' \
   --allow-pub '$JS.API.CONSUMER.MSG.NEXT.AGENT_STATE.ingest,$JS.ACK.AGENT_STATE.ingest.>' \
-  --allow-sub 'bp.agent.events.>,bp.agent.to.>,bp.mcp.reply.*,bp.policy.changed,bp.relay.changed,bp.desired.head.*,bp.inventory.changed.*,_INBOX_bphub.>'
+  --allow-pub '$JS.API.STREAM.INFO.DRIFT_WORK,$JS.API.STREAM.CREATE.DRIFT_WORK,$JS.API.STREAM.UPDATE.DRIFT_WORK' \
+  --allow-pub '$JS.API.CONSUMER.CREATE.DRIFT_WORK.drift,$JS.API.CONSUMER.INFO.DRIFT_WORK.drift' \
+  --allow-pub '$JS.API.CONSUMER.MSG.NEXT.DRIFT_WORK.drift,$JS.ACK.DRIFT_WORK.drift.>' \
+  --allow-sub 'bp.agent.events.>,bp.agent.to.>,bp.mcp.reply.*,bp.policy.changed,bp.relay.changed,bp.desired.head.*,bp.inventory.changed.*,bp.render.>,_INBOX_bphub.>'
 nsc generate creds -n bp-hub > bp-hub.creds      # then BP_NATS_CREDS=bp-hub.creds
 ```
 

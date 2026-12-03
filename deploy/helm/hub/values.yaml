@@ -123,6 +123,16 @@ desiredGit:
   config: ""
   existingSecret: ""
 
+# Drift detection (ADR-0026): each target's rendered desired state compared
+# with what its agents report. Runs on replicas with the agent tunnel.
+drift:
+  # Checks run at once per replica.
+  workers: 4
+  # Least time between two checks of one target; a trigger sooner waits.
+  minInterval: 10s
+  # Months of drift report history to keep (1 to 120).
+  historyMonths: 3
+
 # Approve every registration automatically. Lab use only.
 autoApprove: false
 

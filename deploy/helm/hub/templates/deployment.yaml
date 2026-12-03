@@ -123,6 +123,12 @@ spec:
               value: {{ .Values.tunnel.revalidate | quote }}
             - name: BP_RELAY_MAX_REGISTRATION
               value: {{ .Values.relay.maxRegistration | quote }}
+            - name: BP_DRIFT_WORKERS
+              value: {{ .Values.drift.workers | quote }}
+            - name: BP_DRIFT_MIN_INTERVAL
+              value: {{ .Values.drift.minInterval | quote }}
+            - name: BP_DRIFT_HISTORY_MONTHS
+              value: {{ .Values.drift.historyMonths | quote }}
             {{- with include "hub.registrationUpstream" . }}
             - name: BP_RELAY_REGISTRATION_UPSTREAM
               value: {{ . | quote }}
