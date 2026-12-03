@@ -52,14 +52,15 @@ func podEvidence(obj Object, path, actual, expected string) Evidence {
 func eachPod(v View, except []string, check func(obj Object, p *podBody, o *Outcome)) Outcome {
 	o := Outcome{Empty: "no Pods reported"}
 	pods := objectsByAgent(v, "v1", "Pod")
+	var p podBody // one for every Pod: check gets its address, so it lives on the heap
 	for _, a := range syncedAgents(v, ModeCluster, &o) {
 		for _, obj := range pods[a.ID] {
 			if slices.Contains(except, obj.Namespace) {
 				o.Except()
 				continue
 			}
-			p, ok := decode[podBody](obj, &o)
-			if !ok {
+			var ok bool
+			if p, ok = decodePod(obj, &o); !ok {
 				continue
 			}
 			o.Check()
