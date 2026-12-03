@@ -213,19 +213,70 @@ func (d *DriftReports) HistoryReport(ctx context.Context, id render.TargetID, di
 	return s, nil
 }
 
-// DeleteGone deletes the current reports of fleet's targets that are no
-// longer rendered, and returns how many. Their history stays until
-// retention drops it.
-func (d *DriftReports) DeleteGone(ctx context.Context, fleet string) (int64, error) {
+// DeleteGone deletes the current reports of targets that are no longer
+// rendered, and returns how many. Their history stays until retention
+// drops it.
+func (d *DriftReports) DeleteGone(ctx context.Context) (int64, error) {
 	tag, err := d.Pool.Exec(ctx, `
 DELETE FROM drift_reports r
-WHERE r.fleet_id = $1
-  AND NOT EXISTS (SELECT 1 FROM rendered_targets t
-                  WHERE t.fleet_id = r.fleet_id AND t.site_id = r.site_id AND t.cluster_id = r.cluster_id)`, fleet)
+WHERE NOT EXISTS (SELECT 1 FROM rendered_targets t
+                  WHERE t.fleet_id = r.fleet_id AND t.site_id = r.site_id AND t.cluster_id = r.cluster_id)`)
 	if err != nil {
-		return 0, fmt.Errorf("deleting drift reports of %s's old targets: %w", fleet, err)
+		return 0, fmt.Errorf("deleting drift reports of old targets: %w", err)
 	}
 	return tag.RowsAffected(), nil
+}
+
+// Due lists the rendered targets the drift sweep should check: no report,
+// one from another engine version or of another render, or none computed
+// since checkedBefore (ADR-0026: this catches lost events and agents going
+// stale, which no event announces).
+func (d *DriftReports) Due(ctx context.Context, engine int, checkedBefore time.Time) ([]render.TargetID, error) {
+	rows, err := d.Pool.Query(ctx, `
+SELECT t.fleet_id, t.site_id, t.cluster_id FROM rendered_targets t
+LEFT JOIN drift_reports r ON r.fleet_id = t.fleet_id AND r.site_id = t.site_id AND r.cluster_id = t.cluster_id
+WHERE r.fleet_id IS NULL OR r.engine <> $1 OR r.render_digest <> t.digest OR r.computed_at < $2
+ORDER BY t.fleet_id, t.site_id, t.cluster_id`, engine, checkedBefore.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("listing targets due a drift check: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (render.TargetID, error) {
+		var id render.TargetID
+		return id, row.Scan(&id.Fleet, &id.Site, &id.Cluster)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing targets due a drift check: %w", err)
+	}
+	return ids, nil
+}
+
+// LockSweep takes the drift sweep's lock if no other replica holds it. It
+// is held on its own connection until unlock is called (or the connection
+// dies).
+func (d *DriftReports) LockSweep(ctx context.Context) (unlock func(), ok bool, err error) {
+	conn, err := d.Pool.Acquire(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("taking the drift sweep lock: %w", err)
+	}
+	const key = "bp:drift-sweep"
+	if err = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0))`, key).Scan(&ok); err != nil || !ok {
+		conn.Release()
+		if err != nil {
+			return nil, false, fmt.Errorf("taking the drift sweep lock: %w", err)
+		}
+		return nil, false, nil
+	}
+	return func() {
+		uctx := context.WithoutCancel(ctx)
+		var released bool
+		if err := conn.QueryRow(uctx, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, key).Scan(&released); err != nil || !released {
+			// The session may still hold the lock. Close the connection so
+			// Postgres frees it, rather than returning it to the pool where it
+			// would block every replica's sweep until it is recycled.
+			_ = conn.Conn().Close(uctx)
+		}
+		conn.Release()
+	}, true, nil
 }
 
 // EnsureHistoryPartitions creates the monthly drift history partitions

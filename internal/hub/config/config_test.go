@@ -259,3 +259,31 @@ func TestLoadNATSAuth(t *testing.T) {
 		})
 	}
 }
+
+func TestDriftSettings(t *testing.T) {
+	t.Parallel()
+	c, err := Load(nil, env(map[string]string{"BP_DATABASE_URL": dbURL}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Drift != (Drift{Workers: 4, MinInterval: 10 * time.Second, HistoryMonths: 3}) {
+		t.Fatalf("defaults %+v", c.Drift)
+	}
+	c, err = Load([]string{"--drift-workers", "8", "--drift-min-interval", "30s"},
+		env(map[string]string{"BP_DATABASE_URL": dbURL, "BP_DRIFT_HISTORY_MONTHS": "12", "BP_DRIFT_WORKERS": "2"}))
+	if err != nil || c.Drift != (Drift{Workers: 8, MinInterval: 30 * time.Second, HistoryMonths: 12}) {
+		t.Fatalf("flags and env: %+v %v", c.Drift, err)
+	}
+	for _, bad := range [][]string{
+		{"--drift-workers", "0"},
+		{"--drift-min-interval", "0s"},
+		{"--drift-min-interval", "soon"},
+		{"--drift-history-months", "0"},
+		{"--drift-history-months", "121"},
+		{"--drift-history-months", "three"},
+	} {
+		if _, err := Load(bad, env(map[string]string{"BP_DATABASE_URL": dbURL})); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%v: err = %v, want ErrInvalid", bad, err)
+		}
+	}
+}

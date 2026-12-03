@@ -55,6 +55,9 @@ Every setting is a flag (`bp-hub --flag`) or an environment variable. The ones y
 | `BP_NATS_CERT` / `BP_NATS_KEY` | | The hub's client certificate, for mutual TLS with NATS |
 | `BP_MAX_OFFLINE` | `2160h` (90 days) | How long an agent may be offline and still renew its certificate. Raise it for ships |
 | `BP_HISTORY_MONTHS` | `3` | Months of change history to keep |
+| `BP_DRIFT_WORKERS` | `4` | Drift checks run at once per replica |
+| `BP_DRIFT_MIN_INTERVAL` | `10s` | Least time between two drift checks of one target. A change sooner is checked when it's up, never dropped |
+| `BP_DRIFT_HISTORY_MONTHS` | `3` | Months of drift report history to keep (1 to 120). Helm: `drift.historyMonths` |
 | `BP_AUTO_APPROVE` | `false` | Approve every machine automatically. **Labs only** |
 | `BP_DEV_API_TOKEN` | | Fixed admin token. **Development only** |
 | `BP_LOG_LEVEL` / `BP_LOG_FORMAT` | `info` / `json` | |
@@ -65,7 +68,7 @@ Every setting is a flag (`bp-hub --flag`) or an environment variable. The ones y
 |---|---|
 | `GET /healthz` | The process is up |
 | `GET /readyz` | Ready, with the database reachable: `{"postgres":"ok"}` |
-| `GET /metrics` | Prometheus metrics: requests, tunnels open (`bp_hub_tunnels`), stale agents, ingest lag |
+| `GET /metrics` | Prometheus metrics: requests, tunnels open (`bp_hub_tunnels`), stale agents, ingest lag, drift detection latency (`bp_hub_drift_detection_seconds`) and pending drift checks (`bp_hub_drift_pending`) |
 
 ## Building it yourself
 

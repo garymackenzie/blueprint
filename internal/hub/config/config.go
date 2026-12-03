@@ -51,7 +51,23 @@ type Config struct {
 	// DesiredGitConfig names the opt-in desired-state Git sync
 	// configuration file (ADR-0023); empty disables Git sync.
 	DesiredGitConfig string
+	// Drift configures drift detection (ADR-0026).
+	Drift Drift
 }
+
+// Drift configures drift detection (ADR-0026).
+type Drift struct {
+	// Workers is how many drift checks run at once per replica.
+	Workers int
+	// MinInterval is the least time between two checks of one target; a
+	// trigger sooner waits for it, it isn't dropped.
+	MinInterval time.Duration
+	// HistoryMonths is how many months of drift report history are kept.
+	HistoryMonths int
+}
+
+// maxHistoryMonths bounds the drift history kept (ten years).
+const maxHistoryMonths = 120
 
 // Tunnel configures the agent gateway listener.
 type Tunnel struct {
@@ -186,6 +202,13 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	historyMonths := envOr("BP_HISTORY_MONTHS", "3")
 	fs.StringVar(&historyMonths, "history-months", historyMonths, "months of observed-state history to keep [BP_HISTORY_MONTHS]")
 
+	driftWorkers := envOr("BP_DRIFT_WORKERS", "4")
+	fs.StringVar(&driftWorkers, "drift-workers", driftWorkers, "drift checks run at once per replica [BP_DRIFT_WORKERS]")
+	driftInterval := envOr("BP_DRIFT_MIN_INTERVAL", "10s")
+	fs.StringVar(&driftInterval, "drift-min-interval", driftInterval, "least time between two drift checks of one target [BP_DRIFT_MIN_INTERVAL]")
+	driftHistory := envOr("BP_DRIFT_HISTORY_MONTHS", "3")
+	fs.StringVar(&driftHistory, "drift-history-months", driftHistory, "months of drift report history to keep, 1 to 120 [BP_DRIFT_HISTORY_MONTHS]")
+
 	maxOffline := envOr("BP_MAX_OFFLINE", "2160h")
 	fs.StringVar(&maxOffline, "max-offline", maxOffline, "how long after expiry an agent may still renew, e.g. 8760h for ships [BP_MAX_OFFLINE]")
 
@@ -213,6 +236,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	}{
 		"tunnel heartbeat": {tunnelHeartbeat, &c.Tunnel.Heartbeat}, "tunnel revalidate": {tunnelRevalidate, &c.Tunnel.Revalidate},
 		"relay grace": {relayGrace, &c.Tunnel.RelayGrace}, "relay return-after": {relayReturn, &c.Tunnel.RelayReturnAfter},
+		"drift min interval": {driftInterval, &c.Drift.MinInterval},
 	} {
 		if *v.dst, err = time.ParseDuration(v.raw); err != nil || *v.dst <= 0 {
 			return Config{}, fmt.Errorf("%w: %s %q must be a positive duration", ErrInvalid, name, v.raw)
@@ -225,10 +249,14 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		"ingest workers": {ingestWorkers, &c.Tunnel.IngestWorkers}, "history months": {historyMonths, &c.Tunnel.HistoryMonths},
 		"relay max streams": {relayStreams, &c.Tunnel.RelayMaxStreams}, "relay max pending": {relayPending, &c.Tunnel.RelayMaxPending},
 		"relay max registration": {relayRegistration, &c.Tunnel.RelayMaxRegistration},
+		"drift workers":          {driftWorkers, &c.Drift.Workers}, "drift history months": {driftHistory, &c.Drift.HistoryMonths},
 	} {
 		if *v.dst, err = strconv.Atoi(v.raw); err != nil || *v.dst < 1 {
 			return Config{}, fmt.Errorf("%w: %s %q must be a positive number", ErrInvalid, name, v.raw)
 		}
+	}
+	if c.Drift.HistoryMonths > maxHistoryMonths {
+		return Config{}, fmt.Errorf("%w: drift history months %d must be at most %d", ErrInvalid, c.Drift.HistoryMonths, maxHistoryMonths)
 	}
 	if up := c.Tunnel.RelayRegistrationUpstream; up != "" {
 		host, port, splitErr := net.SplitHostPort(up)

@@ -146,6 +146,45 @@ func TestHubPermissions(t *testing.T) {
 		t.Fatalf("publishing a render event: %v", err)
 	}
 
+	// Drift detection (ADR-0026): the render relay, the work stream and its
+	// consumer, and report announcements.
+	relayed := make(chan struct{}, 4)
+	if err = a.OnRendered(func(context.Context, render.TargetID) { relayed <- struct{}{} }); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.Rendered(ctx, []render.Result{{ID: render.TargetID{Fleet: "secure", Site: "s"}, Status: render.StatusOK, Digest: "ab"}}); err != nil {
+		t.Fatal(err)
+	}
+	wait(ctx, t, relayed, "render relayed to drift")
+	src, err := a.DriftSource(ctx)
+	if err != nil {
+		t.Fatalf("drift stream: %v", err)
+	}
+	if err = b.EnqueueDrift(ctx, render.TargetID{Fleet: "secure", Site: "s"}); err != nil {
+		t.Fatalf("queueing drift work: %v", err)
+	}
+	work, err := src.Next(ctx)
+	if err != nil {
+		t.Fatalf("taking drift work: %v", err)
+	}
+	work.Later(time.Millisecond)
+	if work, err = src.Next(ctx); err != nil {
+		t.Fatalf("taking delayed drift work: %v", err)
+	}
+	work.Done()
+	if _, err = a.DriftPending(ctx); err != nil {
+		t.Fatalf("drift pending: %v", err)
+	}
+	if err = a.DriftChanged(ctx, render.TargetID{Fleet: "secure", Site: "s"}, "cd", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.nc.Flush(); err != nil {
+		t.Fatalf("announcing a drift report: %v", err)
+	}
+
 	// The state stream, its ingest consumer and the lag metric.
 	cctx, stopIngest := context.WithCancel(ctx)
 	defer stopIngest()

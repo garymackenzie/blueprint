@@ -1,0 +1,247 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/sync/errgroup"
+
+	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
+	"github.com/garymackenzie/blueprint/internal/hub/config"
+	"github.com/garymackenzie/blueprint/internal/hub/drift"
+	"github.com/garymackenzie/blueprint/internal/hub/invariants"
+	"github.com/garymackenzie/blueprint/internal/hub/natsbus"
+	"github.com/garymackenzie/blueprint/internal/hub/render"
+	"github.com/garymackenzie/blueprint/internal/hub/store"
+)
+
+// Drift timing (ADR-0026).
+const (
+	// driftCoalesce collects triggers before queueing them, so a burst of
+	// deltas from one cluster becomes one request.
+	driftCoalesce = time.Second
+	// driftSweepEvery is how often the sweep queues targets with no recent
+	// check; it also runs once at start.
+	driftSweepEvery = 10 * time.Minute
+)
+
+// driftSweepStore is what the sweep and housekeeping need of the reports.
+type driftSweepStore interface {
+	LockSweep(ctx context.Context) (unlock func(), ok bool, err error)
+	DeleteGone(ctx context.Context) (int64, error)
+	Due(ctx context.Context, engine int, checkedBefore time.Time) ([]render.TargetID, error)
+	EnsureHistoryPartitions(ctx context.Context, now time.Time, monthsAhead int) error
+	DropHistoryBefore(ctx context.Context, cutoff time.Time) ([]string, error)
+}
+
+// driftEngine wires drift detection into the hub (#33, ADR-0026): triggers
+// (agent state applied, renders changed, the sweep) are collected for a
+// second, then queued on NATS's DRIFT_WORK stream, which every replica's
+// workers share, or without NATS on an in-process queue.
+type driftEngine struct {
+	svc     *drift.Service
+	store   driftSweepStore
+	bus     *natsbus.Bus // nil without NATS
+	queue   *drift.Queue // used without NATS
+	metrics *drift.Metrics
+	workers int
+	history int // months kept
+	log     *slog.Logger
+	now     func() time.Time
+
+	mu      sync.Mutex
+	pending map[render.TargetID]struct{}
+}
+
+func newDrift(cfg config.Drift, pool *pgxpool.Pool, observed *store.Observed, staleAfter time.Duration, bus *natsbus.Bus, reg prometheus.Registerer, log *slog.Logger) *driftEngine {
+	reports := &store.DriftReports{Pool: pool}
+	inputs := &store.DriftInputs{Observed: observed, StaleAfter: staleAfter}
+	d := &driftEngine{
+		store: reports, bus: bus, queue: drift.NewQueue(), metrics: drift.NewMetrics(reg),
+		workers: cfg.Workers, history: cfg.HistoryMonths, log: log, now: time.Now,
+		pending: map[render.TargetID]struct{}{},
+	}
+	d.queue.Metrics = d.metrics
+	var pub drift.Publisher = logDriftPublisher{log: log}
+	if bus != nil {
+		pub = bus
+	}
+	d.svc = &drift.Service{
+		Inputs: inputs, Reports: reports, Locker: inputs, Publisher: pub, Library: invariants.Builtin(),
+		Log: log, Metrics: d.metrics, MinInterval: cfg.MinInterval,
+	}
+	return d
+}
+
+// wireDrift builds drift detection where the gateway ingests agent state,
+// hooked to ingest and, without NATS, to the render service; nil without
+// a gateway.
+func wireDrift(cfg config.Drift, pool *pgxpool.Pool, tunnel *tunnelServer, renders *desiredState, reg prometheus.Registerer, log *slog.Logger) *driftEngine {
+	if tunnel == nil {
+		return nil
+	}
+	d := newDrift(cfg, pool, tunnel.observed, tunnel.stale, tunnel.bus, reg, log)
+	tunnel.ingest.Changed = d.agentChanged
+	if tunnel.bus == nil && renders.svc != nil {
+		renders.svc.Publisher = renderedToDrift{next: renders.svc.Publisher, mark: d.mark}
+	}
+	return d
+}
+
+// mark asks for id to be checked; queued within driftCoalesce. It never
+// blocks, so NATS handlers and ingest may call it.
+func (d *driftEngine) mark(id render.TargetID) {
+	d.mu.Lock()
+	d.pending[id] = struct{}{}
+	d.mu.Unlock()
+}
+
+// agentChanged is ingest's Changed hook: the agent's target needs a check.
+func (d *driftEngine) agentChanged(_ context.Context, id *agentv1.Identity) {
+	d.mark(render.TargetID{Fleet: id.GetFleet(), Site: id.GetSite(), Cluster: id.GetCluster()})
+}
+
+// flush queues the marked targets.
+func (d *driftEngine) flush(ctx context.Context) {
+	d.mu.Lock()
+	ids := d.pending
+	d.pending = map[render.TargetID]struct{}{}
+	d.mu.Unlock()
+	for id := range ids {
+		d.enqueue(ctx, id)
+	}
+}
+
+func (d *driftEngine) enqueue(ctx context.Context, id render.TargetID) {
+	if d.bus == nil {
+		d.queue.Enqueue(id)
+		return
+	}
+	if err := d.bus.EnqueueDrift(ctx, id); err != nil {
+		// The sweep finds it within driftSweepEvery.
+		d.log.WarnContext(ctx, "queueing a drift check failed", "fleet", id.Fleet, "site", id.Site, "cluster", id.Cluster, "err", err)
+	}
+}
+
+// sweep queues every target due a check, on the one replica holding the
+// sweep lock, and deletes reports of targets no longer rendered.
+func (d *driftEngine) sweep(ctx context.Context) {
+	unlock, ok, err := d.store.LockSweep(ctx)
+	if err != nil || !ok {
+		if err != nil {
+			d.log.WarnContext(ctx, "drift sweep: taking its lock failed", "err", err)
+		}
+		return
+	}
+	defer unlock()
+	if n, delErr := d.store.DeleteGone(ctx); delErr != nil {
+		d.log.WarnContext(ctx, "drift sweep: deleting old reports failed", "err", delErr)
+	} else if n > 0 {
+		d.log.InfoContext(ctx, "drift sweep: deleted reports of targets no longer rendered", "reports", n)
+	}
+	due, err := d.store.Due(ctx, drift.EngineVersion, d.now().Add(-driftSweepEvery))
+	if err != nil {
+		d.log.WarnContext(ctx, "drift sweep: listing targets failed", "err", err)
+		return
+	}
+	for _, id := range due {
+		if ctx.Err() != nil {
+			return
+		}
+		d.enqueue(ctx, id)
+	}
+	d.log.DebugContext(ctx, "drift sweep queued targets", "targets", len(due))
+}
+
+// housekeeping creates drift history partitions ahead of time and drops
+// those older than the retention (BP_DRIFT_HISTORY_MONTHS).
+func (d *driftEngine) housekeeping(ctx context.Context) {
+	now := d.now()
+	if err := d.store.EnsureHistoryPartitions(ctx, now, 2); err != nil {
+		d.log.WarnContext(ctx, "creating drift history partitions failed", "err", err)
+	}
+	if dropped, err := d.store.DropHistoryBefore(ctx, now.AddDate(0, -d.history, 0)); err != nil {
+		d.log.WarnContext(ctx, "drift history retention failed", "err", err)
+	} else if len(dropped) > 0 {
+		d.log.InfoContext(ctx, "dropped old drift history", "partitions", dropped)
+	}
+}
+
+// run checks targets until ctx ends.
+func (d *driftEngine) run(ctx context.Context) error {
+	var src drift.Source = d.queue
+	if d.bus != nil {
+		var err error
+		if src, err = d.bus.DriftSource(ctx); err != nil {
+			return err
+		}
+		if err = d.bus.OnRendered(func(_ context.Context, id render.TargetID) { d.mark(id) }); err != nil {
+			return err
+		}
+	}
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error { return d.svc.Run(gctx, src, d.workers) })
+	g.Go(func() error { d.loop(gctx); return nil })
+	if err := g.Wait(); err != nil && !errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
+}
+
+// loop flushes triggers every driftCoalesce, sweeps every driftSweepEvery
+// and keeps the history partitions daily, starting with a sweep.
+func (d *driftEngine) loop(ctx context.Context) {
+	d.housekeeping(ctx)
+	d.sweep(ctx)
+	tick := time.NewTicker(driftCoalesce)
+	defer tick.Stop()
+	perSweep := int(driftSweepEvery / driftCoalesce)
+	perDay := int(24 * time.Hour / driftCoalesce)
+	for n := 1; ; n++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		d.flush(ctx)
+		if d.bus != nil && n%60 == 0 {
+			if p, err := d.bus.DriftPending(ctx); err == nil {
+				d.metrics.Pending.Set(float64(p))
+			}
+		}
+		if n%perSweep == 0 {
+			d.sweep(ctx)
+		}
+		if n%perDay == 0 {
+			d.housekeeping(ctx)
+		}
+	}
+}
+
+// logDriftPublisher stands in for NATS on a single hub: report changes are
+// only logged.
+type logDriftPublisher struct{ log *slog.Logger }
+
+func (p logDriftPublisher) DriftChanged(ctx context.Context, id render.TargetID, digest string, _ []drift.LayerSummary) error {
+	p.log.DebugContext(ctx, "drift report changed", "fleet", id.Fleet, "site", id.Site, "cluster", id.Cluster, "digest", digest)
+	return nil
+}
+
+// renderedToDrift passes a single hub's render changes on to drift
+// detection; with NATS they arrive on bp.render.> instead.
+type renderedToDrift struct {
+	next render.Publisher
+	mark func(render.TargetID)
+}
+
+func (r renderedToDrift) Rendered(ctx context.Context, changed []render.Result) error {
+	for _, res := range changed {
+		r.mark(res.ID)
+	}
+	return r.next.Rendered(ctx, changed)
+}
