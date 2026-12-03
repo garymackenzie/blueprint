@@ -24,10 +24,10 @@ func (b *builder) os(o *desired.OS) {
 		from := desired.Path{"os", "release"}
 		it := nodeItem("OSRelease", "os", from)
 		if r.ID != "" {
-			b.expect(it, from.Child("id"), "id", OpEqual, "", r.ID)
+			b.expect(it, from.Child("id"), "release.id", OpEqual, "", r.ID)
 		}
 		if r.VersionID != "" {
-			b.expect(it, from.Child("versionId"), "versionId", OpEqual, "", r.VersionID)
+			b.expect(it, from.Child("versionId"), "release.versionId", OpEqual, "", r.VersionID)
 		}
 		b.add(it)
 	}

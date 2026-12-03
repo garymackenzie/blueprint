@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/garymackenzie/blueprint/internal/hub/vercmp"
 	"github.com/garymackenzie/blueprint/pkg/desired"
 )
 
@@ -107,7 +108,7 @@ func checkSkew(nodes []kubelet, p skewParams, o *Outcome) {
 	within := fmt.Sprintf("within %d %s of v%d.%d", skew, unit, newest.major, newest.minor)
 	for _, n := range nodes {
 		const path = "status.nodeInfo.kubeletVersion"
-		if p.MinVersion != "" && compareVersions(n.version, p.MinVersion) < 0 {
+		if p.MinVersion != "" && vercmp.RPM(n.version, p.MinVersion) < 0 {
 			o.Fail(nodeEvidence(n.obj, path, n.version, ">= "+p.MinVersion))
 		}
 		if n.major != newest.major || newest.minor-n.minor > skew {

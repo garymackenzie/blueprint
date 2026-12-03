@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/garymackenzie/blueprint/internal/hub/vercmp"
 	"github.com/garymackenzie/blueprint/pkg/desired"
 )
 
@@ -89,7 +90,7 @@ func kernelMinVersion() Rule {
 					return
 				}
 				o.Check()
-				if compareVersions(k.Release, minimum) < 0 {
+				if vercmp.RPM(k.Release, minimum) < 0 {
 					o.Fail(nodeEvidence(kObj, "release", k.Release, expected))
 				}
 			})
@@ -163,64 +164,4 @@ func osRollbackAvailable() Rule {
 			})
 		},
 	}
-}
-
-// compareVersions orders versions the way RPM does: runs of digits
-// compare as numbers, runs of letters as text, a number is newer than
-// letters, other characters only separate, and the version with something
-// left over is newer. It returns -1, 0 or 1.
-func compareVersions(a, b string) int {
-	for {
-		a, b = strings.TrimLeftFunc(a, notAlnum), strings.TrimLeftFunc(b, notAlnum)
-		if a == "" || b == "" {
-			break
-		}
-		numeric := isDigit(rune(a[0]))
-		class := isLetter
-		if numeric {
-			class = isDigit
-		}
-		sa, ra := span(a, class)
-		sb, rb := span(b, class)
-		if sb == "" { // b has the other class here
-			if numeric {
-				return 1
-			}
-			return -1
-		}
-		if numeric {
-			sa, sb = strings.TrimLeft(sa, "0"), strings.TrimLeft(sb, "0")
-			if len(sa) != len(sb) {
-				return cmpInt(len(sa), len(sb))
-			}
-		}
-		if c := strings.Compare(sa, sb); c != 0 {
-			return c
-		}
-		a, b = ra, rb
-	}
-	return cmpInt(len(a), len(b))
-}
-
-func cmpInt(a, b int) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	}
-	return 0
-}
-
-func isDigit(r rune) bool  { return r >= '0' && r <= '9' }
-func isLetter(r rune) bool { return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' }
-func notAlnum(r rune) bool { return !isDigit(r) && !isLetter(r) }
-
-// span splits s after its leading run of characters in class.
-func span(s string, class func(rune) bool) (string, string) {
-	i := strings.IndexFunc(s, func(r rune) bool { return !class(r) })
-	if i < 0 {
-		return s, ""
-	}
-	return s[:i], s[i:]
 }

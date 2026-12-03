@@ -40,7 +40,7 @@ os:
 			want: []string{
 				`node.blueprint.dev/Kernel//kernel nodes=each layer=2 present | cmdline containsAll ["quiet","console=ttyS0"]`,
 				`node.blueprint.dev/ManagedFile///etc/motd nodes=each layer=2 present | sha256 equal "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"`,
-				`node.blueprint.dev/OSRelease//os nodes=each layer=2 present | id equal "sl-micro" | versionId equal "6.1"`,
+				`node.blueprint.dev/OSRelease//os nodes=each layer=2 present | release.id equal "sl-micro" | release.versionId equal "6.1"`,
 				`node.blueprint.dev/Package//chrony nodes=each layer=2 present`,
 				`node.blueprint.dev/Package//openssh nodes=each layer=2 present | versions version(rpm) ">= 9.6p1"`,
 				`node.blueprint.dev/Package//telnet nodes=each layer=2 absent`,

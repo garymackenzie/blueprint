@@ -12,6 +12,16 @@ import (
 // separated by "---") and resolves t.
 func resolve(t *testing.T, yaml string, tg desired.Target) *desired.Effective {
 	t.Helper()
+	eff, probs := newSet(t, yaml).Resolve(tg)
+	if probs.Err() != nil {
+		t.Fatalf("Resolve: %v", probs)
+	}
+	return eff
+}
+
+// newSet parses YAML documents as resolve does into a set.
+func newSet(t *testing.T, yaml string) *desired.Set {
+	t.Helper()
 	var docs []desired.Doc
 	for i, body := range strings.Split(yaml, "---\n") {
 		ds, probs := desired.Parse(fmt.Sprintf("doc%d.yaml", i), []byte("apiVersion: "+desired.APIVersion+"\n"+body))
@@ -24,11 +34,7 @@ func resolve(t *testing.T, yaml string, tg desired.Target) *desired.Effective {
 	if probs.Err() != nil {
 		t.Fatalf("NewSet: %v", probs)
 	}
-	eff, probs := s.Resolve(tg)
-	if probs.Err() != nil {
-		t.Fatalf("Resolve: %v", probs)
-	}
-	return eff
+	return s
 }
 
 // summary is an item in one line: key, where it's checked, layer, ensure,
