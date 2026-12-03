@@ -24,21 +24,29 @@ func TestDesiredHeads(t *testing.T) {
 	ctx := context.Background()
 	e := desiredstore.HeadChanged{Fleet: "retail", Revision: 7, Parent: 6, Digest: "sha256:ab"}
 
-	desiredHeads{}.HeadChanged(ctx, e) // without NATS: nothing to do
+	desiredHeads{}.HeadChanged(ctx, e) // no NATS, no listener: nothing to do
+
+	var locals []string
+	local := func(_ context.Context, fleet string) { locals = append(locals, fleet) }
+	desiredHeads{local: local}.HeadChanged(ctx, e) // without NATS: this replica only
 
 	var fleet, payload string
-	desiredHeads{publish: func(f string, p []byte) error { fleet, payload = f, string(p); return nil }}.HeadChanged(ctx, e)
+	desiredHeads{publish: func(f string, p []byte) error { fleet, payload = f, string(p); return nil }, local: local}.HeadChanged(ctx, e)
 	if fleet != "retail" || payload != `{"fleet":"retail","revision":7,"parent":6,"digest":"sha256:ab"}` {
 		t.Errorf("published %q %s", fleet, payload)
 	}
 
 	var logs bytes.Buffer
-	failing := desiredHeads{publish: func(string, []byte) error { return errors.New("nats down") }, log: slog.New(slog.NewTextHandler(&logs, nil))}
-	failing.HeadChanged(ctx, e) // logged: consumers also read the head themselves
+	failing := desiredHeads{publish: func(string, []byte) error { return errors.New("nats down") }, local: local, log: slog.New(slog.NewTextHandler(&logs, nil))}
+	failing.HeadChanged(ctx, e) // logged, and this replica still renders
 	if !strings.Contains(logs.String(), "nats down") || !strings.Contains(logs.String(), "revision=7") {
 		t.Errorf("log = %s", logs.String())
 	}
-	if newDesired(nil, nil, slog.New(slog.DiscardHandler)).Events.(desiredHeads).publish != nil {
+	if len(locals) != 2 || locals[0] != "retail" || locals[1] != "retail" {
+		t.Errorf("told this replica about %v, want retail without NATS and when publishing fails", locals)
+	}
+	log := slog.New(slog.DiscardHandler)
+	if newDesired(nil, nil, newRenderTriggers(log), log).Events.(desiredHeads).publish != nil {
 		t.Error("a publisher without NATS")
 	}
 }
