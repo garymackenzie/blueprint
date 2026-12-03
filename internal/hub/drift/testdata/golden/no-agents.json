@@ -1,0 +1,142 @@
+{
+  "target": {
+    "fleet": "retail",
+    "site": "store-0001",
+    "cluster": "pos"
+  },
+  "engine": 1,
+  "revision": 7,
+  "render": "f3a65c2fac99f723eea7c0ae85b1077056458beb1e9d782d03546238ae987070",
+  "agents": [],
+  "layers": [
+    {
+      "layer": 1,
+      "inSync": 0,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 5,
+      "unchecked": 0,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 2,
+      "inSync": 0,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 8,
+      "unchecked": 0,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 3,
+      "inSync": 0,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 1,
+      "unchecked": 0,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 4,
+      "inSync": 0,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 3,
+      "unchecked": 1,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 5,
+      "inSync": 0,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 1,
+      "unchecked": 1,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 6,
+      "inSync": 0,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 2,
+      "unchecked": 0,
+      "invariantsFailed": 0
+    }
+  ],
+  "entries": [
+    {
+      "layer": 1,
+      "state": "unknown",
+      "resource": {
+        "agent": ""
+      },
+      "reason": "no node agent reports for this target",
+      "setBy": {
+        "scope": ""
+      }
+    },
+    {
+      "layer": 2,
+      "state": "unknown",
+      "resource": {
+        "agent": ""
+      },
+      "reason": "no node agent reports for this target",
+      "setBy": {
+        "scope": ""
+      }
+    },
+    {
+      "layer": 3,
+      "state": "unknown",
+      "resource": {
+        "agent": ""
+      },
+      "reason": "no node agent reports for this target",
+      "setBy": {
+        "scope": ""
+      }
+    },
+    {
+      "layer": 4,
+      "state": "unknown",
+      "resource": {
+        "agent": ""
+      },
+      "reason": "no cluster agent reports for this target",
+      "setBy": {
+        "scope": ""
+      }
+    },
+    {
+      "layer": 5,
+      "state": "unknown",
+      "resource": {
+        "agent": ""
+      },
+      "reason": "no cluster agent reports for this target",
+      "setBy": {
+        "scope": ""
+      }
+    },
+    {
+      "layer": 6,
+      "state": "unknown",
+      "resource": {
+        "agent": ""
+      },
+      "reason": "no cluster agent reports for this target",
+      "setBy": {
+        "scope": ""
+      }
+    }
+  ],
+  "invariants": []
+}

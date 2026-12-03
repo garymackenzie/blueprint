@@ -12,7 +12,10 @@
 package drift
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 
 	"github.com/garymackenzie/blueprint/internal/hub/invariants"
 	"github.com/garymackenzie/blueprint/internal/hub/render"
@@ -127,3 +130,15 @@ const (
 	// MaxValueBytes bounds each entry's actual and expected value.
 	MaxValueBytes = 1024
 )
+
+// Encode returns the report's JSON and its digest, the hex SHA-256 of
+// those bytes: the same report, the same digest. A new history entry is
+// written whenever the digest changes (ADR-0026, Q4).
+func (r *Report) Encode() (json.RawMessage, string, error) {
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return nil, "", fmt.Errorf("encoding the drift report: %w", err)
+	}
+	sum := sha256.Sum256(raw)
+	return raw, hex.EncodeToString(sum[:]), nil
+}

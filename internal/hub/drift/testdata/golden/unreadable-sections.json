@@ -1,0 +1,136 @@
+{
+  "target": {
+    "fleet": "retail",
+    "site": "store-0001",
+    "cluster": "pos"
+  },
+  "engine": 1,
+  "revision": 7,
+  "render": "f3a65c2fac99f723eea7c0ae85b1077056458beb1e9d782d03546238ae987070",
+  "agents": [
+    {
+      "id": "retail/store-0001/pos",
+      "mode": "cluster",
+      "synced": true
+    },
+    {
+      "id": "retail/store-0001/pos/node-a",
+      "mode": "node",
+      "synced": true
+    },
+    {
+      "id": "retail/store-0001/pos/node-b",
+      "mode": "node",
+      "synced": true
+    }
+  ],
+  "layers": [
+    {
+      "layer": 1,
+      "inSync": 0,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 8,
+      "unchecked": 0,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 2,
+      "inSync": 13,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 3,
+      "unchecked": 0,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 3,
+      "inSync": 2,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 0,
+      "unchecked": 0,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 4,
+      "inSync": 3,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 0,
+      "unchecked": 1,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 5,
+      "inSync": 1,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 0,
+      "unchecked": 1,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 6,
+      "inSync": 2,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 0,
+      "unchecked": 0,
+      "invariantsFailed": 0
+    }
+  ],
+  "entries": [
+    {
+      "layer": 1,
+      "state": "unknown",
+      "resource": {
+        "agent": "retail/store-0001/pos/node-a"
+      },
+      "reason": "the node reports no firmware inventory (no BMC, or not set up)",
+      "setBy": {
+        "scope": ""
+      }
+    },
+    {
+      "layer": 1,
+      "state": "unknown",
+      "resource": {
+        "agent": "retail/store-0001/pos/node-b"
+      },
+      "reason": "the node couldn't read its BIOS settings",
+      "setBy": {
+        "scope": ""
+      }
+    },
+    {
+      "layer": 1,
+      "state": "unknown",
+      "resource": {
+        "agent": "retail/store-0001/pos/node-b"
+      },
+      "reason": "the node couldn't read its firmware inventory",
+      "setBy": {
+        "scope": ""
+      }
+    },
+    {
+      "layer": 2,
+      "state": "unknown",
+      "resource": {
+        "agent": "retail/store-0001/pos/node-a"
+      },
+      "reason": "the node agent couldn't read its packages",
+      "setBy": {
+        "scope": ""
+      }
+    }
+  ],
+  "invariants": []
+}
