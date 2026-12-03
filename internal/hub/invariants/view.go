@@ -37,11 +37,16 @@ type View interface {
 	// Objects lists the objects of one kind, sorted by agent, namespace
 	// and name.
 	Objects(apiVersion, kind string) []Object
+	// Kinds lists the {apiVersion, kind} pairs that have objects, sorted:
+	// the drift engine matches objects whatever their API version
+	// (ADR-0020 §7).
+	Kinds() [][2]string
 }
 
 type memView struct {
 	agents  []Agent
 	objects map[[2]string][]Object
+	kinds   [][2]string
 }
 
 // NewView is an in-memory View of agents and objects, in any order.
@@ -52,11 +57,13 @@ func NewView(agents []Agent, objects []Object) View {
 		k := [2]string{o.APIVersion, o.Kind}
 		v.objects[k] = append(v.objects[k], o)
 	}
-	for _, list := range v.objects {
+	for k, list := range v.objects {
 		slices.SortFunc(list, func(a, b Object) int {
 			return slices.Compare([]string{a.Agent, a.Namespace, a.Name}, []string{b.Agent, b.Namespace, b.Name})
 		})
+		v.kinds = append(v.kinds, k)
 	}
+	slices.SortFunc(v.kinds, func(a, b [2]string) int { return slices.Compare(a[:], b[:]) })
 	return v
 }
 
@@ -65,6 +72,8 @@ func (v *memView) Agents() []Agent { return v.agents }
 func (v *memView) Objects(apiVersion, kind string) []Object {
 	return v.objects[[2]string{apiVersion, kind}]
 }
+
+func (v *memView) Kinds() [][2]string { return v.kinds }
 
 // agentsOf lists v's agents of mode m.
 func agentsOf(v View, m Mode) []Agent {

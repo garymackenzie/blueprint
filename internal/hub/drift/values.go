@@ -18,7 +18,7 @@ func newField(k render.Key, e render.Expect) (field, desired.Path, bool) {
 		return field{}, nil, false
 	}
 	want, ok := decodeJSON(e.Value)
-	if !ok {
+	if !ok || !knownOp(e.Op, e.Order) {
 		return field{}, nil, false
 	}
 	return field{Expect: e, want: want, quantity: quantityField(k, p)}, p, true
@@ -54,4 +54,19 @@ func capValue(raw []byte) (json.RawMessage, bool) {
 		out = cut(MaxValueBytes/2 - 16)
 	}
 	return out, true
+}
+
+// knownOp reports whether the engine knows op (and, for versions, order):
+// an unknown one is a malformed checklist, never drift.
+func knownOp(op render.Op, order render.Order) bool {
+	switch op {
+	case render.OpEqual, render.OpOneOf, render.OpContainsAll, render.OpImageTag:
+		return true
+	case render.OpVersion:
+		switch order {
+		case render.OrderRPM, render.OrderKubernetes, render.OrderSemver:
+			return true
+		}
+	}
+	return false
 }
