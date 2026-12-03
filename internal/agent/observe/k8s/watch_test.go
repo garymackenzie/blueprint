@@ -176,7 +176,7 @@ func TestWatcherReportsAddsUpdatesAndDeletes(t *testing.T) {
 		Kinds: []observe.Kind{kindNamed(t, "Pod"), kindNamed(t, "Namespace"), kindNamed(t, "Volume")},
 	}
 	start(t, w)
-	eventually(t, "initial list", func() bool { return sink.len() == 2 && w.Synced() })
+	eventually(t, "initial list and coverage", func() bool { return sink.len() == 3 && w.Synced() })
 	if got := w.Running(); got != 2 {
 		t.Errorf("Running() = %d, want 2 (Longhorn is not installed)", got)
 	}
@@ -267,6 +267,40 @@ func TestWatcherRetriesFailedDiscoverySoon(t *testing.T) {
 	delete(disc.err, "v1") // the API server is back
 	disc.mu.Unlock()
 	eventually(t, "pods after discovery recovers", func() bool { return sink.get("Pod/default/web") != nil && w.Synced() })
+}
+
+// The watch coverage tells the hub which kinds it can see (ADR-0026):
+// watched, excluded, absent (not installed) or unavailable (discovery
+// failed), and follows discovery.
+func TestWatcherReportsWatchCoverage(t *testing.T) {
+	t.Parallel()
+	dyn, md := newClients(t)
+	disc := &discovery{served: map[string][]string{"v1": {"pods"}}, err: map[string]error{"apps/v1": errors.New("discovery down")}}
+	sink := &recorder{}
+	w := &Watcher{
+		Dynamic: dyn, Metadata: md, Discovery: disc, Sink: sink, Rediscover: time.Hour, RetryAfterError: 10 * time.Millisecond,
+		Kinds:    []observe.Kind{kindNamed(t, "Pod"), kindNamed(t, "Volume"), kindNamed(t, "Deployment")},
+		Excluded: []observe.Kind{kindNamed(t, "ConfigMap")},
+	}
+	coverage := func() string {
+		r := sink.get(observe.StatusKind + "//" + observe.StatusName)
+		if r == nil {
+			return ""
+		}
+		return string(r.GetJson())
+	}
+	start(t, w)
+	const prefix = `{"kinds":[{"version":"v1","kind":"ConfigMap","state":"excluded"},{"version":"v1","kind":"Pod","state":"watched"},`
+	want := prefix + `{"group":"apps","version":"v1","kind":"Deployment","state":"unavailable"},` +
+		`{"group":"longhorn.io","version":"v1beta2","kind":"Volume","state":"absent"}],"metadata":{"name":"cluster"}}`
+	eventually(t, "coverage while apps/v1 discovery fails", func() bool { return coverage() == want })
+
+	disc.mu.Lock()
+	delete(disc.err, "apps/v1") // back, and serving no Deployments
+	disc.mu.Unlock()
+	want = prefix + `{"group":"apps","version":"v1","kind":"Deployment","state":"absent"},` +
+		`{"group":"longhorn.io","version":"v1beta2","kind":"Volume","state":"absent"}],"metadata":{"name":"cluster"}}`
+	eventually(t, "coverage once discovery works", func() bool { return coverage() == want })
 }
 
 func TestWatcherRequiresClients(t *testing.T) {
