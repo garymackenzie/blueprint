@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -702,108 +700,17 @@ func (o *Observed) SweepChunks(ctx context.Context, cutoff time.Time) (int64, er
 	return tag.RowsAffected(), nil
 }
 
-var historyPartitionRE = regexp.MustCompile(`^observed_history_y(\d{4})m(\d{2})$`)
-
-func monthStart(t time.Time) time.Time {
-	return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
-}
-
-func historyPartition(month time.Time) string {
-	return fmt.Sprintf("observed_history_y%04dm%02d", month.Year(), int(month.Month()))
-}
-
 // EnsureHistoryPartitions creates the monthly history partitions from the
 // month containing now through monthsAhead more. Safe to call repeatedly. If
 // rows for a month already sit in the default partition (partition creation
 // fell behind), they are moved into the new partition. Errors don't stop the
 // later months; all are returned.
 func (o *Observed) EnsureHistoryPartitions(ctx context.Context, now time.Time, monthsAhead int) error {
-	m := monthStart(now.UTC())
-	var errs []error
-	for i := 0; i <= monthsAhead; i++ {
-		if err := o.createMonth(ctx, m.AddDate(0, i, 0)); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}
-
-func (o *Observed) createMonth(ctx context.Context, from time.Time) error {
-	name, to := historyPartition(from), from.AddDate(0, 1, 0)
-	// Names and bounds are generated here, never from input.
-	bounds := fmt.Sprintf(`FROM ('%s') TO ('%s')`, from.Format(time.RFC3339), to.Format(time.RFC3339))
-	_, err := o.Pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS `+name+` PARTITION OF observed_history FOR VALUES `+bounds)
-	var pg *pgconn.PgError
-	if err == nil || !errors.As(err, &pg) || pg.Code != "23514" { // check_violation: rows in the default partition
-		if err != nil {
-			return fmt.Errorf("creating history partition %s: %w", name, err)
-		}
-		return nil
-	}
-	// Move that month's rows out of the default partition into a new one.
-	err = o.inTx(ctx, func(tx pgx.Tx) error {
-		for _, q := range []string{
-			// Don't queue every history insert behind a long-running transaction.
-			`SET LOCAL lock_timeout = '5s'`,
-			`ALTER TABLE observed_history DETACH PARTITION observed_history_default`,
-			`CREATE TABLE ` + name + ` PARTITION OF observed_history FOR VALUES ` + bounds,
-			fmt.Sprintf(`INSERT INTO observed_history SELECT * FROM observed_history_default
-				WHERE recorded_at >= '%s' AND recorded_at < '%s'`, from.Format(time.RFC3339), to.Format(time.RFC3339)),
-			fmt.Sprintf(`DELETE FROM observed_history_default WHERE recorded_at >= '%s' AND recorded_at < '%s'`,
-				from.Format(time.RFC3339), to.Format(time.RFC3339)),
-			`ALTER TABLE observed_history ATTACH PARTITION observed_history_default DEFAULT`,
-		} {
-			if _, qErr := tx.Exec(ctx, q); qErr != nil {
-				return qErr
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("creating history partition %s from the default partition: %w", name, err)
-	}
-	return nil
+	return observedHistory.ensure(ctx, o.Pool, now, monthsAhead)
 }
 
 // DropHistoryBefore drops monthly history partitions that end on or before
 // cutoff (retention) and returns their names.
 func (o *Observed) DropHistoryBefore(ctx context.Context, cutoff time.Time) ([]string, error) {
-	rows, err := o.Pool.Query(ctx, `SELECT c.relname FROM pg_inherits i
-		JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent
-		JOIN pg_namespace n ON n.oid = p.relnamespace
-		WHERE p.relname = 'observed_history' AND n.nspname = current_schema()`)
-	if err != nil {
-		return nil, fmt.Errorf("listing history partitions: %w", err)
-	}
-	var names []string
-	for rows.Next() {
-		var n string
-		if err = rows.Scan(&n); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("listing history partitions: %w", err)
-		}
-		names = append(names, n)
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
-		return nil, err
-	}
-	var dropped []string
-	for _, n := range names {
-		m := historyPartitionRE.FindStringSubmatch(n)
-		if m == nil {
-			continue // the default partition
-		}
-		year, _ := strconv.Atoi(m[1])
-		month, _ := strconv.Atoi(m[2])
-		end := time.Date(year, time.Month(month), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 1, 0)
-		if end.After(cutoff) {
-			continue
-		}
-		if _, err = o.Pool.Exec(ctx, "DROP TABLE "+pgx.Identifier{n}.Sanitize()); err != nil {
-			return dropped, fmt.Errorf("dropping history partition %s: %w", n, err)
-		}
-		dropped = append(dropped, n)
-	}
-	return dropped, nil
+	return observedHistory.dropBefore(ctx, o.Pool, cutoff)
 }
