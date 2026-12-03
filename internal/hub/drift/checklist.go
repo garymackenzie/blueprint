@@ -3,6 +3,7 @@ package drift
 import (
 	"fmt"
 
+	"github.com/garymackenzie/blueprint/internal/hub/invariants"
 	"github.com/garymackenzie/blueprint/internal/hub/render"
 	"github.com/garymackenzie/blueprint/pkg/desired"
 )
@@ -21,6 +22,8 @@ type Checklist struct {
 	// nsLayers is the layer of each Namespace item.
 	nsLayers  map[string]desired.Layer
 	unchecked map[desired.Layer]int
+	// invariants are the rendered invariants, ready to evaluate.
+	invariants map[string]invariants.Config
 }
 
 // check is one expected field of an item, parsed once.
@@ -43,6 +46,11 @@ func Prepare(st render.Stored) (*Checklist, error) {
 	l := &Checklist{
 		digest: st.Digest, body: body, checks: make(map[*render.Item][]check, len(body.Items)),
 		described: map[objKey]bool{}, nsLayers: map[string]desired.Layer{}, unchecked: map[desired.Layer]int{},
+		invariants: make(map[string]invariants.Config, len(body.Invariants)),
+	}
+	for name, inv := range body.Invariants {
+		source := inv.SetBy
+		l.invariants[name] = invariants.Config{Params: inv.Params, Severity: invariants.Severity(inv.Severity), Source: &source}
 	}
 	for i := range body.Items {
 		it := &body.Items[i]

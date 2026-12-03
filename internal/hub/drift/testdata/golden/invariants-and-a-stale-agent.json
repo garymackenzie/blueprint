@@ -1,0 +1,165 @@
+{
+  "target": {
+    "fleet": "retail",
+    "site": "store-0001",
+    "cluster": "pos"
+  },
+  "engine": 1,
+  "revision": 7,
+  "render": "f3a65c2fac99f723eea7c0ae85b1077056458beb1e9d782d03546238ae987070",
+  "agents": [
+    {
+      "id": "retail/store-0001/pos",
+      "mode": "cluster",
+      "synced": true
+    },
+    {
+      "id": "retail/store-0001/pos/node-a",
+      "mode": "node",
+      "synced": true
+    },
+    {
+      "id": "retail/store-0001/pos/node-b",
+      "mode": "node",
+      "synced": true,
+      "stale": true
+    }
+  ],
+  "stale": true,
+  "layers": [
+    {
+      "layer": 1,
+      "inSync": 4,
+      "drifted": 1,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 0,
+      "unchecked": 0,
+      "invariantsFailed": 1,
+      "worstSeverity": "critical"
+    },
+    {
+      "layer": 2,
+      "inSync": 16,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 0,
+      "unchecked": 0,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 3,
+      "inSync": 2,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 0,
+      "unchecked": 0,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 4,
+      "inSync": 3,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 0,
+      "unchecked": 1,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 5,
+      "inSync": 1,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 0,
+      "unchecked": 1,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 6,
+      "inSync": 2,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 0,
+      "unchecked": 0,
+      "invariantsFailed": 1,
+      "worstSeverity": "critical"
+    }
+  ],
+  "entries": [
+    {
+      "layer": 1,
+      "state": "drifted",
+      "resource": {
+        "agent": "retail/store-0001/pos/node-a",
+        "group": "node.blueprint.dev",
+        "kind": "BIOSSettings",
+        "name": "bios"
+      },
+      "path": "secureBoot.enabled",
+      "op": "equal",
+      "expected": true,
+      "actual": false,
+      "from": "firmware[Dell/PowerEdge R660].bios.secureBoot",
+      "setBy": {
+        "scope": "Global",
+        "file": "global.yaml",
+        "line": 20
+      }
+    }
+  ],
+  "invariants": [
+    {
+      "rule": "no-privileged-pods",
+      "layer": 6,
+      "severity": "critical",
+      "status": "fail",
+      "reason": "1 failing",
+      "checked": 1,
+      "evidence": [
+        {
+          "agent": "retail/store-0001/pos",
+          "kind": "Pod",
+          "namespace": "pos",
+          "name": "pos-api-6d4b-x2x9q",
+          "path": "spec.containers[api].securityContext.privileged",
+          "actual": "true",
+          "expected": "false"
+        }
+      ],
+      "source": {
+        "scope": "Global",
+        "file": "global.yaml",
+        "line": 66
+      }
+    },
+    {
+      "rule": "secure-boot-enabled",
+      "layer": 1,
+      "severity": "critical",
+      "status": "fail",
+      "reason": "1 failing",
+      "checked": 2,
+      "evidence": [
+        {
+          "agent": "retail/store-0001/pos/node-a",
+          "kind": "BIOSSettings",
+          "name": "bios",
+          "path": "secureBoot.enabled",
+          "actual": "false",
+          "expected": "true"
+        }
+      ],
+      "stale": true,
+      "source": {
+        "scope": "Global",
+        "file": "global.yaml",
+        "line": 65
+      }
+    }
+  ]
+}

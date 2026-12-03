@@ -350,5 +350,45 @@
       }
     }
   ],
-  "invariants": []
+  "invariants": [
+    {
+      "rule": "no-privileged-pods",
+      "layer": 6,
+      "severity": "critical",
+      "status": "pass",
+      "checked": 1,
+      "source": {
+        "scope": "Global",
+        "file": "global.yaml",
+        "line": 66
+      }
+    },
+    {
+      "rule": "secure-boot-enabled",
+      "layer": 1,
+      "severity": "critical",
+      "status": "unknown",
+      "reason": "2 could not be checked",
+      "checked": 0,
+      "evidence": [
+        {
+          "agent": "retail/store-0001/pos/node-a",
+          "kind": "BIOSSettings",
+          "name": "bios",
+          "note": "Secure Boot state not reported"
+        },
+        {
+          "agent": "retail/store-0001/pos/node-b",
+          "kind": "FirmwareStatus",
+          "name": "firmware",
+          "note": "no BIOSSettings reported"
+        }
+      ],
+      "source": {
+        "scope": "Global",
+        "file": "global.yaml",
+        "line": 65
+      }
+    }
+  ]
 }
