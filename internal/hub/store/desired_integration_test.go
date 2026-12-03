@@ -76,6 +76,9 @@ func TestDesiredRevisions(t *testing.T) {
 		t.Errorf("%d blobs (%v), want 3", blobs, err)
 	}
 
+	if fleets, ferr := s.HeadFleets(ctx); ferr != nil || !cmp.Equal(fleets, []string{"retail"}) {
+		t.Errorf("fleets with a head = %v, %v", fleets, ferr)
+	}
 	head, err := s.Head(ctx, "retail")
 	if err != nil || head.ID != m2.ID || head.Parent != m1.ID || head.Author.TokenID != "tok-1" || head.Source.Kind != "api" {
 		t.Fatalf("head = %+v, %v", head, err)

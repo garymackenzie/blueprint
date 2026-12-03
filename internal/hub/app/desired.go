@@ -14,32 +14,42 @@ import (
 	"github.com/garymackenzie/blueprint/internal/hub/desiredstore"
 	"github.com/garymackenzie/blueprint/internal/hub/gitsync"
 	"github.com/garymackenzie/blueprint/internal/hub/natsbus"
+	"github.com/garymackenzie/blueprint/internal/hub/render"
 	"github.com/garymackenzie/blueprint/internal/hub/server"
 	"github.com/garymackenzie/blueprint/internal/hub/store"
 )
 
 // desiredHeads announces desired-state head changes to every replica
-// through NATS (ADR-0023). Without NATS nothing in this replica listens
-// yet; consumers also read the head themselves.
+// through NATS (ADR-0023), this one included. Without NATS, or when
+// publishing fails, it tells this replica's render service directly.
 type desiredHeads struct {
 	publish func(fleet string, payload []byte) error // nil without NATS
+	local   func(ctx context.Context, fleet string)  // nil: no listener here
 	log     *slog.Logger
 }
 
 // HeadChanged implements desiredstore.Publisher.
 func (d desiredHeads) HeadChanged(ctx context.Context, e desiredstore.HeadChanged) {
-	if d.publish == nil {
-		return
-	}
-	payload, _ := json.Marshal(e) // plain data: can't fail
-	if err := d.publish(e.Fleet, payload); err != nil {
+	if d.publish != nil {
+		payload, _ := json.Marshal(e) // plain data: can't fail
+		err := d.publish(e.Fleet, payload)
+		if err == nil {
+			return
+		}
 		d.log.WarnContext(ctx, "announcing a desired-state head change", "fleet", e.Fleet, "revision", e.Revision, "err", err)
+	}
+	if d.local != nil {
+		d.local(ctx, e.Fleet)
 	}
 }
 
-// newDesired builds the desired-state service on Postgres.
-func newDesired(pool *pgxpool.Pool, bus *natsbus.Bus, log *slog.Logger) *desiredstore.Service {
-	heads := desiredHeads{log: log}
+// newDesired builds the desired-state service on Postgres. Head changes
+// that can't go through NATS are queued on triggers for this replica's
+// render service.
+func newDesired(pool *pgxpool.Pool, bus *natsbus.Bus, triggers *renderTriggers, log *slog.Logger) *desiredstore.Service {
+	heads := desiredHeads{log: log, local: func(ctx context.Context, fleet string) {
+		triggers.queue(ctx, render.Trigger{Fleet: fleet, Cause: render.CauseHead})
+	}}
 	if bus != nil {
 		heads.publish = bus.PublishDesiredHead
 	}

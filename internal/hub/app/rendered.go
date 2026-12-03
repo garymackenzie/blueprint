@@ -6,12 +6,59 @@ import (
 	"log/slog"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/errgroup"
 
+	"github.com/garymackenzie/blueprint/internal/hub/desiredstore"
 	"github.com/garymackenzie/blueprint/internal/hub/natsbus"
 	"github.com/garymackenzie/blueprint/internal/hub/render"
 	"github.com/garymackenzie/blueprint/internal/hub/store"
 	"github.com/garymackenzie/blueprint/pkg/desired"
 )
+
+// headReader reads a fleet's parsed head revision: the desired-state
+// service (#30).
+type headReader interface {
+	Head(ctx context.Context, fleet string) (desiredstore.Revision, error)
+}
+
+// headFleets lists the fleets that have a head revision.
+type headFleets interface {
+	HeadFleets(ctx context.Context) ([]string, error)
+}
+
+// revisionSource is what the render service reads desired state from.
+type revisionSource interface {
+	render.Revisions
+	// Fleets are the fleets that have a head revision.
+	Fleets(ctx context.Context) ([]string, error)
+}
+
+// headRevisions adapts the desired-state service to the render service.
+type headRevisions struct {
+	heads  headReader
+	fleets headFleets
+}
+
+// Head implements render.Revisions. A fleet without a head is
+// render.ErrNoRevision. A head that no longer parses
+// (desiredstore.ErrUnreadable) stays an error: the render service logs it
+// and keeps the fleet's last renders, and explain fails, rather than the
+// fleet passing for one with no desired state.
+func (h headRevisions) Head(ctx context.Context, fleet string) (render.Revision, error) {
+	rev, err := h.heads.Head(ctx, fleet)
+	if errors.Is(err, desiredstore.ErrNotFound) {
+		return render.Revision{}, render.ErrNoRevision
+	}
+	if err != nil {
+		return render.Revision{}, err
+	}
+	return render.Revision{ID: int64(rev.ID), Set: rev.Set}, nil
+}
+
+// Fleets implements revisionSource.
+func (h headRevisions) Fleets(ctx context.Context) ([]string, error) {
+	return h.fleets.HeadFleets(ctx)
+}
 
 // desiredAPI serves rendered desired state (#31) to the API: renders from
 // Postgres, and explain from the render service once there is one.
@@ -64,16 +111,17 @@ func (r *renderTriggers) queue(ctx context.Context, t render.Trigger) {
 // desiredState wires rendering into the hub (#31, ADR-0024). The API
 // serves stored renders; with a revision source (#30) the render service
 // also runs, fed by NATS (any replica's head, label and connect events) or,
-// without NATS, by this hub's label changes.
+// without NATS, by this hub's head and label changes (queued on triggers).
 type desiredState struct {
-	api      desiredAPI
-	svc      *render.Service
-	triggers *renderTriggers
-	bus      *natsbus.Bus
+	api       desiredAPI
+	svc       *render.Service
+	revisions revisionSource
+	triggers  *renderTriggers
+	bus       *natsbus.Bus
 }
 
-func newDesiredState(pool *pgxpool.Pool, revisions render.Revisions, bus *natsbus.Bus, log *slog.Logger) *desiredState {
-	d := &desiredState{api: desiredAPI{renders: &store.Rendered{Pool: pool}}, triggers: newRenderTriggers(log), bus: bus}
+func newDesiredState(pool *pgxpool.Pool, revisions revisionSource, bus *natsbus.Bus, triggers *renderTriggers, log *slog.Logger) *desiredState {
+	d := &desiredState{api: desiredAPI{renders: &store.Rendered{Pool: pool}}, revisions: revisions, triggers: triggers, bus: bus}
 	if revisions == nil {
 		return d
 	}
@@ -102,8 +150,8 @@ func (d *desiredState) labelsChanged(ctx context.Context, fleet string) {
 	}
 }
 
-// run runs the render service until ctx ends; without one it returns at
-// once.
+// run runs the render service until ctx ends, first rendering every fleet
+// that has a head; without a service it returns at once.
 func (d *desiredState) run(ctx context.Context) error {
 	if d.svc == nil {
 		return nil
@@ -113,8 +161,29 @@ func (d *desiredState) run(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := d.svc.Run(ctx, d.triggers.ch); !errors.Is(err, context.Canceled) {
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error { return d.svc.Run(gctx, d.triggers.ch) })
+	g.Go(func() error { d.renderAtStart(gctx); return nil })
+	if err := g.Wait(); !errors.Is(err, context.Canceled) {
 		return err
 	}
 	return nil
+}
+
+// renderAtStart queues a head render for every fleet with a head, so
+// renders aren't stale after a restart. Unlike queue it waits for room
+// rather than drop one: there may be more fleets than the queue holds.
+func (d *desiredState) renderAtStart(ctx context.Context) {
+	fleets, err := d.revisions.Fleets(ctx)
+	if err != nil {
+		d.triggers.log.ErrorContext(ctx, "listing fleets to render at start", "err", err)
+		return
+	}
+	for _, fleet := range fleets {
+		select {
+		case d.triggers.ch <- render.Trigger{Fleet: fleet, Cause: render.CauseHead}:
+		case <-ctx.Done():
+			return
+		}
+	}
 }

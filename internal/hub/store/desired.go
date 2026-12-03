@@ -185,6 +185,19 @@ func (s *DesiredRevisions) Head(ctx context.Context, fleet string) (desiredstore
 		WHERE id = (SELECT revision_id FROM desired_heads WHERE fleet = $1)`, fleet))
 }
 
+// HeadFleets lists the fleets that have a head revision, sorted.
+func (s *DesiredRevisions) HeadFleets(ctx context.Context) ([]string, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT fleet FROM desired_heads ORDER BY fleet`)
+	if err != nil {
+		return nil, fmt.Errorf("listing fleets with a head: %w", err)
+	}
+	fleets, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("listing fleets with a head: %w", err)
+	}
+	return fleets, nil
+}
+
 // Meta is one revision of the fleet.
 func (s *DesiredRevisions) Meta(ctx context.Context, fleet string, id desiredstore.ID) (desiredstore.Meta, error) {
 	return scanRevision(s.Pool.QueryRow(ctx, `SELECT `+revisionCols+` FROM desired_revisions r WHERE fleet = $1 AND id = $2`, fleet, int64(id)))
