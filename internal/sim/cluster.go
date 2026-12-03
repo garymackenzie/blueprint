@@ -72,6 +72,19 @@ func (a *Agent) seedCluster(s *Site) {
 			})
 		}
 	}
+	// The watch coverage (ADR-0026): everything watched but OLM, which
+	// simulated clusters don't run.
+	var coverage []observe.KindCoverage
+	for _, k := range observe.DefaultKinds() {
+		state := observe.CoverageWatched
+		if k.Group == "operators.coreos.com" {
+			state = observe.CoverageAbsent
+		}
+		coverage = append(coverage, k.Coverage(state))
+	}
+	if r, err := observe.StatusResource(coverage); err == nil { // plain strings: can't fail
+		sum.Upsert(r)
+	}
 	for _, r := range sum.State.Resources(nil) {
 		a.store(r)
 	}

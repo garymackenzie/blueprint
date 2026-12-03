@@ -60,6 +60,8 @@ func realKinds(t *testing.T) map[agentv1.AgentMode]map[kindKey]bool {
 		sum.Upsert(r)
 	}
 	add(cluster, sum.State.Resources(func(k *agentv1.ResourceKey) bool { return k.GetApiVersion() == observe.SummaryAPIVersion }), nil)
+	status, sErr := observe.StatusResource(nil) // the watcher's coverage summary
+	add(cluster, []*agentv1.Resource{status}, sErr)
 	if len(cluster) < len(observe.DefaultKinds())+2 {
 		t.Fatalf("expected the Cluster and CNI summaries too: %v", cluster)
 	}

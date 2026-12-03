@@ -56,8 +56,11 @@ type Watcher struct {
 	Metadata  metadata.Interface
 	Discovery Discovery
 	Kinds     []observe.Kind
-	Sink      Sink
-	Log       *slog.Logger
+	// Excluded are the kinds the site's watch exclude list leaves out,
+	// reported as such in the watch coverage (ADR-0026).
+	Excluded []observe.Kind
+	Sink     Sink
+	Log      *slog.Logger
 	// Rediscover is how often APIs are looked for again (DefaultRediscover
 	// if zero); RetryAfterError how soon after a discovery error
 	// (DefaultRetryAfterError if zero).
@@ -67,6 +70,8 @@ type Watcher struct {
 	running map[schema.GroupVersionResource]*kindWatch
 	// discovered: a discovery pass has completed without errors.
 	discovered bool
+	// coverage is each kind's last known watch state, by group/kind.
+	coverage map[string]string
 }
 
 // kindWatch is one running informer.
@@ -163,13 +168,58 @@ func (w *Watcher) reconcile(ctx context.Context, wg *sync.WaitGroup) bool {
 		case running == nil && d.res[k.Resource]:
 			w.start(ctx, wg, k, gvr)
 		}
+		w.cover(k, d.ok, d.res[k.Resource], gvr)
 	}
+	w.reportCoverage(ctx)
 	if allOK {
 		w.mu.Lock()
 		w.discovered = true
 		w.mu.Unlock()
 	}
 	return allOK
+}
+
+// cover records k's watch state after a discovery pass: what discovery
+// found if it worked (served and watched, served but the watch couldn't
+// start, or not served), else the last state known.
+func (w *Watcher) cover(k observe.Kind, discovered, served bool, gvr schema.GroupVersionResource) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.coverage == nil {
+		w.coverage = map[string]string{}
+	}
+	key := k.Group + "/" + k.Kind
+	_, watching := w.running[gvr]
+	switch {
+	case discovered && watching:
+		w.coverage[key] = observe.CoverageWatched
+	case discovered && served:
+		w.coverage[key] = observe.CoverageUnavailable
+	case discovered:
+		w.coverage[key] = observe.CoverageAbsent
+	case w.coverage[key] == "":
+		w.coverage[key] = observe.CoverageUnavailable
+	}
+}
+
+// reportCoverage reports the ClusterAgentStatus summary: every watched
+// kind's state, and the excluded kinds.
+func (w *Watcher) reportCoverage(ctx context.Context) {
+	w.mu.Lock()
+	kinds := make([]observe.KindCoverage, 0, len(w.Kinds)+len(w.Excluded))
+	for _, k := range w.Kinds {
+		kinds = append(kinds, k.Coverage(w.coverage[k.Group+"/"+k.Kind]))
+	}
+	w.mu.Unlock()
+	for _, k := range w.Excluded {
+		kinds = append(kinds, k.Coverage(observe.CoverageExcluded))
+	}
+	r, err := observe.StatusResource(kinds)
+	if err != nil {
+		w.log().WarnContext(ctx, "reporting the watch coverage", "err", err)
+		return
+	}
+	w.Sink.Upsert(r)
 }
 
 func (w *Watcher) start(ctx context.Context, wg *sync.WaitGroup, k observe.Kind, gvr schema.GroupVersionResource) {

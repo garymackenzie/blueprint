@@ -31,7 +31,8 @@ func clusterWatcher(state *observe.State, exclude []string, log *slog.Logger) (*
 }
 
 func newWatcher(cfg *rest.Config, state *observe.State, exclude []string, log *slog.Logger) (*k8s.Watcher, error) {
-	kinds, err := observe.SelectKinds(observe.DefaultKinds(), exclude)
+	all := observe.DefaultKinds()
+	kinds, err := observe.SelectKinds(all, exclude)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +53,7 @@ func newWatcher(cfg *rest.Config, state *observe.State, exclude []string, log *s
 	}
 	return &k8s.Watcher{
 		Dynamic: dyn, Metadata: md, Discovery: disc,
-		Kinds: kinds, Sink: &observe.Summarizer{State: state}, Log: log,
+		Kinds: kinds, Excluded: observe.ExcludedKinds(all, kinds), Sink: &observe.Summarizer{State: state}, Log: log,
 	}, nil
 }
 
