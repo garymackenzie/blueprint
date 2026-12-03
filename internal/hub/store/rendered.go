@@ -128,6 +128,17 @@ WHERE t.fleet_id = $1
 
 // Get returns a target's stored render with its body, or render.ErrNotFound.
 func (s *Rendered) Get(ctx context.Context, id render.TargetID) (render.Stored, error) {
+	return getRender(ctx, s.Pool, id, true)
+}
+
+// rowQuerier is a pool or a transaction.
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// getRender reads a target's stored render, with its body if withBody,
+// or render.ErrNotFound.
+func getRender(ctx context.Context, q rowQuerier, id render.TargetID, withBody bool) (render.Stored, error) {
 	var (
 		st           render.Stored
 		status       string
@@ -135,11 +146,11 @@ func (s *Rendered) Get(ctx context.Context, id render.TargetID) (render.Stored, 
 		problems     []byte
 		invalidSince *time.Time
 	)
-	err := s.Pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 SELECT t.revision, t.status, t.digest, t.problems, t.rendered_at, t.changed_at, t.invalid_since, b.body
 FROM rendered_targets t
-LEFT JOIN rendered_bodies b ON t.status = 'ok' AND b.digest = t.digest
-WHERE t.fleet_id = $1 AND t.site_id = $2 AND t.cluster_id = $3`, id.Fleet, id.Site, id.Cluster).Scan(
+LEFT JOIN rendered_bodies b ON $4 AND t.status = 'ok' AND b.digest = t.digest
+WHERE t.fleet_id = $1 AND t.site_id = $2 AND t.cluster_id = $3`, id.Fleet, id.Site, id.Cluster, withBody).Scan(
 		&st.Revision, &status, &digest, &problems, &st.RenderedAt, &st.ChangedAt, &invalidSince, &st.Body)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return render.Stored{}, render.ErrNotFound
