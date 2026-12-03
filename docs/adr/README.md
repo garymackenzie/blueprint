@@ -27,5 +27,6 @@
 | [0023](0023-desired-state-revisions-and-git-sync.md) | Keep desired state as immutable revisions, with opt-in two-way Git sync | accepted |
 | [0024](0024-render-desired-state-into-comparable-items.md) | Render each target's desired state into checkable items, on the hub, with Helm compared at release level | accepted |
 | [0025](0025-invariants-as-built-in-go-rules.md) | Write invariants as built-in Go rules with typed params, and never let missing data pass | accepted |
+| [0026](0026-drift-reports-on-a-work-queue.md) | Compute drift per target on a JetStream work queue, store each report with its change history, and never count missing data as drift or in sync | accepted |
 
 New ADR: copy [`0000-template.md`](0000-template.md), take the next number, add a row here.
