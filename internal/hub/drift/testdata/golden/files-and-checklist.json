@@ -1,0 +1,204 @@
+{
+  "target": {
+    "fleet": "retail",
+    "site": "store-0001",
+    "cluster": "pos"
+  },
+  "engine": 1,
+  "revision": 7,
+  "render": "aaeefbc161f3b208491bf657de9d443f5f7c31b0a36af3fe136651e1dd7afc00",
+  "agents": [
+    {
+      "id": "retail/store-0001/pos",
+      "mode": "cluster",
+      "synced": true
+    },
+    {
+      "id": "retail/store-0001/pos/node-a",
+      "mode": "node",
+      "synced": true
+    },
+    {
+      "id": "retail/store-0001/pos/node-b",
+      "mode": "node",
+      "synced": true
+    }
+  ],
+  "layers": [
+    {
+      "layer": 1,
+      "inSync": 5,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 0,
+      "unchecked": 0,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 2,
+      "inSync": 17,
+      "drifted": 0,
+      "missing": 1,
+      "unexpected": 0,
+      "unknown": 4,
+      "unchecked": 0,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 3,
+      "inSync": 2,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 0,
+      "unchecked": 0,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 4,
+      "inSync": 3,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 0,
+      "unchecked": 1,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 5,
+      "inSync": 1,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 0,
+      "unchecked": 1,
+      "invariantsFailed": 0
+    },
+    {
+      "layer": 6,
+      "inSync": 1,
+      "drifted": 0,
+      "missing": 0,
+      "unexpected": 0,
+      "unknown": 2,
+      "unchecked": 0,
+      "invariantsFailed": 0
+    }
+  ],
+  "entries": [
+    {
+      "layer": 2,
+      "state": "missing",
+      "resource": {
+        "agent": "retail/store-0001/pos/node-b",
+        "group": "node.blueprint.dev",
+        "kind": "ManagedFile",
+        "name": "/etc/chrony.conf"
+      },
+      "from": "os.files[/etc/chrony.conf]",
+      "setBy": {
+        "scope": ""
+      }
+    },
+    {
+      "layer": 2,
+      "state": "unknown",
+      "resource": {
+        "agent": "retail/store-0001/pos/node-a",
+        "group": "node.blueprint.dev",
+        "kind": "ManagedFile",
+        "name": "/etc/hosts"
+      },
+      "reason": "the node agent doesn't report this file",
+      "from": "os.files[/etc/hosts]",
+      "setBy": {
+        "scope": ""
+      }
+    },
+    {
+      "layer": 2,
+      "state": "unknown",
+      "resource": {
+        "agent": "retail/store-0001/pos/node-a",
+        "group": "node.blueprint.dev",
+        "kind": "ManagedFile",
+        "name": "/etc/rancher/rke2/config.yaml"
+      },
+      "path": "sha256",
+      "op": "equal",
+      "expected": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+      "reason": "the file is root-only: the node agent reports a keyed hash only (ADR-0013)",
+      "from": "os.files[/etc/rancher/rke2/config.yaml].sha256",
+      "setBy": {
+        "scope": ""
+      }
+    },
+    {
+      "layer": 2,
+      "state": "unknown",
+      "resource": {
+        "agent": "retail/store-0001/pos/node-b",
+        "group": "node.blueprint.dev",
+        "kind": "ManagedFile",
+        "name": "/etc/hosts"
+      },
+      "reason": "the node agent doesn't report this file",
+      "from": "os.files[/etc/hosts]",
+      "setBy": {
+        "scope": ""
+      }
+    },
+    {
+      "layer": 2,
+      "state": "unknown",
+      "resource": {
+        "agent": "retail/store-0001/pos/node-b",
+        "group": "node.blueprint.dev",
+        "kind": "ManagedFile",
+        "name": "/etc/rancher/rke2/config.yaml"
+      },
+      "path": "sha256",
+      "op": "equal",
+      "expected": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+      "reason": "the node agent couldn't hash the file",
+      "from": "os.files[/etc/rancher/rke2/config.yaml].sha256",
+      "setBy": {
+        "scope": ""
+      }
+    },
+    {
+      "layer": 6,
+      "state": "unknown",
+      "resource": {
+        "agent": "retail/store-0001/pos",
+        "kind": "ConfigMap",
+        "namespace": "pos",
+        "name": "pos-config"
+      },
+      "reason": "the cluster agent reports ConfigMaps by name only",
+      "from": "workloads.manifests.pos-config",
+      "setBy": {
+        "scope": ""
+      }
+    },
+    {
+      "layer": 6,
+      "state": "unknown",
+      "resource": {
+        "agent": "retail/store-0001/pos",
+        "group": "apps",
+        "kind": "Deployment",
+        "namespace": "pos",
+        "name": "pos-api"
+      },
+      "path": "spec.replicas",
+      "reason": "malformed checklist",
+      "from": "workloads.manifests.pos-api.spec.replicas",
+      "setBy": {
+        "scope": ""
+      }
+    }
+  ],
+  "invariants": []
+}

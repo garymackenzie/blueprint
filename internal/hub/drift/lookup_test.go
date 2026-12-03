@@ -41,11 +41,7 @@ func lookupAgrees(t *testing.T, body, path string) {
 		return
 	}
 	want, wantOK := render.Field(decoded, path)
-	var got any
-	raw, gotOK := lookup([]byte(body), p)
-	if gotOK {
-		got, _ = decodeValid(raw, 0)
-	}
+	got, gotOK := newObserved(objKey{}, []byte(body)).field(p)
 	if wantOK != gotOK || !cmp.Equal(want, got) {
 		t.Errorf("lookup(%s, %q) = %#v, %v; render.Field = %#v, %v", body, path, got, gotOK, want, wantOK)
 	}
