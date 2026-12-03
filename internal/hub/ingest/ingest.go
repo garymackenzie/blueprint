@@ -73,6 +73,10 @@ type Ingestor struct {
 	MaxStoreRetries int
 	// Frames counts handled frames by type and outcome (optional).
 	Frames *prometheus.CounterVec
+	// Changed, if set, is called after an agent's observed state changed:
+	// a delta or a complete snapshot was applied (the drift engine's
+	// trigger, #33). Not for duplicates, gaps or heartbeats.
+	Changed func(ctx context.Context, id *agentv1.Identity)
 }
 
 // NewFramesCounter returns the counter for Ingestor.Frames.
@@ -134,6 +138,9 @@ func (i *Ingestor) snapshot(ctx context.Context, id *agentv1.Identity, mode agen
 	if err != nil {
 		return i.storeError(ctx, id, "snapshot", err)
 	}
+	if res == store.SnapshotApplied && i.Changed != nil {
+		i.Changed(ctx, id)
+	}
 	if res == store.SnapshotCorrupt {
 		i.log().WarnContext(ctx, "agent sent a snapshot that can't be applied; asking again",
 			"agent", store.AgentKey(id), "snapshot", s.GetSnapshotId())
@@ -150,6 +157,9 @@ func (i *Ingestor) delta(ctx context.Context, id *agentv1.Identity, mode agentv1
 		}
 		i.log().WarnContext(ctx, "giving up on agent delta after repeated failures", "agent", store.AgentKey(id))
 		return Drop
+	}
+	if dec == state.DeltaApply && i.Changed != nil {
+		i.Changed(ctx, id)
 	}
 	if dec != state.DeltaGap {
 		return Done

@@ -69,28 +69,32 @@ func TestHandle(t *testing.T) {
 		want      Outcome
 		requested []agentv1.ResyncRequest_Reason
 		sent      []agentv1.ResyncRequest_Reason
+		changed   bool
 	}{
-		{"delta applied", fakeStore{delta: state.DeltaApply}, frame(&agentv1.StateDelta{}), 1, Done, nil, nil},
-		{"delta duplicate", fakeStore{delta: state.DeltaDuplicate}, frame(&agentv1.StateDelta{}), 1, Done, nil, nil},
-		{"delta gap: retry", fakeStore{delta: state.DeltaGap}, frame(&agentv1.StateDelta{}), 2, Retry, nil, nil},
-		{"delta gap persists: resync", fakeStore{delta: state.DeltaGap, allow: true}, frame(&agentv1.StateDelta{}), 3, Done, []agentv1.ResyncRequest_Reason{gap}, []agentv1.ResyncRequest_Reason{gap}},
-		{"delta gap, resync rate-limited", fakeStore{delta: state.DeltaGap}, frame(&agentv1.StateDelta{}), 3, Done, []agentv1.ResyncRequest_Reason{gap}, nil},
-		{"delta gap while a snapshot arrives: keep it", fakeStore{delta: state.DeltaGap, staging: true}, frame(&agentv1.StateDelta{}), 3, Retry, []agentv1.ResyncRequest_Reason{gap}, nil},
-		{"snapshot applied", fakeStore{snap: store.SnapshotApplied}, frame(&agentv1.StateSnapshot{}), 1, Done, nil, nil},
-		{"snapshot corrupt: ask again", fakeStore{snap: store.SnapshotCorrupt, allow: true}, frame(&agentv1.StateSnapshot{}), 1, Done, []agentv1.ResyncRequest_Reason{mismatch}, []agentv1.ResyncRequest_Reason{mismatch}},
-		{"heartbeat in step", fakeStore{}, frame(&agentv1.Heartbeat{}), 1, Done, nil, nil},
-		{"heartbeat wants resync", fakeStore{verdict: state.HeartbeatVerdict{Resync: true, Reason: mismatch}}, frame(&agentv1.Heartbeat{}), 1, Done, nil, []agentv1.ResyncRequest_Reason{mismatch}},
-		{"unstorable data: drop", fakeStore{err: store.ErrInvalidResource}, frame(&agentv1.StateDelta{}), 1, Drop, nil, nil},
-		{"store down: retry", fakeStore{err: errors.New("connection refused")}, frame(&agentv1.Heartbeat{}), 1, Retry, nil, nil},
-		{"snapshot, store down: retry", fakeStore{err: errors.New("connection refused")}, frame(&agentv1.StateSnapshot{}), 1, Retry, nil, nil},
-		{"other frame: ignored", fakeStore{}, frame(&agentv1.Ack{}), 1, Done, nil, nil},
+		{"delta applied", fakeStore{delta: state.DeltaApply}, frame(&agentv1.StateDelta{}), 1, Done, nil, nil, true},
+		{"delta duplicate", fakeStore{delta: state.DeltaDuplicate}, frame(&agentv1.StateDelta{}), 1, Done, nil, nil, false},
+		{"delta gap: retry", fakeStore{delta: state.DeltaGap}, frame(&agentv1.StateDelta{}), 2, Retry, nil, nil, false},
+		{"delta gap persists: resync", fakeStore{delta: state.DeltaGap, allow: true}, frame(&agentv1.StateDelta{}), 3, Done, []agentv1.ResyncRequest_Reason{gap}, []agentv1.ResyncRequest_Reason{gap}, false},
+		{"delta gap, resync rate-limited", fakeStore{delta: state.DeltaGap}, frame(&agentv1.StateDelta{}), 3, Done, []agentv1.ResyncRequest_Reason{gap}, nil, false},
+		{"delta gap while a snapshot arrives: keep it", fakeStore{delta: state.DeltaGap, staging: true}, frame(&agentv1.StateDelta{}), 3, Retry, []agentv1.ResyncRequest_Reason{gap}, nil, false},
+		{"snapshot applied", fakeStore{snap: store.SnapshotApplied}, frame(&agentv1.StateSnapshot{}), 1, Done, nil, nil, true},
+		{"snapshot corrupt: ask again", fakeStore{snap: store.SnapshotCorrupt, allow: true}, frame(&agentv1.StateSnapshot{}), 1, Done, []agentv1.ResyncRequest_Reason{mismatch}, []agentv1.ResyncRequest_Reason{mismatch}, false},
+		{"heartbeat in step", fakeStore{}, frame(&agentv1.Heartbeat{}), 1, Done, nil, nil, false},
+		{"heartbeat wants resync", fakeStore{verdict: state.HeartbeatVerdict{Resync: true, Reason: mismatch}}, frame(&agentv1.Heartbeat{}), 1, Done, nil, []agentv1.ResyncRequest_Reason{mismatch}, false},
+		{"unstorable data: drop", fakeStore{err: store.ErrInvalidResource}, frame(&agentv1.StateDelta{}), 1, Drop, nil, nil, false},
+		{"store down: retry", fakeStore{err: errors.New("connection refused")}, frame(&agentv1.Heartbeat{}), 1, Retry, nil, nil, false},
+		{"snapshot, store down: retry", fakeStore{err: errors.New("connection refused")}, frame(&agentv1.StateSnapshot{}), 1, Retry, nil, nil, false},
+		{"other frame: ignored", fakeStore{}, frame(&agentv1.Ack{}), 1, Done, nil, nil, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			s := tt.store
-			var sent []agentv1.ResyncRequest_Reason
-			i := &Ingestor{Store: &s, Frames: NewFramesCounter(), Resync: func(_ context.Context, _ *agentv1.Identity, r *agentv1.ResyncRequest) error {
+			var (
+				sent    []agentv1.ResyncRequest_Reason
+				changed bool
+			)
+			i := &Ingestor{Store: &s, Frames: NewFramesCounter(), Changed: func(context.Context, *agentv1.Identity) { changed = true }, Resync: func(_ context.Context, _ *agentv1.Identity, r *agentv1.ResyncRequest) error {
 				sent = append(sent, r.GetReason())
 				return errors.New("agent not connected") // delivery failures are not fatal
 			}}
@@ -99,6 +103,9 @@ func TestHandle(t *testing.T) {
 			}
 			if len(s.requested) != len(tt.requested) || len(sent) != len(tt.sent) {
 				t.Fatalf("requested %v (want %v), sent %v (want %v)", s.requested, tt.requested, sent, tt.sent)
+			}
+			if changed != tt.changed {
+				t.Errorf("Changed called: %v, want %v", changed, tt.changed)
 			}
 			metrics := make(chan prometheus.Metric, 4)
 			i.Frames.Collect(metrics)
