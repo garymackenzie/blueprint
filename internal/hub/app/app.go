@@ -111,7 +111,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	if tunnel != nil {
 		bus = tunnel.bus
 	}
-	// TODO(#30): pass the desired-state store's RevisionReader, adapted to
+	// TODO(#206): pass the desired-state store's RevisionReader, adapted to
 	// render.Revisions, so the render service runs (and queue a CauseHead
 	// for every fleet at start); until then the API serves stored renders
 	// only.
