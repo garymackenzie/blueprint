@@ -34,8 +34,11 @@ const (
 // Invariant is an invariant enabled for a target (#32), with its effective
 // parameters.
 type Invariant struct {
-	Params map[string]any   `json:"params,omitempty"`
-	SetBy  desired.ScopeRef `json:"setBy"`
+	Params map[string]any `json:"params,omitempty"`
+	// Severity is the operator's override of the rule's default severity;
+	// empty keeps the default (ADR-0025).
+	Severity string           `json:"severity,omitempty"`
+	SetBy    desired.ScopeRef `json:"setBy"`
 }
 
 // Rendered is a target's checklist. It leaves out the target's site and
@@ -165,10 +168,13 @@ func build(eff *desired.Effective) Rendered {
 	}
 	slices.Sort(out.ExclusiveNamespaces)
 	for name, inv := range eff.Spec.Invariants {
+		if inv == nil || inv.Remove {
+			continue
+		}
 		if out.Invariants == nil {
 			out.Invariants = map[string]Invariant{}
 		}
-		out.Invariants[name] = Invariant{Params: inv.Params, SetBy: b.setBy(desired.Path{"invariants", name})}
+		out.Invariants[name] = Invariant{Params: inv.Params, Severity: inv.Severity, SetBy: b.setBy(desired.Path{"invariants", name})}
 	}
 	return out
 }

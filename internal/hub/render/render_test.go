@@ -204,3 +204,32 @@ func TestRenderEmptyDesiredState(t *testing.T) {
 		t.Errorf("body = %s", got.Body)
 	}
 }
+
+// An operator's severity override reaches the rendered checklist, where the
+// drift engine evaluates invariants from (#33), still attributed to the
+// scope that enabled the rule; a removed one is gone.
+func TestRenderInvariantSeverity(t *testing.T) {
+	t.Parallel()
+	s := newSet(t, `kind: Global
+metadata: {fleet: f}
+invariants:
+  secure-boot-enabled: {}
+  containers-have-limits: {}
+---
+kind: Site
+metadata: {fleet: f, name: s1}
+invariants:
+  secure-boot-enabled: {severity: low}
+  containers-have-limits: {remove: true}
+`)
+	body, err := Render(s, site).Decode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]Invariant{
+		"secure-boot-enabled": {Severity: "low", SetBy: desired.ScopeRef{Scope: "Global", File: "doc0.yaml", Line: 5}},
+	}
+	if diff := cmp.Diff(want, body.Invariants); diff != "" {
+		t.Errorf("invariants (-want +got):\n%s", diff)
+	}
+}

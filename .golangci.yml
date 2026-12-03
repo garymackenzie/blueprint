@@ -80,6 +80,7 @@ linters:
             - "**/internal/hub/desiredstore/*.go"
             - "**/internal/hub/render/*.go"
             - "**/internal/hub/render/**/*.go"
+            - "**/internal/hub/vercmp/*.go"
           deny:
             - pkg: github.com/anthropics/anthropic-sdk-go
               desc: drift detection and rendering are deterministic (ADR-0003)

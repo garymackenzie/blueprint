@@ -75,8 +75,20 @@ func TestNodeItemPathsExistInReports(t *testing.T) {
 		}
 	}
 	yes := true
+	// The OSRelease summary as the agent itself builds it.
+	inv := &osinv.Inventory{Release: osinv.Release{ID: "x", VersionID: "1"}}
+	res, err := inv.Resources()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var osRelease json.RawMessage
+	for _, r := range res {
+		if r.GetKey().GetKind() == "OSRelease" {
+			osRelease = r.GetJson()
+		}
+	}
 	reports := map[string]any{
-		"OSRelease":   osinv.Release{ID: "x", VersionID: "1"},
+		"OSRelease":   osRelease,
 		"Kernel":      osinv.Kernel{Cmdline: "quiet"},
 		"Package":     osinv.Package{Name: "x", Versions: []string{"1"}},
 		"Sysctl":      osinv.Sysctl{Key: "x", Configured: "1"},

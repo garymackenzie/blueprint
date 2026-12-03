@@ -98,31 +98,3 @@ func TestOSRollbackAvailable(t *testing.T) {
 		},
 	))
 }
-
-func TestCompareVersions(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		a, b string
-		want int
-	}{
-		{"6.4.0", "6.4.0", 0},
-		{"6.4.0-150600.23.25-default", "6.4.0-150600.23.25", 1},
-		{"6.4.0-150600.23.9", "6.4.0-150600.23.25", -1},
-		{"6.12.0", "6.4.0", 1},
-		{"1.0a", "1.0b", -1},
-		{"1.0", "1.0a", -1},
-		{"1.0.1", "1.0a", 1}, // a number is newer than letters
-		{"v1.33.4+k3s1", "v1.33.10+k3s1", -1},
-		{"1.0", "1.0.0", -1},
-		{"007", "7", 0},
-		{"", "1", -1},
-	}
-	for _, tt := range tests {
-		if got := compareVersions(tt.a, tt.b); got != tt.want {
-			t.Errorf("compareVersions(%q, %q) = %d; want %d", tt.a, tt.b, got, tt.want)
-		}
-		if got := compareVersions(tt.b, tt.a); got != -tt.want {
-			t.Errorf("compareVersions(%q, %q) = %d; want %d", tt.b, tt.a, got, -tt.want)
-		}
-	}
-}
