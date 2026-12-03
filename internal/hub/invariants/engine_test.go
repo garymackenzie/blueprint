@@ -238,6 +238,19 @@ func TestEvaluateIsDeterministic(t *testing.T) {
 	}
 }
 
+func TestViewKinds(t *testing.T) {
+	t.Parallel()
+	v := NewView(nil, []Object{
+		{Agent: "a", APIVersion: "v1", Kind: "Pod", Name: "p"},
+		{Agent: "a", APIVersion: "apps/v1", Kind: "Deployment", Name: "d"},
+		{Agent: "b", APIVersion: "v1", Kind: "Pod", Name: "q"},
+	})
+	want := [][2]string{{"apps/v1", "Deployment"}, {"v1", "Pod"}}
+	if diff := cmp.Diff(want, v.Kinds()); diff != "" {
+		t.Errorf("Kinds (-want +got):\n%s", diff)
+	}
+}
+
 func TestEvaluateCancelled(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())

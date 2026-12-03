@@ -1,7 +1,6 @@
 package drift
 
 import (
-	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -9,16 +8,30 @@ import (
 	"github.com/garymackenzie/blueprint/internal/hub/vercmp"
 )
 
-// decodeJSON decodes data keeping numbers exact (json.Number), so 3 and
-// 3.0 compare equal without float rounding.
+// decodeJSON decodes one JSON value keeping numbers exact (json.Number),
+// so 3 and 3.0 compare equal without float rounding: what a json.Decoder
+// with UseNumber gives, without reflection (decodeValid). TestDecodeJSON
+// and FuzzDecodeJSON hold the two equal.
 func decodeJSON(data []byte) (any, bool) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil || dec.More() {
+	if !json.Valid(data) {
 		return nil, false
 	}
+	v, _ := decodeValid(data, skipSpace(data, 0))
 	return v, true
+}
+
+// sameScalar reports whether want and got are the same string, or the
+// same number written the same way.
+func sameScalar(want, got any) bool {
+	switch w := want.(type) {
+	case string:
+		g, ok := got.(string)
+		return ok && w == g
+	case json.Number:
+		g, ok := got.(json.Number)
+		return ok && w == g
+	}
+	return false
 }
 
 // field is one expected field of an item, ready to compare.
@@ -62,7 +75,7 @@ func (f field) matches(got any) bool {
 	case render.OpImageTag:
 		want, okW := f.want.(string)
 		image, okG := got.(string)
-		return okW && okG && imageTag(image) == want
+		return okW && okG && sameTag(imageTag(image), want)
 	}
 	return false
 }
@@ -73,6 +86,9 @@ func (f field) matches(got any) bool {
 // by item with the same length and order, numbers by value, quantities by
 // parsed value when the field holds them.
 func (f field) equal(want, got any) bool {
+	if sameScalar(want, got) {
+		return true // the common case, and no parsing
+	}
 	if f.quantity {
 		if a, ok := parseQuantity(want); ok {
 			b, ok := parseQuantity(got)
@@ -167,6 +183,18 @@ func imageTag(image string) string {
 	last := image[strings.LastIndexByte(image, '/')+1:]
 	_, tag, _ := strings.Cut(last, ":")
 	return tag
+}
+
+// sameTag compares image tags, a leading "v" before a digit aside:
+// projects tag v1.18.2 and desired state says version 1.18.2.
+func sameTag(a, b string) bool {
+	trim := func(t string) string {
+		if len(t) > 1 && t[0] == 'v' && t[1] >= '0' && t[1] <= '9' {
+			return t[1:]
+		}
+		return t
+	}
+	return a != "" && trim(a) == trim(b)
 }
 
 // satisfies reports whether version v meets constraint c, written as an

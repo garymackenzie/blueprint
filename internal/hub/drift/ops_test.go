@@ -87,7 +87,6 @@ func TestOperators(t *testing.T) {
 		{"version k8s minimum", "version", render.OpVersion, k8s, `">=v1.31.0"`, `"v1.31.4+rke2r1"`, true},
 		{"version k8s not a version", "version", render.OpVersion, k8s, `">= v1.31"`, `"latest"`, false},
 		{"version semver", "version", render.OpVersion, semver, `"1.2.3"`, `"v1.2.3"`, true},
-		{"version unknown order", "version", render.OpVersion, "", `"1"`, `"1"`, false},
 		{"version wanted not a string", "version", render.OpVersion, semver, `1`, `"1"`, false},
 		{"version reported not a string", "version", render.OpVersion, semver, `"1"`, `1`, false},
 
@@ -104,11 +103,12 @@ func TestOperators(t *testing.T) {
 
 		{"imageTag", "image", render.OpImageTag, "", `"v1.18.2"`, `"quay.io/cilium/cilium:v1.18.2@sha256:abc"`, true},
 		{"imageTag registry port", "image", render.OpImageTag, "", `"1.4"`, `"registry:5000/shop/web:1.4"`, true},
+		{"imageTag without the v", "image", render.OpImageTag, "", `"1.18.2"`, `"quay.io/cilium/cilium:v1.18.2"`, true},
+		{"imageTag v wanted, plain tag", "image", render.OpImageTag, "", `"v1.4"`, `"shop/web:1.4"`, true},
+		{"imageTag v alone", "image", render.OpImageTag, "", `"v"`, `"shop/web:1.4"`, false},
 		{"imageTag differs", "image", render.OpImageTag, "", `"1.4"`, `"shop/web:1.3"`, false},
 		{"imageTag none", "image", render.OpImageTag, "", `"1.4"`, `"registry:5000/shop/web"`, false},
 		{"imageTag not a string", "image", render.OpImageTag, "", `"1.4"`, `{"tag":"1.4"}`, false},
-
-		{"unknown operator", "x", "regex", "", `"a"`, `"a"`, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -185,6 +185,8 @@ func TestNewFieldRejectsMalformedChecklists(t *testing.T) {
 		{Path: "spec..x", Op: render.OpEqual, Value: json.RawMessage(`1`)},
 		{Path: "spec.x", Op: render.OpEqual, Value: json.RawMessage(`{`)},
 		{Path: "spec.x", Op: render.OpEqual, Value: json.RawMessage(`1 2`)},
+		{Path: "spec.x", Op: "regex", Value: json.RawMessage(`"a"`)},
+		{Path: "version", Op: render.OpVersion, Value: json.RawMessage(`"1"`)},
 	} {
 		if _, _, ok := newField(deployment, e); ok {
 			t.Errorf("newField(%+v) accepted", e)
