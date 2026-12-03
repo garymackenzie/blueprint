@@ -106,6 +106,12 @@ Desired-state revisions on the hub (ADR-0023):
   bp desired git-resolve --fleet F          end a conflict (admin): blueprint pushes the
          --winner blueprint|git               head's files to Git; git imports the branch
 
+Drift (ADR-0026):
+  bp drift show FLEET/SITE[/CLUSTER]        the target's drift report: counts per layer, each
+         [--layer L] [--state S] [-o json]    item not in sync, and invariants not passing
+  bp drift history FLEET/SITE[/CLUSTER]     past reports, newest first
+         [--limit 20] [-o json]
+
 Other:
   bp version
 
@@ -255,6 +261,8 @@ func dispatch(e env, rest []string) error {
 		return siteLabel(e, rest[2:])
 	case cmd == "desired":
 		return desiredCmd(e, sub, rest[min(2, len(rest)):])
+	case cmd == "drift":
+		return driftCmd(e, sub, rest[min(2, len(rest)):])
 	case cmd == "node" && sub == "inventory":
 		return nodeInventory(e, rest[2:])
 	default:
