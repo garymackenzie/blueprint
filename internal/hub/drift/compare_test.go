@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -63,6 +64,25 @@ func TestCleanRetailClusterHasNoDrift(t *testing.T) {
 	if diff := cmp.Diff(want, totals(r)); diff != "" {
 		t.Errorf("totals (-want +got):\n%s", diff)
 	}
+	if len(r.Invariants) != 2 || r.Stale {
+		t.Errorf("%d invariant results, stale %v; want the render's 2, not stale", len(r.Invariants), r.Stale)
+	}
+	for _, res := range r.Invariants {
+		if res.Status != invariants.StatusPass {
+			t.Errorf("invariant %s: %s (%s)", res.Rule, res.Status, res.Reason)
+		}
+	}
+}
+
+func TestSeverityRank(t *testing.T) {
+	t.Parallel()
+	got := []int{
+		severityRank(invariants.SeverityCritical), severityRank(invariants.SeverityHigh),
+		severityRank(invariants.SeverityMedium), severityRank(invariants.SeverityLow), severityRank("odd"),
+	}
+	if !slices.IsSorted(got) || got[0] != 0 || got[4] != 4 {
+		t.Errorf("ranks %v", got)
+	}
 }
 
 // Every state and every reason, against golden reports.
@@ -101,6 +121,20 @@ func TestCompareGolden(t *testing.T) {
 					Status:     fwinv.Status{State: "available", Vendor: "HPE", Model: "ProLiant DL360 Gen11"},
 					Components: []fwinv.Component{{Key: "rom", Class: "bios", Name: "System ROM", Version: "U54 v2.42 (03/12/2026)"}},
 				})
+			},
+		},
+		{
+			name: "invariants and a stale agent",
+			fleet: func(f *fleet) {
+				pod := obj("v1", "Pod", "pos", "pos-api-6d4b-x2x9q", map[string]any{"spec": map[string]any{"containers": []any{
+					map[string]any{"name": "api", "image": "x:1", "securityContext": map[string]any{"privileged": true}},
+				}}})
+				pod["metadata"].(map[string]any)["ownerReferences"] = []any{map[string]any{"kind": "ReplicaSet", "name": "pos-api-6d4b"}}
+				f.kube(pod)
+				f.edit(dellNode, "BIOSSettings", "", "bios", func(b map[string]any) {
+					b["secureBoot"] = map[string]any{"enabled": false}
+				})
+				f.agents[hpeNode].Stale = true
 			},
 		},
 		{
@@ -426,23 +460,32 @@ func BenchmarkCompare(b *testing.B) {
 		f.agent(n, invariants.ModeNode)
 		f.node(n, &inv, nil)
 	}
+	// The drift checks alone, then with the retail invariants, which
+	// decode every Pod (ADR-0025's engine, measured separately).
 	st := withBody(b, retailRender(b), func(r *render.Rendered) {
+		r.Items, r.ExclusiveNamespaces, r.Invariants = items, []string{"shop"}, nil
+	})
+	withInvariants := withBody(b, retailRender(b), func(r *render.Rendered) {
 		r.Items, r.ExclusiveNamespaces = items, []string{"shop"}
 	})
-	in := Input{Target: retail, Render: st, View: f.view()}
 	if n := len(f.objects); n < 2000 {
 		b.Fatalf("%d objects", n)
 	}
-	list, err := Prepare(st)
-	if err != nil {
-		b.Fatal(err)
-	}
+	view := f.view()
 	for _, bc := range []struct {
-		name string
-		list *Checklist
-	}{{"prepared", list}, {"preparing", nil}} {
+		name    string
+		st      render.Stored
+		prepare bool
+	}{{"prepared", st, true}, {"preparing", st, false}, {"prepared with invariants", withInvariants, true}} {
+		in := Input{Target: retail, Render: bc.st, View: view}
+		if bc.prepare {
+			list, err := Prepare(bc.st)
+			if err != nil {
+				b.Fatal(err)
+			}
+			in.Checklist = list
+		}
 		b.Run(bc.name, func(b *testing.B) {
-			in.Checklist = bc.list
 			b.ReportAllocs()
 			for b.Loop() {
 				if _, err := Compare(context.Background(), in); err != nil {

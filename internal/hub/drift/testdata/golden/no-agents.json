@@ -138,5 +138,32 @@
       }
     }
   ],
-  "invariants": []
+  "invariants": [
+    {
+      "rule": "no-privileged-pods",
+      "layer": 6,
+      "severity": "critical",
+      "status": "unknown",
+      "reason": "no Pods reported",
+      "checked": 0,
+      "source": {
+        "scope": "Global",
+        "file": "global.yaml",
+        "line": 66
+      }
+    },
+    {
+      "rule": "secure-boot-enabled",
+      "layer": 1,
+      "severity": "critical",
+      "status": "unknown",
+      "reason": "no node agents reported",
+      "checked": 0,
+      "source": {
+        "scope": "Global",
+        "file": "global.yaml",
+        "line": 65
+      }
+    }
+  ]
 }

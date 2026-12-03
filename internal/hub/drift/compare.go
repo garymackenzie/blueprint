@@ -24,6 +24,8 @@ type Input struct {
 	Checklist *Checklist
 	// View is the target's agents and what they report.
 	View invariants.View
+	// Library holds the invariant rules; nil uses invariants.Builtin().
+	Library *invariants.Library
 }
 
 // ErrNotComparable means the render can't be compared: it is invalid, or
@@ -49,7 +51,53 @@ func Compare(ctx context.Context, in Input) (*Report, error) {
 		c.item(&list.body.Items[i])
 	}
 	c.exclusive()
-	return c.report(), nil
+	r := c.report()
+	if err := c.invariants(ctx, r); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// invariants evaluates the rendered invariants (ADR-0025) into r: their
+// results, and per layer the failures and the worst failed severity.
+// Plain drift carries no severity (Q7).
+func (c *comparer) invariants(ctx context.Context, r *Report) error {
+	lib := c.in.Library
+	if lib == nil {
+		lib = invariants.Builtin()
+	}
+	t := invariants.Target{Fleet: c.in.Target.Fleet, Site: c.in.Target.Site, Cluster: c.in.Target.Cluster}
+	rep, err := invariants.EvaluateConfig(ctx, lib, t, c.list.invariants, c.in.View)
+	if err != nil {
+		return fmt.Errorf("evaluating invariants for %v: %w", c.in.Target, err)
+	}
+	r.Invariants = rep.Results
+	for _, res := range rep.Results {
+		if res.Status != invariants.StatusFail {
+			continue
+		}
+		i := slices.IndexFunc(r.Layers, func(l LayerSummary) bool { return l.Layer == res.Layer })
+		if i < 0 {
+			r.Layers = append(r.Layers, LayerSummary{Layer: res.Layer})
+			slices.SortFunc(r.Layers, func(a, b LayerSummary) int { return cmp.Compare(a.Layer, b.Layer) })
+			i = slices.IndexFunc(r.Layers, func(l LayerSummary) bool { return l.Layer == res.Layer })
+		}
+		l := &r.Layers[i]
+		l.InvariantsFailed++
+		if l.WorstSeverity == "" || severityRank(res.Severity) < severityRank(l.WorstSeverity) {
+			l.WorstSeverity = res.Severity
+		}
+	}
+	return nil
+}
+
+// severityRank orders severities, most severe first; an unknown one last.
+func severityRank(s invariants.Severity) int {
+	order := []invariants.Severity{invariants.SeverityCritical, invariants.SeverityHigh, invariants.SeverityMedium, invariants.SeverityLow}
+	if i := slices.Index(order, s); i >= 0 {
+		return i
+	}
+	return len(order)
 }
 
 // comparer holds one comparison's state.
@@ -304,6 +352,7 @@ func (c *comparer) report() *Report {
 	}
 	for _, a := range c.in.View.Agents() {
 		r.Agents = append(r.Agents, AgentStatus{ID: a.ID, Mode: a.Mode, Synced: a.Synced, Stale: a.Stale})
+		r.Stale = r.Stale || a.Stale // compared on its last report (Q2)
 	}
 	for _, l := range c.layers {
 		r.Layers = append(r.Layers, *l)

@@ -157,5 +157,30 @@
       }
     }
   ],
-  "invariants": []
+  "invariants": [
+    {
+      "rule": "no-privileged-pods",
+      "layer": 6,
+      "severity": "critical",
+      "status": "pass",
+      "checked": 1,
+      "source": {
+        "scope": "Global",
+        "file": "global.yaml",
+        "line": 66
+      }
+    },
+    {
+      "rule": "secure-boot-enabled",
+      "layer": 1,
+      "severity": "critical",
+      "status": "pass",
+      "checked": 2,
+      "source": {
+        "scope": "Global",
+        "file": "global.yaml",
+        "line": 65
+      }
+    }
+  ]
 }

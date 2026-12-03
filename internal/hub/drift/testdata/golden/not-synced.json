@@ -154,5 +154,44 @@
       }
     }
   ],
-  "invariants": []
+  "invariants": [
+    {
+      "rule": "no-privileged-pods",
+      "layer": 6,
+      "severity": "critical",
+      "status": "unknown",
+      "reason": "1 could not be checked",
+      "checked": 0,
+      "evidence": [
+        {
+          "agent": "retail/store-0001/pos",
+          "note": "no complete report from this agent yet"
+        }
+      ],
+      "source": {
+        "scope": "Global",
+        "file": "global.yaml",
+        "line": 66
+      }
+    },
+    {
+      "rule": "secure-boot-enabled",
+      "layer": 1,
+      "severity": "critical",
+      "status": "unknown",
+      "reason": "1 could not be checked",
+      "checked": 1,
+      "evidence": [
+        {
+          "agent": "retail/store-0001/pos/node-a",
+          "note": "no complete report from this agent yet"
+        }
+      ],
+      "source": {
+        "scope": "Global",
+        "file": "global.yaml",
+        "line": 65
+      }
+    }
+  ]
 }
