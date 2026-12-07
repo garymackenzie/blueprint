@@ -187,3 +187,52 @@ func addCell(a *HeatCell, b HeatCell) {
 		a.WorstSeverity = b.WorstSeverity
 	}
 }
+
+// Facets are the values a fleet's drift can be filtered by, with how many
+// targets have each.
+type Facets struct {
+	Groups []GroupFacet `json:"groups"`
+	Labels []LabelFacet `json:"labels"`
+	// Truncated: there were more groups, label keys or values than shown
+	// (MaxFacetGroups, MaxFacetKeys, MaxFacetValues).
+	Truncated bool `json:"truncated"`
+}
+
+// Facet limits.
+const (
+	MaxFacetGroups = 200
+	MaxFacetKeys   = 20
+	MaxFacetValues = 50
+)
+
+// GroupFacet is a desired-state group: its targets, and how many of them
+// have drift.
+type GroupFacet struct {
+	Name    string `json:"name"`
+	Targets int    `json:"targets"`
+	Drifted int    `json:"drifted"`
+}
+
+// LabelFacet is a site label key and its most common values.
+type LabelFacet struct {
+	Key    string       `json:"key"`
+	Values []LabelValue `json:"values"`
+}
+
+// LabelValue is a label value and its targets.
+type LabelValue struct {
+	Value   string `json:"value"`
+	Targets int    `json:"targets"`
+}
+
+// FleetTotals counts a fleet's targets: with drift, with unknown items
+// only, with failed invariants, stale, and with invalid desired state.
+type FleetTotals struct {
+	Fleet            string `json:"fleet"`
+	Targets          int    `json:"targets"`
+	Drifted          int    `json:"drifted"`
+	UnknownOnly      int    `json:"unknownOnly"`
+	FailedInvariants int    `json:"failedInvariants"`
+	Stale            int    `json:"stale"`
+	Invalid          int    `json:"invalid"`
+}

@@ -3,9 +3,13 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/garymackenzie/blueprint/internal/hub/drift"
 	"github.com/garymackenzie/blueprint/internal/hub/invariants"
@@ -206,4 +210,142 @@ FROM pl LEFT JOIN gk USING (g) GROUP BY gk.key, pl.layer`, args...)
 	}
 	h.Rows, h.TruncatedRows = drift.BuildHeatmap(tallies, drift.MaxHeatmapRows)
 	return h, nil
+}
+
+// Facets lists the desired-state groups and site labels of the targets
+// the filter matches, with their target counts: at most MaxFacetGroups
+// groups, and the MaxFacetValues most common values of the MaxFacetKeys
+// most common label keys.
+func (d *DriftReports) Facets(ctx context.Context, fleet string, f drift.Filter) (drift.Facets, error) {
+	out := drift.Facets{Groups: []drift.GroupFacet{}, Labels: []drift.LabelFacet{}}
+	args := []any{fleet}
+	where, err := driftFilter(f, &args)
+	if err != nil {
+		return drift.Facets{}, err
+	}
+	args = append(args, drift.MaxFacetGroups+1)
+	rows, err := d.Pool.Query(ctx, `
+SELECT substr(sc, 7), count(*), count(*) FILTER (WHERE r.drifted > 0)
+FROM drift_reports r
+JOIN rendered_targets t ON t.fleet_id = r.fleet_id AND t.site_id = r.site_id AND t.cluster_id = r.cluster_id AND t.status = 'ok'
+JOIN rendered_bodies b ON b.digest = t.digest
+CROSS JOIN LATERAL unnest(b.scopes) sc
+WHERE r.fleet_id = $1 AND starts_with(sc, 'Group ')`+where+`
+GROUP BY 1 ORDER BY 2 DESC, 1
+LIMIT $`+strconv.Itoa(len(args)), args...)
+	if err != nil {
+		return drift.Facets{}, fmt.Errorf("listing the drift groups of %s: %w", fleet, err)
+	}
+	out.Groups, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (drift.GroupFacet, error) {
+		var g drift.GroupFacet
+		return g, row.Scan(&g.Name, &g.Targets, &g.Drifted)
+	})
+	if err != nil {
+		return drift.Facets{}, fmt.Errorf("listing the drift groups of %s: %w", fleet, err)
+	}
+	if len(out.Groups) > drift.MaxFacetGroups {
+		out.Groups, out.Truncated = out.Groups[:drift.MaxFacetGroups], true
+	}
+	if out.Labels, err = d.labelFacets(ctx, fleet, args[:len(args)-1], where, &out.Truncated); err != nil {
+		return drift.Facets{}, err
+	}
+	return out, nil
+}
+
+// labelFacets lists the most common site label keys and values of the
+// reports where selects (args are its values), setting truncated if
+// there are more.
+func (d *DriftReports) labelFacets(ctx context.Context, fleet string, args []any, where string, truncated *bool) ([]drift.LabelFacet, error) {
+	n := len(args)
+	args = append(args, drift.MaxFacetKeys+1, drift.MaxFacetValues+1)
+	rows, err := d.Pool.Query(ctx, `
+WITH kv AS (
+    SELECT e.key, e.value, count(*) AS n
+    FROM drift_reports r
+    JOIN sites s ON s.fleet_id = r.fleet_id AND s.id = r.site_id
+    CROSS JOIN LATERAL jsonb_each_text(s.labels) e
+    WHERE r.fleet_id = $1`+where+`
+    GROUP BY 1, 2
+), k AS (
+    SELECT key, row_number() OVER (ORDER BY sum(n) DESC, key) AS rk FROM kv GROUP BY key
+), v AS (
+    SELECT kv.key, kv.value, kv.n, k.rk, row_number() OVER (PARTITION BY kv.key ORDER BY kv.n DESC, kv.value) AS vr
+    FROM kv JOIN k USING (key)
+)
+SELECT key, value, n, rk, vr FROM v WHERE rk <= $`+strconv.Itoa(n+1)+` AND vr <= $`+strconv.Itoa(n+2)+`
+ORDER BY rk, vr`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing the drift labels of %s: %w", fleet, err)
+	}
+	defer rows.Close()
+	out := []drift.LabelFacet{}
+	for rows.Next() {
+		var (
+			v      drift.LabelValue
+			key    string
+			rk, vr int
+		)
+		if err = rows.Scan(&key, &v.Value, &v.Targets, &rk, &vr); err != nil {
+			return nil, fmt.Errorf("reading the drift labels of %s: %w", fleet, err)
+		}
+		if rk > drift.MaxFacetKeys || vr > drift.MaxFacetValues {
+			*truncated = true
+			continue
+		}
+		if len(out) == 0 || out[len(out)-1].Key != key {
+			out = append(out, drift.LabelFacet{Key: key})
+		}
+		out[len(out)-1].Values = append(out[len(out)-1].Values, v)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the drift labels of %s: %w", fleet, err)
+	}
+	return out, nil
+}
+
+// FleetTotals counts the targets of each fleet with reports, of fleets
+// (all of them if empty), ordered by fleet.
+func (d *DriftReports) FleetTotals(ctx context.Context, fleets []string) ([]drift.FleetTotals, error) {
+	if fleets == nil {
+		fleets = []string{}
+	}
+	rows, err := d.Pool.Query(ctx, `
+SELECT fleet_id, count(*), count(*) FILTER (WHERE drifted > 0), count(*) FILTER (WHERE drifted = 0 AND unknown > 0),
+       count(*) FILTER (WHERE failed_invariants > 0), count(*) FILTER (WHERE stale),
+       count(*) FILTER (WHERE status = 'desired-invalid')
+FROM drift_reports
+WHERE cardinality($1::text[]) = 0 OR fleet_id = ANY($1::text[])
+GROUP BY fleet_id ORDER BY fleet_id`, fleets)
+	if err != nil {
+		return nil, fmt.Errorf("counting drift by fleet: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (drift.FleetTotals, error) {
+		var t drift.FleetTotals
+		return t, row.Scan(&t.Fleet, &t.Targets, &t.Drifted, &t.UnknownOnly, &t.FailedInvariants, &t.Stale, &t.Invalid)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("counting drift by fleet: %w", err)
+	}
+	if out == nil {
+		out = []drift.FleetTotals{}
+	}
+	return out, nil
+}
+
+// Freshness returns how many reports fleet has and when the newest
+// changed (zero if none): if neither moved, its drift didn't change. It
+// reads only the (fleet_id, changed_at) index.
+func (d *DriftReports) Freshness(ctx context.Context, fleet string) (int, time.Time, error) {
+	var (
+		n      int
+		newest *time.Time
+	)
+	err := d.Pool.QueryRow(ctx, `SELECT count(*), max(changed_at) FROM drift_reports WHERE fleet_id = $1`, fleet).Scan(&n, &newest)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return 0, time.Time{}, fmt.Errorf("probing the drift of %s: %w", fleet, err)
+	}
+	if newest == nil {
+		return n, time.Time{}, nil
+	}
+	return n, *newest, nil
 }
