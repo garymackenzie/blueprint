@@ -97,6 +97,9 @@ services:
       # make demo keeps the demo drift and has no control endpoints.
       BP_SIM_CLEAN: "${SIM_CLEAN:-false}"
       BP_SIM_SCENARIOS: "${SIM_SCENARIOS:-false}"
+      # bp-sim listens on :9091 inside the container; the port is published
+      # on 127.0.0.1 only, so the control endpoints may listen there.
+      BP_SIM_SCENARIOS_ALLOW_REMOTE: "true"
     volumes:
       - simstate:/var/lib/bp-hub
     ports:
