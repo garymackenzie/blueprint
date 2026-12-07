@@ -102,7 +102,7 @@ func (b *baseSet) find(k string) *agentv1.Resource {
 }
 
 // each visits every resource of the agent: its own, and the base set's
-// that an own resource doesn't replace.
+// that an own resource doesn't replace and an injection didn't remove.
 func (a *Agent) each(visit func(key string, r *agentv1.Resource)) {
 	for k, r := range a.resources {
 		visit(k, r)
@@ -111,7 +111,7 @@ func (a *Agent) each(visit func(key string, r *agentv1.Resource)) {
 		return
 	}
 	for i, k := range a.base.keys {
-		if _, own := a.resources[k]; !own {
+		if _, own := a.resources[k]; !own && !a.removed[k] {
 			visit(k, a.base.res[i])
 		}
 	}
@@ -121,6 +121,9 @@ func (a *Agent) each(visit func(key string, r *agentv1.Resource)) {
 func (a *Agent) get(k string) *agentv1.Resource {
 	if r, ok := a.resources[k]; ok {
 		return r
+	}
+	if a.removed[k] {
+		return nil
 	}
 	return a.base.find(k)
 }
