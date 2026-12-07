@@ -44,6 +44,7 @@ func run(args []string) int {
 	parallel := fs.Int("register-parallel", 16, "concurrent requests to the hub's machine API")
 	stateDir := fs.String("state-dir", envOr("BP_SIM_STATE_DIR", ""), "keep simulated agents' keys here so a restart resumes their identities; empty: in memory (use a new --fleet each run) [BP_SIM_STATE_DIR]")
 	relayOn := fs.Bool("relay", envOr("BP_SIM_RELAY", "") == "true", "each simulated cluster agent relays its site's node agents (ADR-0019) [BP_SIM_RELAY]")
+	clean := fs.Bool("clean", envOr("BP_SIM_CLEAN", "") == "true", "no demo drift: every site starts in sync with examples/desired/dev-fleet (#37) [BP_SIM_CLEAN]")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -73,7 +74,7 @@ func run(args []string) int {
 	if churnOpt == 0 {
 		churnOpt = -1 // sim.Options treats 0 as "default"; negative disables churn
 	}
-	fl := sim.NewFleet(*fleet, *sites, *seed)
+	fl := sim.NewFleetWith(*fleet, *sites, *seed, sim.FleetOptions{Clean: *clean})
 	opts := sim.Options{Tick: *tick, ChurnPerTick: churnOpt, Seed: *seed}
 	var sink sim.Sink = sim.NewCountingSink()
 	var ts *sim.TunnelSink
@@ -90,7 +91,7 @@ func run(args []string) int {
 	}
 	runner := sim.NewRunner(fl, sink, opts)
 	log.Info("starting bp-sim", "version", version.Get().Version, "fleet", *fleet, "sites", *sites,
-		"agents", len(runner.Agents()), "seed", *seed, "tick", *tick, "hub", *hubURL, "relay", *relayOn)
+		"agents", len(runner.Agents()), "seed", *seed, "clean", *clean, "tick", *tick, "hub", *hubURL, "relay", *relayOn)
 	if ts == nil {
 		log.Info("no hub URL: frames are counted locally")
 	}

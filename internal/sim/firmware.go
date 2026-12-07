@@ -11,7 +11,7 @@ const nodeAPIVersion = "node.blueprint.dev/v1alpha1"
 // (ADR-0017): FirmwareStatus always, and on HPE and Dell sites the
 // components and BIOS settings. A few sites differ, so the demo has drift to
 // show: about one in ten runs the previous BIOS, about one in twenty has
-// Secure Boot off.
+// Secure Boot off (none with FleetOptions.Clean).
 func (a *Agent) seedFirmware(s *Site) {
 	hw := s.Profile.Hardware
 	put := func(kind, name string, body any) {
@@ -24,7 +24,7 @@ func (a *Agent) seedFirmware(s *Site) {
 		return
 	}
 	n := seed(s.Name, "firmware")
-	oldBIOS, secureBootOff := n%10 == 0, n%20 == 7
+	oldBIOS, secureBootOff := !s.clean && n%10 == 0, !s.clean && n%20 == 7
 	var biosVersion string
 	for _, c := range hw.Firmware {
 		version, previous := c.Version, c.Previous

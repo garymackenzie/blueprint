@@ -85,6 +85,8 @@ type Site struct {
 	seed  uint64
 	// shared is what the fleet's agents report identically; nil shares nothing.
 	shared *shared
+	// clean turns off the demo drift (FleetOptions.Clean).
+	clean bool
 }
 
 // Place is a site's location.
@@ -141,11 +143,14 @@ var places = []Place{
 }
 
 // Labels are the site's labels in the hub: its place (lat/lon put it on the
-// UI's map), hardware and Kubernetes distribution.
+// UI's map), hardware, Kubernetes distribution and node count, and
+// source=sim, which desired state selects on to tell simulated sites from
+// real ones in the dev fleet (#37).
 func (s *Site) Labels() map[string]string {
 	return map[string]string{
 		"lat": strconv.FormatFloat(s.Place.Lat, 'f', 3, 64), "lon": strconv.FormatFloat(s.Place.Lon, 'f', 3, 64),
 		"city": s.Place.City, "region": s.Place.Region, "hardware": s.Profile.Hardware.Vendor, "k8s": s.Profile.K8s,
+		"nodes": strconv.Itoa(len(s.NodeNames)), "source": "sim",
 	}
 }
 
@@ -155,8 +160,23 @@ type Fleet struct {
 	Sites []*Site
 }
 
-// NewFleet generates n sites named site-0001… for fleet, from seed.
+// FleetOptions change what a fleet's sites report.
+type FleetOptions struct {
+	// Clean turns off the demo drift: no site runs the previous BIOS, has
+	// Secure Boot off or is behind on updates. Drift scenarios (#37) start
+	// from a clean fleet; the demo keeps the drift so it has something to show.
+	Clean bool
+}
+
+// NewFleet generates n sites named site-0001… for fleet, from seed, with
+// the demo drift.
 func NewFleet(fleet string, n int, seed uint64) *Fleet {
+	return NewFleetWith(fleet, n, seed, FleetOptions{})
+}
+
+// NewFleetWith is NewFleet with options. The options change no site's
+// profile, name or place: the same seed gives the same sites either way.
+func NewFleetWith(fleet string, n int, seed uint64, opts FleetOptions) *Fleet {
 	f := &Fleet{Name: fleet, Sites: make([]*Site, 0, n)}
 	sh := newShared()
 	for i := range n {
@@ -182,6 +202,7 @@ func NewFleet(fleet string, n int, seed uint64) *Fleet {
 			Place:  place,
 			seed:   seed ^ (s << 20),
 			shared: sh,
+			clean:  opts.Clean,
 		}
 		for j := range nodes {
 			site.NodeNames = append(site.NodeNames, fmt.Sprintf("node-%d", j+1))
