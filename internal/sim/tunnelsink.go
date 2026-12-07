@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -106,6 +107,9 @@ func (s *TunnelSink) Run(ctx context.Context, agents []*Agent, ready chan<- stru
 	}
 	tokens, err := s.siteTokens(ctx, idc.HTTP, agents)
 	if err != nil {
+		return err
+	}
+	if err = s.importInventory(ctx, idc.HTTP, agents); err != nil {
 		return err
 	}
 	hub := &limitedHub{Hub: idc, slots: make(chan struct{}, s.Parallel)}
@@ -380,6 +384,48 @@ func (s *TunnelSink) labelSite(ctx context.Context, hc *http.Client, fleet, site
 	if resp.StatusCode != http.StatusOK {
 		s.log().DebugContext(ctx, "labelling simulated site", "site", site, "status", resp.StatusCode)
 	}
+}
+
+// importInventory lists the simulated nodes that have no identity yet in
+// the hub's inventory (dev API), by serial with their cluster, as an admin
+// does for real hardware (ADR-0008): they then register into their
+// cluster, so the hub compares a site's node and cluster agents as one
+// target. Without it a lab hub approves nodes with no cluster.
+func (s *TunnelSink) importInventory(ctx context.Context, hc *http.Client, agents []*Agent) error {
+	var b bytes.Buffer
+	w := csv.NewWriter(&b)
+	_ = w.Write([]string{"serial", "mac", "fleet", "site", "cluster", "node", "site_group"})
+	n := 0
+	for _, a := range agents {
+		id := a.Identity()
+		if a.Mode() != agentv1.AgentMode_AGENT_MODE_NODE || id.GetCluster() == "" {
+			continue
+		}
+		if st, err := s.store(a).Load(ctx); err == nil && len(st.Chain) > 0 {
+			continue // registered on an earlier run
+		}
+		_ = w.Write([]string{simFacts(a)().Serial, "", id.GetFleet(), id.GetSite(), id.GetCluster(), id.GetNode(), ""})
+		n++
+	}
+	w.Flush()
+	if n == 0 {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.HubURL, "/")+"/api/v1/inventory", &b)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.DevToken)
+	req.Header.Set("Content-Type", "text/csv")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return fmt.Errorf("importing the simulated nodes' inventory: %w", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("importing the simulated nodes' inventory: HTTP %d", resp.StatusCode)
+	}
+	return nil
 }
 
 // limitedHub bounds concurrent machine-API calls, so thousands of simulated
