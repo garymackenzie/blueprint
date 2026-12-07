@@ -18,6 +18,7 @@ import (
 
 	hubstore "github.com/garymackenzie/blueprint/internal/hub/store"
 	"github.com/garymackenzie/blueprint/internal/sim"
+	"github.com/garymackenzie/blueprint/test/hubtest"
 )
 
 // settings of one run, from BP_SCALE_* (defaults: a quick run for every PR;
@@ -112,7 +113,7 @@ type scaleRun struct {
 	router   *Router
 	proxied  *sim.TunnelSink
 	proxy    *Proxy
-	drv      *driver
+	drv      *hubtest.Driver
 	report   *Report
 }
 
@@ -133,7 +134,7 @@ func (s *scaleRun) waitInSync(want []*sim.Agent, within time.Duration, extra fun
 	for {
 		st := s.read()
 		var still []*sim.Agent
-		s.drv.call(s.ctx, func(context.Context) { // agents don't change while compared
+		s.drv.Call(s.ctx, func(context.Context) { // agents don't change while compared
 			for _, a := range left {
 				got, ok := st[HubAgentID(a.Identity())]
 				if !InSync(a, got, ok) || (extra != nil && !extra(a, got)) {
@@ -150,7 +151,7 @@ func (s *scaleRun) waitInSync(want []*sim.Agent, within time.Duration, extra fun
 }
 
 func TestScale(t *testing.T) {
-	dbURL := databaseURL(t)
+	dbURL := hubtest.DatabaseURL(t)
 	raiseFileLimit(t)
 	set := loadSettings(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -161,25 +162,25 @@ func TestScale(t *testing.T) {
 	}
 	defer pool.Close()
 
-	httpAddr, tunnelAddr := startHub(t, dbURL, set.heartbeat)
-	proxy, err := NewProxy(ctx, "127.0.0.1:0", tunnelAddr)
+	hub := hubtest.Start(t, dbURL, set.heartbeat, nil)
+	httpAddr := hub.HTTPAddr
+	proxy, err := NewProxy(ctx, "127.0.0.1:0", hub.TunnelAddr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = proxy.Close() }()
 
-	fleetName := "scale" + randHex(t)
+	fleetName := "scale" + hubtest.RandHex(t)
 	fleet := sim.NewFleet(fleetName, set.sites, set.seed)
 	cut := pickSites(fleet, set.cut, set.seed)
 	router := &Router{Sinks: map[string]Sender{}, Agent: HubAgentID}
 	runner := sim.NewRunner(fleet, router, sim.Options{Tick: set.tick, ChurnPerTick: set.churn, Seed: set.seed})
 	sink := func(tunnel string) *sim.TunnelSink {
-		return &sim.TunnelSink{
-			HubURL: "http://" + httpAddr, TunnelURL: "wss://" + tunnel + "/v1/tunnel", DevToken: "scale-token",
-			AllowInsecure: true, Parallel: 32,
-		}
+		s := hub.Sink()
+		s.TunnelURL, s.Parallel = "wss://"+tunnel+"/v1/tunnel", 32
+		return s
 	}
-	direct, proxied := sink(tunnelAddr), sink(proxy.Addr())
+	direct, proxied := sink(hub.TunnelAddr), sink(proxy.Addr())
 	router.Default = direct
 	var directAgents, cutAgents []*sim.Agent
 	for _, a := range runner.Agents() {
@@ -208,7 +209,7 @@ func TestScale(t *testing.T) {
 	}()
 
 	g, gctx := errgroup.WithContext(ctx)
-	drv := &driver{runner: runner, tick: set.tick, do: make(chan func(context.Context)), churn: make(chan bool)}
+	drv := hubtest.NewDriver(runner, set.tick)
 	readyDirect, readyCut := make(chan struct{}), make(chan struct{})
 	g.Go(func() error { return direct.Run(gctx, directAgents, readyDirect) })
 	g.Go(func() error { return proxied.Run(gctx, cutAgents, readyCut) })
@@ -239,7 +240,7 @@ func TestScale(t *testing.T) {
 		report.Fail("connect: only %d of %d tunnels up within %v", upDirect+upCut, report.Agents, th)
 		return
 	}
-	g.Go(func() error { return drv.run(gctx) })
+	g.Go(func() error { return drv.Run(gctx) })
 	_, left := run.waitInSync(run.agents, th-time.Since(report.Started), nil)
 	report.SyncedAfter, report.Synced = Duration(time.Since(report.Started)), report.Agents-len(left)
 	if len(left) > 0 {
@@ -261,9 +262,9 @@ func (s *scaleRun) steadyLag() {
 	droppedBefore := s.router.Default.Dropped() + s.proxied.Dropped()
 	began := time.Now()
 	s.router.Record(true)
-	sleep(s.ctx, s.set.lagWindow)
+	hubtest.Sleep(s.ctx, s.set.lagWindow)
 	s.router.Record(false)
-	sleep(s.ctx, 2*time.Second+2*s.set.heartbeat) // let the last deltas land
+	hubtest.Sleep(s.ctx, 2*time.Second+2*s.set.heartbeat) // let the last deltas land
 	stored, err := ReadStoredTimes(s.ctx, s.pool, s.fleet, began.Add(-time.Second))
 	if err != nil {
 		s.t.Fatal(err)
@@ -284,13 +285,13 @@ func (s *scaleRun) disconnect(m Mode, cutAgents []*sim.Agent) {
 	droppedBefore := s.proxied.Dropped()
 	began := time.Now()
 	s.proxy.SetMode(m)
-	s.drv.call(s.ctx, func(ctx context.Context) { d.ForcedChanges = s.change(ctx, cutAgents) })
+	s.drv.Call(s.ctx, func(ctx context.Context) { d.ForcedChanges = s.change(ctx, cutAgents) })
 	lowest := len(s.agents)
 	for time.Since(began) < s.set.outage && s.ctx.Err() == nil {
-		if n, err := hubTunnels(s.ctx, s.httpAddr); err == nil {
+		if n, err := hubtest.Tunnels(s.ctx, s.httpAddr); err == nil {
 			lowest = min(lowest, n)
 		}
-		sleep(s.ctx, time.Second)
+		hubtest.Sleep(s.ctx, time.Second)
 	}
 	d.TunnelsDown = len(s.agents) - lowest
 	healed := time.Now()
@@ -301,7 +302,7 @@ func (s *scaleRun) disconnect(m Mode, cutAgents []*sim.Agent) {
 	left := cutAgents
 	within := time.Duration(s.report.Thresholds.ResyncWithin)
 	for len(left) > 0 && time.Since(healed) <= within && s.ctx.Err() == nil {
-		sleep(s.ctx, time.Second)
+		hubtest.Sleep(s.ctx, time.Second)
 		_, left = s.waitInSync(left, 0, func(_ *sim.Agent, st Stored) bool { return st.LastFullSync.After(healed) })
 		for len(durations) < len(cutAgents)-len(left) {
 			durations = append(durations, time.Since(healed))
@@ -340,9 +341,7 @@ func (s *scaleRun) change(ctx context.Context, as []*sim.Agent) int {
 
 // settle stops churn and checks the whole fleet ends in sync.
 func (s *scaleRun) settle() {
-	select {
-	case s.drv.churn <- false:
-	case <-s.ctx.Done():
+	if !s.drv.SetChurn(s.ctx, false) {
 		return
 	}
 	took, left := s.waitInSync(s.agents, time.Duration(s.report.Thresholds.SettleWithin), nil)
