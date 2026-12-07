@@ -102,8 +102,18 @@ type Options struct {
 	// DesiredGit is the opt-in Git sync of desired state (ADR-0023). Nil
 	// disables its routes.
 	DesiredGit DesiredGit
-	// Drift serves drift reports (ADR-0026). Nil disables the routes.
+	// Drift serves drift reports (ADR-0026, ADR-0027). Nil disables the
+	// routes.
 	Drift DriftReader
+	// Now is the clock of the drift heatmap cache; nil is time.Now.
+	Now func() time.Time
+}
+
+func (o Options) now() time.Time {
+	if o.Now != nil {
+		return o.Now()
+	}
+	return time.Now()
 }
 
 type principalKey struct{}

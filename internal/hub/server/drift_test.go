@@ -23,6 +23,7 @@ type fakeDrift struct {
 	after  *string
 	limit  *int
 	before *time.Time
+	fleet  *fleetCalls // the fleet-wide routes (driftfleet_test.go)
 }
 
 func (f fakeDrift) List(_ context.Context, fleet string, flt drift.Filter, after string, limit int) ([]drift.Summary, string, error) {
@@ -67,8 +68,8 @@ func driftHub(t *testing.T, err error) (http.Handler, fakeDrift, map[string]stri
 		"viewer":    "Bearer " + m.issue(t, "v", rbac.Grant{Role: rbac.Viewer}, nil),
 		"labviewer": "Bearer " + m.issue(t, "lv", rbac.Grant{Role: rbac.Viewer, Fleets: []string{"lab"}}, nil),
 	}
-	f := fakeDrift{err: err, filter: new(drift.Filter), after: new(string), limit: new(int), before: new(time.Time)}
-	return New(Options{Auth: TokenAuth{Store: m}, Drift: f}), f, toks
+	f := fakeDrift{err: err, filter: new(drift.Filter), after: new(string), limit: new(int), before: new(time.Time), fleet: &fleetCalls{clock: time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)}}
+	return New(Options{Auth: TokenAuth{Store: m}, Drift: f, Now: f.fleet.now}), f, toks
 }
 
 func TestDriftRoutes(t *testing.T) {
