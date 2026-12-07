@@ -106,7 +106,12 @@ Desired-state revisions on the hub (ADR-0023):
   bp desired git-resolve --fleet F          end a conflict (admin): blueprint pushes the
          --winner blueprint|git               head's files to Git; git imports the branch
 
-Drift (ADR-0026):
+Drift (ADR-0026, ADR-0027):
+  bp drift list FLEET [--layer L]           targets (a cluster, or a site's machines outside
+         [--state S] [--group G]...           one), most drift first, with drift per layer
+         [--label K=V]... [--stale]           F/O/K/C/P/W (firmware ... workloads); groups
+         [--invalid] [--limit 50] [--all]     are any of, labels all of
+         [-o json]
   bp drift show FLEET/SITE[/CLUSTER]        the target's drift report: counts per layer, each
          [--layer L] [--state S] [-o json]    item not in sync, and invariants not passing
   bp drift history FLEET/SITE[/CLUSTER]     past reports, newest first
