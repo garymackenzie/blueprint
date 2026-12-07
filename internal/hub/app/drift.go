@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -50,7 +51,8 @@ type driftEngine struct {
 	queue   *drift.Queue // used without NATS
 	metrics *drift.Metrics
 	workers int
-	history int // months kept
+	locks   *pgxpool.Pool // holds per-target drift locks; see store.DriftInputs.Locks
+	history int           // months kept
 	log     *slog.Logger
 	now     func() time.Time
 
@@ -58,12 +60,22 @@ type driftEngine struct {
 	pending map[render.TargetID]struct{}
 }
 
-func newDrift(cfg config.Drift, pool *pgxpool.Pool, observed *store.Observed, staleAfter time.Duration, bus *natsbus.Bus, reg prometheus.Registerer, log *slog.Logger) *driftEngine {
+func newDrift(ctx context.Context, cfg config.Drift, pool *pgxpool.Pool, observed *store.Observed, staleAfter time.Duration, bus *natsbus.Bus, reg prometheus.Registerer, log *slog.Logger) (*driftEngine, error) {
+	// The per-target locks get their own pool, one connection per worker
+	// plus one, so a worker holding a lock never waits on the main pool for
+	// a connection another lock holder has (store.DriftInputs.Locks).
+	lockCfg := pool.Config().Copy()
+	lockCfg.MaxConns = int32(max(cfg.Workers, 1)) + 1 //nolint:gosec // workers is validated small
+	lockCfg.MinConns = 0
+	locks, err := pgxpool.NewWithConfig(ctx, lockCfg)
+	if err != nil {
+		return nil, fmt.Errorf("opening the drift lock pool: %w", err)
+	}
 	reports := &store.DriftReports{Pool: pool}
-	inputs := &store.DriftInputs{Observed: observed, StaleAfter: staleAfter}
+	inputs := &store.DriftInputs{Observed: observed, StaleAfter: staleAfter, Locks: locks}
 	d := &driftEngine{
 		store: reports, bus: bus, queue: drift.NewQueue(), metrics: drift.NewMetrics(reg),
-		workers: cfg.Workers, history: cfg.HistoryMonths, log: log, now: time.Now,
+		workers: cfg.Workers, locks: locks, history: cfg.HistoryMonths, log: log, now: time.Now,
 		pending: map[render.TargetID]struct{}{},
 	}
 	d.queue.Metrics = d.metrics
@@ -75,22 +87,32 @@ func newDrift(cfg config.Drift, pool *pgxpool.Pool, observed *store.Observed, st
 		Inputs: inputs, Reports: reports, Locker: inputs, Publisher: pub, Library: invariants.Builtin(),
 		Log: log, Metrics: d.metrics, MinInterval: cfg.MinInterval,
 	}
-	return d
+	return d, nil
+}
+
+// close releases the lock pool once run has returned; nil does nothing.
+func (d *driftEngine) close() {
+	if d != nil {
+		d.locks.Close()
+	}
 }
 
 // wireDrift builds drift detection where the gateway ingests agent state,
 // hooked to ingest and, without NATS, to the render service; nil without
 // a gateway.
-func wireDrift(cfg config.Drift, pool *pgxpool.Pool, tunnel *tunnelServer, renders *desiredState, reg prometheus.Registerer, log *slog.Logger) *driftEngine {
+func wireDrift(ctx context.Context, cfg config.Drift, pool *pgxpool.Pool, tunnel *tunnelServer, renders *desiredState, reg prometheus.Registerer, log *slog.Logger) (*driftEngine, error) {
 	if tunnel == nil {
-		return nil
+		return nil, nil
 	}
-	d := newDrift(cfg, pool, tunnel.observed, tunnel.stale, tunnel.bus, reg, log)
+	d, err := newDrift(ctx, cfg, pool, tunnel.observed, tunnel.stale, tunnel.bus, reg, log)
+	if err != nil {
+		return nil, err
+	}
 	tunnel.ingest.Changed = d.agentChanged
 	if tunnel.bus == nil && renders.svc != nil {
 		renders.svc.Publisher = renderedToDrift{next: renders.svc.Publisher, mark: d.mark}
 	}
-	return d
+	return d, nil
 }
 
 // mark asks for id to be checked; queued within driftCoalesce. It never

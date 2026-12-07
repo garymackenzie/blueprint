@@ -6,11 +6,13 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	agentv1 "github.com/garymackenzie/blueprint/api/gen/go/blueprint/agent/v1alpha1"
 	"github.com/garymackenzie/blueprint/internal/hub/drift"
@@ -121,4 +123,62 @@ func TestDriftLock(t *testing.T) {
 	if ok, err := in.TryWithTarget(ctx, id, func(context.Context) error { return boom }); !ok || !errors.Is(err, boom) {
 		t.Errorf("lock after release = %v, %v", ok, err)
 	}
+}
+
+// TestDriftLockOwnPool: workers that hold a target lock and then read
+// through a small main pool must not deadlock (the hub did, once 4 workers
+// held all 4 connections and each waited for a fifth).
+func TestDriftLockOwnPool(t *testing.T) {
+	t.Parallel()
+	o, _ := migratedObserved(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	const workers = 4
+	mainCfg := o.Pool.Config().Copy()
+	mainCfg.MaxConns = 2
+	small, err := pgxpool.NewWithConfig(ctx, mainCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(small.Close)
+	lockCfg := o.Pool.Config().Copy()
+	lockCfg.MaxConns = workers + 1
+	locks, err := pgxpool.NewWithConfig(ctx, lockCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(locks.Close)
+	in := &DriftInputs{Observed: &Observed{Pool: small}, Locks: locks}
+
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		holding int
+		allHeld = make(chan struct{})
+	)
+	for i := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			id := render.TargetID{Fleet: "retail", Site: fmt.Sprintf("store-%d", i)}
+			ok, err := in.TryWithTarget(ctx, id, func(ctx context.Context) error {
+				mu.Lock()
+				if holding++; holding == workers {
+					close(allHeld)
+				}
+				mu.Unlock()
+				select { // every worker holds its lock before any reads
+				case <-allHeld:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				var one int
+				return small.QueryRow(ctx, `SELECT 1`).Scan(&one)
+			})
+			if !ok || err != nil {
+				t.Errorf("worker %d = %v, %v", i, ok, err)
+			}
+		}()
+	}
+	wg.Wait()
 }
