@@ -101,30 +101,40 @@ func TestExamplesMatchTheSchema(t *testing.T) {
 	}
 }
 
+// Each directory under examples/desired is one fleet's desired state.
 func TestExamplesResolve(t *testing.T) {
 	t.Parallel()
-	var docs []Doc
+	byFleet := map[string][]Doc{}
 	for path, data := range exampleFiles(t) {
 		ds, probs := Parse(path, data)
 		if probs.Err() != nil {
 			t.Fatal(probs)
 		}
-		docs = append(docs, ds...)
+		rel, _ := filepath.Rel(examplesDir, path)
+		dir := strings.Split(filepath.ToSlash(rel), "/")[0]
+		byFleet[dir] = append(byFleet[dir], ds...)
 	}
-	set, probs := NewSet(docs)
-	if probs.Err() != nil {
-		t.Fatal(probs)
+	if len(byFleet) < 2 {
+		t.Fatalf("examples: %d fleets", len(byFleet))
 	}
-	for _, target := range []Target{
-		{Site: "site-0042", Cluster: "edge-1", SiteLabels: map[string]string{"region": "asia", "k8s": "k3s", "hardware": "HPE"}},
-		{Site: "site-0001", Cluster: "edge-1", SiteLabels: map[string]string{"region": "europe", "k8s": "rke2", "hardware": "Dell"}},
-		{Site: "site-0002", SiteLabels: map[string]string{"region": "asia", "k8s": "k3s", "hardware": "Raspberry Pi"}},
-	} {
-		if _, probs := set.Resolve(target); probs.Err() != nil {
-			t.Errorf("%s: %v", target.Site, probs)
+	sets := map[string]*Set{}
+	for dir, docs := range byFleet {
+		set, probs := NewSet(docs)
+		if probs.Err() != nil {
+			t.Fatalf("%s: %v", dir, probs)
+		}
+		sets[dir] = set
+		for _, target := range []Target{
+			{Site: "site-0042", Cluster: "edge-1", SiteLabels: map[string]string{"region": "asia", "k8s": "k3s", "hardware": "HPE"}},
+			{Site: "site-0001", Cluster: "edge-1", SiteLabels: map[string]string{"region": "europe", "k8s": "rke2", "hardware": "Dell", "source": "sim", "nodes": "3"}},
+			{Site: "site-0002", SiteLabels: map[string]string{"region": "asia", "k8s": "k3s", "hardware": "Raspberry Pi", "source": "sim"}},
+		} {
+			if _, probs := set.Resolve(target); probs.Err() != nil {
+				t.Errorf("%s %s: %v", dir, target.Site, probs)
+			}
 		}
 	}
-	eff, _ := set.Resolve(Target{Site: "site-0042", Cluster: "edge-1", SiteLabels: map[string]string{"region": "asia", "k8s": "k3s"}})
+	eff, _ := sets["retail"].Resolve(Target{Site: "site-0042", Cluster: "edge-1", SiteLabels: map[string]string{"region": "asia", "k8s": "k3s"}})
 	if eff.Spec.Kubernetes.Version != "v1.33.5+k3s1" || eff.Labels[LabelApproval] != "always" || eff.Spec.CSI["longhorn"].Version != "1.12.0" {
 		t.Errorf("site-0042: %s %v %+v", eff.Spec.Kubernetes.Version, eff.Labels, eff.Spec.CSI["longhorn"])
 	}
