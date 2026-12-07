@@ -1,10 +1,16 @@
 package scenario
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/garymackenzie/blueprint/internal/sim"
+	"github.com/garymackenzie/blueprint/pkg/desired"
 )
 
 const sysctlYAML = `apiVersion: scenarios.blueprint.dev/v1alpha1
@@ -95,5 +101,118 @@ func TestLoadRejects(t *testing.T) {
 				t.Fatalf("got %v, want ErrInvalid", err)
 			}
 		})
+	}
+}
+
+func target(site string, labels map[string]string, nodes ...string) Target {
+	return Target{Fleet: "dev", Site: site, Cluster: "edge-1", Labels: labels, Nodes: nodes}
+}
+
+func TestSelect(t *testing.T) {
+	t.Parallel()
+	hpe, pi := map[string]string{"hardware": "HPE"}, map[string]string{"hardware": "Pi"}
+	targets := []Target{
+		target("s1", hpe, "node-1"), target("s2", pi, "node-1"), target("s3", hpe, "node-1", "node-2"),
+		target("s4", hpe, "node-1", "node-2"), target("s5", pi, "node-1"), target("s6", hpe, "node-1"),
+	}
+	wants := []Want{
+		{ID: "any-hpe", Profile: hpe, Count: 2},
+		{ID: "two-nodes", Profile: hpe, MinNodes: 2, Count: 2},
+		{ID: "pi", Profile: pi, Count: 1},
+	}
+	got, err := Select(wants, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites := func(ts []Target) (out []string) {
+		for _, t := range ts {
+			out = append(out, t.Site)
+		}
+		return out
+	}
+	// two-nodes has the fewest candidates, so it chooses before any-hpe.
+	want := map[string][]string{"two-nodes": {"s3", "s4"}, "any-hpe": {"s1", "s6"}, "pi": {"s2"}}
+	for id, w := range want {
+		if diff := cmp.Diff(w, sites(got[id])); diff != "" {
+			t.Errorf("%s (-want +got):\n%s", id, diff)
+		}
+	}
+	if _, err := Select(wants, targets[:4]); !errors.Is(err, ErrNoSites) || !strings.Contains(err.Error(), "any-hpe needs 2") {
+		t.Fatalf("too few sites: %v", err)
+	}
+}
+
+func TestSetPath(t *testing.T) {
+	t.Parallel()
+	body := func() map[string]any {
+		var m map[string]any
+		_ = json.Unmarshal([]byte(`{"spec":{"containers":[{"name":"a","image":"x"},{"name":"b","image":"y"}]},"keep":1,"gone":2}`), &m)
+		return m
+	}
+	tests := []struct {
+		path string
+		v    any
+		want string // JSON, or "error"
+	}{
+		{"spec.containers[name=b].image", "z", `{"gone":2,"keep":1,"spec":{"containers":[{"image":"x","name":"a"},{"image":"z","name":"b"}]}}`},
+		{"spec.containers.0.image", "z", `{"gone":2,"keep":1,"spec":{"containers":[{"image":"z","name":"a"},{"image":"y","name":"b"}]}}`},
+		{"gone", nil, `{"keep":1,"spec":{"containers":[{"image":"x","name":"a"},{"image":"y","name":"b"}]}}`},
+		{"metadata.annotations[a.b/c]", "v", `{"gone":2,"keep":1,"metadata":{"annotations":{"a.b/c":"v"}},"spec":{"containers":[{"image":"x","name":"a"},{"image":"y","name":"b"}]}}`},
+		{"spec.containers[name=c].image", "z", "error"},
+		{"spec.containers[name=a]", "z", "error"},
+		{"keep.x", "z", "error"},
+	}
+	for _, tt := range tests {
+		p, err := desired.ParsePath(tt.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := body()
+		err = setPath(b, p, tt.v)
+		if tt.want == "error" {
+			if err == nil {
+				t.Errorf("%s: no error", tt.path)
+			}
+			continue
+		}
+		got, _ := json.Marshal(b)
+		if err != nil || string(got) != tt.want {
+			t.Errorf("%s: %s, %v\nwant %s", tt.path, got, err, tt.want)
+		}
+	}
+}
+
+func TestInjectAndRevertSim(t *testing.T) {
+	t.Parallel()
+	c, err := load(t, map[string]string{"os-wrong-sysctl.yaml": sysctlYAML})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := c.Get("os-wrong-sysctl")
+	agents := sim.NewFleetWith("dev", 1, 1, sim.FleetOptions{Clean: true}).Sites[0].Agents()
+	node := agents[1]
+	before := string(node.StateHash())
+	frames, err := InjectSim(s, agents)
+	if err != nil || len(frames) != 1 || !strings.Contains(string(frames[0].GetDelta().GetChanges()[0].GetResource().GetJson()), `"configured":"60"`) {
+		t.Fatalf("inject: %v, %v", frames, err)
+	}
+	if _, err = InjectSim(s, agents); err == nil {
+		t.Fatal("injecting twice should fail")
+	}
+	if frames, err = RevertSim(s, agents); err != nil || len(frames) != 1 || string(node.StateHash()) != before {
+		t.Fatalf("revert: %v, %v", frames, err)
+	}
+	if _, err := RevertSim(s, agents); !errors.Is(err, sim.ErrInjection) {
+		t.Fatalf("revert of nothing: %v", err)
+	}
+	// A change that fails on one agent leaves the others as they were.
+	bad := *s
+	bad.ID = "bad"
+	bad.Inject.Sim = append(bad.Inject.Sim, SimChange{Agent: "cluster", Remove: &Ref{Kind: "Pod", Name: "nope"}})
+	if _, err := InjectSim(&bad, agents); err == nil || string(node.StateHash()) != before || len(node.Injected()) != 0 {
+		t.Fatalf("partial injection: %v, journal %v", err, node.Injected())
+	}
+	if _, err := InjectSim(s, agents[:1]); err == nil || !strings.Contains(err.Error(), "no node-1 agent") {
+		t.Fatalf("missing agent: %v", err)
 	}
 }
