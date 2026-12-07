@@ -168,8 +168,29 @@ func TestAuditToolCalls(t *testing.T) {
 
 func TestTerminalSafe(t *testing.T) {
 	t.Parallel()
-	if got := terminalSafe("a\tb\x1b[2Kc\u202ed\x7f"); got != `a	b\x1b[2Kc\u202ed\x7f` {
-		t.Fatalf("terminalSafe = %q", got)
+	for _, tc := range []struct{ name, in, want string }{
+		{"mixed", "a\tb\x1b[2Kc\u202ed\x7f", `a	b\x1b[2Kc\u202ed\x7f`},
+		{"plain", "héllo wörld", "héllo wörld"},
+		{"C1", "a\u0085b", `a\u0085b`},
+		{"line separator", "a\u2028b", `a\u2028b`},
+		{"paragraph separator", "a\u2029b", `a\u2029b`},
+		{"ALM", "a\u061cb", `a\u061cb`},
+		{"LRM", "a\u200eb", `a\u200eb`},
+		{"RLM", "a\u200fb", `a\u200fb`},
+		{"LRE", "a\u202ab", `a\u202ab`},
+		{"RLE", "a\u202bb", `a\u202bb`},
+		{"PDF", "a\u202cb", `a\u202cb`},
+		{"LRO", "a\u202db", `a\u202db`},
+		{"RLO", "a\u202eb", `a\u202eb`},
+		{"LRI", "a\u2066b", `a\u2066b`},
+		{"RLI", "a\u2067b", `a\u2067b`},
+		{"FSI", "a\u2068b", `a\u2068b`},
+		{"PDI", "a\u2069b", `a\u2069b`},
+		{"near bidi left alone", "\u061b\u200d\u2029\u202f\u2065\u206a", "\u061b\u200d\\u2029\u202f\u2065\u206a"},
+	} {
+		if got := terminalSafe(tc.in); got != tc.want {
+			t.Errorf("%s: terminalSafe(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
 	}
 	if got := clip("héllo wörld", 8); got != "héllo..." {
 		t.Fatalf("clip = %q", got)
