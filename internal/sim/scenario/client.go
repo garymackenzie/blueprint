@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -33,7 +34,7 @@ type Stored struct {
 // ErrHTTP is an unexpected answer from the hub or the simulator.
 var ErrHTTP = errors.New("unexpected HTTP answer")
 
-func call(ctx context.Context, hc *http.Client, method, u, token string, out any) (int, error) {
+func call(ctx context.Context, hc *http.Client, method, u string, header http.Header, out any) (int, error) {
 	if hc == nil {
 		hc = http.DefaultClient
 	}
@@ -41,9 +42,7 @@ func call(ctx context.Context, hc *http.Client, method, u, token string, out any
 	if err != nil {
 		return 0, err
 	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
+	maps.Copy(req.Header, header)
 	resp, err := hc.Do(req)
 	if err != nil {
 		return 0, err
@@ -62,6 +61,20 @@ func call(ctx context.Context, hc *http.Client, method, u, token string, out any
 	return resp.StatusCode, json.Unmarshal(data, out)
 }
 
+func (h *Hub) header() http.Header {
+	if h.Token == "" {
+		return nil
+	}
+	return http.Header{"Authorization": {"Bearer " + h.Token}}
+}
+
+// simHeader is what the simulator's control endpoints require (Control).
+func simHeader() http.Header {
+	h := http.Header{}
+	h.Set(Header, "1")
+	return h
+}
+
 func (h *Hub) targetURL(t Target, suffix string) string {
 	return strings.TrimRight(h.URL, "/") + "/api/v1/drift/" + url.PathEscape(t.Fleet) + "/sites/" + url.PathEscape(t.Site) +
 		suffix + "?cluster=" + url.QueryEscape(t.Cluster)
@@ -70,7 +83,7 @@ func (h *Hub) targetURL(t Target, suffix string) string {
 // Report is t's current report; nil, without an error, if it has none yet.
 func (h *Hub) Report(ctx context.Context, t Target) (*Stored, error) {
 	var st Stored
-	code, err := call(ctx, h.HTTP, http.MethodGet, h.targetURL(t, ""), h.Token, &st)
+	code, err := call(ctx, h.HTTP, http.MethodGet, h.targetURL(t, ""), h.header(), &st)
 	if code == http.StatusNotFound {
 		return nil, nil
 	}
@@ -90,7 +103,7 @@ func (h *Hub) History(ctx context.Context, t Target) ([]string, error) {
 			Digest string `json:"digest"`
 		} `json:"entries"`
 	}
-	if _, err := call(ctx, h.HTTP, http.MethodGet, h.targetURL(t, "/history"), h.Token, &out); err != nil {
+	if _, err := call(ctx, h.HTTP, http.MethodGet, h.targetURL(t, "/history"), h.header(), &out); err != nil {
 		return nil, err
 	}
 	digests := make([]string, 0, len(out.Entries))
@@ -151,7 +164,7 @@ type Sim struct {
 // List is the simulator's catalogue, sites and injections.
 func (s *Sim) List(ctx context.Context) (*Listing, error) {
 	var l Listing
-	if _, err := call(ctx, s.HTTP, http.MethodGet, strings.TrimRight(s.URL, "/")+"/scenarios", "", &l); err != nil {
+	if _, err := call(ctx, s.HTTP, http.MethodGet, strings.TrimRight(s.URL, "/")+"/scenarios", simHeader(), &l); err != nil {
 		return nil, err
 	}
 	return &l, nil
@@ -169,6 +182,6 @@ func (s *Sim) Revert(ctx context.Context, id, site string) error {
 
 func (s *Sim) change(ctx context.Context, id, site, verb string) error {
 	u := strings.TrimRight(s.URL, "/") + "/scenarios/" + url.PathEscape(id) + "/" + verb + "?site=" + url.QueryEscape(site)
-	_, err := call(ctx, s.HTTP, http.MethodPost, u, "", nil)
+	_, err := call(ctx, s.HTTP, http.MethodPost, u, simHeader(), nil)
 	return err
 }
