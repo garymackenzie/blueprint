@@ -85,7 +85,8 @@ func resourcesOf(inv *osinv.Inventory, kind string) osResources {
 // nodeInventory is what osinv would read on one of the site's nodes. A few
 // sites differ, so the demo has something to show: about one in eight is
 // behind on updates (older openssh, systemd, glibc...), about one node in
-// twelve has an update installed and awaits a reboot.
+// twelve has an update installed and awaits a reboot. With
+// FleetOptions.Clean no site is behind.
 // The second result names the package list.
 func nodeInventory(s *Site, node int) (*osinv.Inventory, string) {
 	p := s.Profile
@@ -94,7 +95,7 @@ func nodeInventory(s *Site, node int) (*osinv.Inventory, string) {
 	if p.Hardware.Vendor == "Raspberry Pi" {
 		arch = "aarch64"
 	}
-	behind, reboot := seed(s.Name, "updates")%8 == 0, seed(s.Name, name, "reboot")%12 == 3
+	behind, reboot := !s.clean && seed(s.Name, "updates")%8 == 0, seed(s.Name, name, "reboot")%12 == 3
 	key := fmt.Sprint(p.OS, p.Kernel, p.K8s, p.K8sVersion, arch, server, behind)
 	inv := &osinv.Inventory{
 		Driver: "sle-micro", Release: osinv.Release{ID: "sl-micro", VersionID: p.OSVersion, PrettyName: "SUSE Linux Micro " + p.OSVersion, IDLike: "suse"},

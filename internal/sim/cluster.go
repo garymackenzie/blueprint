@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"encoding/hex"
 	"fmt"
 	"strconv"
 
@@ -10,7 +11,9 @@ import (
 // seedCluster reports the cluster the way the cluster agent does: objects
 // as the Kubernetes API returns them, through the agent's watch list
 // (observe.DefaultKinds) and its summaries, so kinds, layers and bodies
-// match (#114).
+// match (#114). It reports what desired state for the dev fleet describes
+// (examples/desired/dev-fleet): namespaces, the CNI and CSI objects, the
+// charts, and workloads whose pods are owned by their ReplicaSets.
 func (a *Agent) seedCluster(s *Site) {
 	p := s.Profile
 	kinds := map[string]observe.Kind{}
@@ -18,11 +21,15 @@ func (a *Agent) seedCluster(s *Site) {
 		kinds[k.Kind] = k
 	}
 	sum := &observe.Summarizer{State: observe.NewState()}
-	report := func(kind, ns, name string, labels, obj map[string]any) {
-		obj["metadata"] = map[string]any{
+	report := func(kind, ns, name string, labels, obj map[string]any, owner ...string) {
+		meta := map[string]any{
 			"name": name, "namespace": ns, "labels": labels, "creationTimestamp": "2026-09-14T08:00:00Z",
 			"uid": fmt.Sprintf("%08x-%04x-4%03x-a%03x-%012x", a.rng.Uint32(), a.rng.Uint32()&0xffff, a.rng.Uint32()&0xfff, a.rng.Uint32()&0xfff, a.rng.Uint64()&0xffffffffffff),
 		}
+		if len(owner) == 2 {
+			meta["ownerReferences"] = []any{map[string]any{"apiVersion": "apps/v1", "kind": owner[0], "name": owner[1], "controller": true}}
+		}
+		obj["metadata"] = meta
 		if r, err := kinds[kind].Report(obj); err == nil { // fails only without a name
 			sum.Upsert(r)
 		}
@@ -45,20 +52,38 @@ func (a *Agent) seedCluster(s *Site) {
 			},
 		})
 	}
+	for _, ns := range []string{"cert-manager", "kube-system", "longhorn-system", "retail"} {
+		report("Namespace", "", ns, map[string]any{"kubernetes.io/metadata.name": ns}, map[string]any{})
+	}
 	nodes := len(s.NodeNames)
-	report("DaemonSet", "kube-system", "cilium", map[string]any{"k8s-app": "cilium"}, workload("cilium-agent", "quay.io/cilium/cilium:v1.18.2", 0,
-		map[string]any{"desiredNumberScheduled": nodes, "numberReady": nodes, "numberAvailable": nodes}))
+	scheduled := map[string]any{"desiredNumberScheduled": nodes, "numberReady": nodes, "numberAvailable": nodes}
+	report("DaemonSet", "kube-system", "cilium", map[string]any{"k8s-app": "cilium"}, workload("cilium-agent", "quay.io/cilium/cilium:v1.18.2", 0, scheduled))
+	report("ConfigMap", "kube-system", "cilium-config", nil, map[string]any{"data": map[string]any{
+		"ipam": "kubernetes", "kube-proxy-replacement": "true", "enable-hubble": "true", "routing-mode": "tunnel", "tunnel-protocol": "vxlan",
+	}})
+	report("DaemonSet", "longhorn-system", "longhorn-manager", map[string]any{"app": "longhorn-manager"},
+		workload("longhorn-manager", "longhornio/longhorn-manager:v1.12.0", 0, scheduled))
+	report("CSIDriver", "", "driver.longhorn.io", nil, map[string]any{"spec": map[string]any{"attachRequired": true, "podInfoOnMount": true}})
+	replicas := strconv.Itoa(min(3, nodes))
 	report("StorageClass", "", "longhorn", nil, map[string]any{
 		"provisioner": "driver.longhorn.io", "reclaimPolicy": "Delete", "volumeBindingMode": "Immediate", "allowVolumeExpansion": true,
-		"parameters": map[string]any{"numberOfReplicas": strconv.Itoa(min(3, nodes))},
+		"parameters": map[string]any{"numberOfReplicas": replicas},
+	})
+	report("Volume", "longhorn-system", "pvc-inventory-data", nil, map[string]any{
+		"spec":   map[string]any{"size": "10737418240", "numberOfReplicas": min(3, nodes), "frontend": "blockdev", "dataLocality": "disabled"},
+		"status": map[string]any{"state": "attached", "robustness": "healthy", "currentNodeID": s.NodeNames[0]},
 	})
 	report("HelmChart", "kube-system", "longhorn", nil, map[string]any{"spec": map[string]any{
 		"chart": "longhorn", "version": "1.12.0", "repo": "https://charts.longhorn.io", "targetNamespace": "longhorn-system",
 	}})
+	report("HelmChart", "kube-system", "cert-manager", nil, map[string]any{"spec": map[string]any{
+		"chart": "cert-manager", "version": "v1.19.1", "repo": "https://charts.jetstack.io", "targetNamespace": "cert-manager",
+	}})
 	for _, app := range []string{"pos", "inventory", "telemetry"} {
-		image := "registry.example.com/retail/" + app
+		// Every site runs the same build: digests are fleet-wide.
+		image := "registry.example.com/retail/" + app + "@sha256:" + hex.EncodeToString(digest("image", app))
 		labels := map[string]any{"app": app}
-		report("Deployment", "retail", app, labels, workload(app, image+"@sha256:"+fmt.Sprintf("%064x", a.rng.Uint64()), 2,
+		report("Deployment", "retail", app, labels, workload(app, image, 2,
 			map[string]any{"replicas": 2, "readyReplicas": 2, "availableReplicas": 2}))
 		for i := range 2 {
 			report("Pod", "retail", fmt.Sprintf("%s-%d", app, i), labels, map[string]any{
@@ -69,7 +94,7 @@ func (a *Agent) seedCluster(s *Site) {
 						"name": app, "image": image, "ready": true, "started": true, "restartCount": 0, "state": map[string]any{"running": map[string]any{}},
 					}},
 				},
-			})
+			}, "ReplicaSet", app+"-7c9d8f")
 		}
 	}
 	// The watch coverage (ADR-0026): everything watched but OLM, which
