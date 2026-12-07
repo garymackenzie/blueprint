@@ -29,5 +29,6 @@
 | [0025](0025-invariants-as-built-in-go-rules.md) | Write invariants as built-in Go rules with typed params, and never let missing data pass | accepted |
 | [0026](0026-drift-reports-on-a-work-queue.md) | Compute drift per target on a JetStream work queue, store each report with its change history, and never count missing data as drift or in sync | accepted |
 | [0027](0027-fleet-drift-aggregation-and-filters.md) | Aggregate a fleet's drift on the hub, filter it by desired-state group and site label, and leave fingerprints and ownership to #34 and #35 | accepted |
+| [0028](0028-seeded-drift-scenarios.md) | Seed drift from a versioned scenario catalogue, check it in three tiers, and gate every PR on a clean fleet | accepted |
 
 New ADR: copy [`0000-template.md`](0000-template.md), take the next number, add a row here.

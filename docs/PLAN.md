@@ -316,6 +316,8 @@ DriftReport (per layer) ─▶ fingerprint ─▶ plan cache hit? ─yes─▶ r
   - a prompt injection hidden in an annotation;
   - a resource managed by another controller (should not be touched).
 
+  The scenarios live in a versioned catalogue (`internal/sim/scenario/catalog`) shared with the seeded drift suite, which checks every one is detected exactly, in the right layer, and reverts to a clean report; a clean fleet must report no drift on every PR ([ADR-0028](adr/0028-seeded-drift-scenarios.md), #37).
+
   Plans are graded on whether the re-diff is clean after they're applied in a sandbox, minimality, policy verdict, and rationale quality (judged by a model). The suite runs per provider and per model, and on every change to a prompt or tool schema.
 - **Chaos testing:** dropped tunnels, relay failover, hub partition, an agent killed halfway through a plan, power loss during a transactional update. All must recover safely when re-run.
 
