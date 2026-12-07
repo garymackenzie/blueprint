@@ -21,6 +21,7 @@ import (
 
 	"github.com/garymackenzie/blueprint/internal/logging"
 	"github.com/garymackenzie/blueprint/internal/sim"
+	"github.com/garymackenzie/blueprint/internal/sim/scenario"
 	"github.com/garymackenzie/blueprint/internal/version"
 )
 
@@ -45,6 +46,8 @@ func run(args []string) int {
 	stateDir := fs.String("state-dir", envOr("BP_SIM_STATE_DIR", ""), "keep simulated agents' keys here so a restart resumes their identities; empty: in memory (use a new --fleet each run) [BP_SIM_STATE_DIR]")
 	relayOn := fs.Bool("relay", envOr("BP_SIM_RELAY", "") == "true", "each simulated cluster agent relays its site's node agents (ADR-0019) [BP_SIM_RELAY]")
 	clean := fs.Bool("clean", envOr("BP_SIM_CLEAN", "") == "true", "no demo drift: every site starts in sync with examples/desired/dev-fleet (#37) [BP_SIM_CLEAN]")
+	scenarios := fs.Bool("scenarios", envOr("BP_SIM_SCENARIOS", "") == "true",
+		"lab only: serve the seeded drift scenarios' unauthenticated control endpoints (/scenarios) on --http-addr (#37) [BP_SIM_SCENARIOS]")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -96,7 +99,17 @@ func run(args []string) int {
 		log.Info("no hub URL: frames are counted locally")
 	}
 
-	if err := serve(ctx, *addr, runner, ts, log); err != nil {
+	var extra func(*http.ServeMux)
+	if *scenarios {
+		catalog, cerr := scenario.Builtin()
+		if cerr != nil {
+			fmt.Fprintln(os.Stderr, "bp-sim:", cerr)
+			return 1
+		}
+		extra = scenario.NewControl(catalog, fl, runner.Agents(), runner.Apply).Register
+		log.Warn("scenario control endpoints enabled: anyone who reaches --http-addr can inject drift; lab use only", "addr", *addr)
+	}
+	if err := serve(ctx, *addr, runner, ts, extra, log); err != nil {
 		log.Error("bp-sim exited with error", "err", err)
 		return 1
 	}
@@ -127,8 +140,11 @@ func tunnelSink(hubURL, tunnelURL, devToken, caFile string, insecure bool, paral
 	}, nil
 }
 
-func serve(ctx context.Context, addr string, runner *sim.Runner, ts *sim.TunnelSink, log *slog.Logger) error {
+func serve(ctx context.Context, addr string, runner *sim.Runner, ts *sim.TunnelSink, extra func(*http.ServeMux), log *slog.Logger) error {
 	mux := http.NewServeMux()
+	if extra != nil {
+		extra(mux)
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
