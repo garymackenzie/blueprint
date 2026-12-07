@@ -4,6 +4,7 @@ import { Skeleton } from "./components/Ui";
 import { HubError, useWhoami } from "./lib/api";
 import { AgentPage } from "./pages/Agent";
 import { DriftFleetPage, DriftFleetsPage } from "./pages/Drift";
+import { DriftTargetPage } from "./pages/DriftTarget";
 import { Login } from "./pages/Login";
 import { Overview } from "./pages/Overview";
 import { SitePage } from "./pages/Site";
@@ -39,6 +40,7 @@ function Authed() {
         <Route path="/agents/:fleet/:site/:cluster/:node" element={<AgentPage />} />
         <Route path="/drift" element={<DriftFleetsPage />} />
         <Route path="/drift/:fleet" element={<DriftFleetPage />} />
+        <Route path="/drift/:fleet/:site" element={<DriftTargetPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Layout>

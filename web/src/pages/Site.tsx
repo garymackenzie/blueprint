@@ -6,6 +6,7 @@ import { StatusBadge } from "../components/Status";
 import { Empty, ErrorBox, Skeleton } from "../components/Ui";
 import { WorldMap } from "../components/WorldMap";
 import { type Agent, agentPath, useSite } from "../lib/api";
+import { targetPath } from "../lib/drift";
 import { ago, fmt } from "../lib/time";
 
 export function SitePage() {
@@ -36,6 +37,7 @@ export function SitePage() {
                   </span>
                 ))}
               </div>
+              <DriftLinks fleet={d.fleet} site={d.site} agents={d.agent_list} />
               <div className="mt-3">
                 <RelayPanel relay={d.relay} />
               </div>
@@ -82,6 +84,29 @@ export function SitePage() {
             </div>
           </div>
         </>
+      )}
+    </div>
+  );
+}
+
+/** Links to the site's drift reports: one per cluster, and one for the
+ * machines outside any cluster. */
+function DriftLinks({ fleet, site, agents }: { fleet: string; site: string; agents: Agent[] }) {
+  const clusters = [...new Set(agents.filter((a) => a.cluster).map((a) => a.cluster as string))].sort();
+  const outside = agents.some((a) => !a.cluster);
+  if (!clusters.length && !outside) return null;
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+      <span className="text-slate-500">Drift:</span>
+      {clusters.map((c) => (
+        <Link key={c} to={targetPath({ fleet, site, cluster: c })} className="text-sky-300 hover:text-white">
+          {c}
+        </Link>
+      ))}
+      {outside && (
+        <Link to={targetPath({ fleet, site })} className="text-sky-300 hover:text-white">
+          machines outside a cluster
+        </Link>
       )}
     </div>
   );
