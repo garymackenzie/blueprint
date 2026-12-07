@@ -26,8 +26,11 @@ type Agent struct {
 	siteLabels map[string]string
 	resources  map[string]*agentv1.Resource // keyed by keyString
 	// base is resources shared with other agents (packages); one in
-	// resources with the same key replaces it.
-	base *baseSet
+	// resources with the same key replaces it, and one in removed hides it.
+	base    *baseSet
+	removed map[string]bool
+	// journal holds the injections not yet reverted (Inject, Revert).
+	journal []injection
 	// shared is set while the agent is seeded: what it reports first is
 	// shared with agents reporting the same.
 	shared *shared
@@ -72,6 +75,7 @@ func newAgent(s *Site, mode agentv1.AgentMode, node int, seed uint64) *Agent {
 		mode:        mode,
 		siteLabels:  s.Labels(),
 		resources:   map[string]*agentv1.Resource{},
+		removed:     map[string]bool{},
 		rng:         rand.New(rand.NewPCG(seed, 0x6270)), //nolint:gosec // deterministic test data
 		incarnation: uint64(time.Now().UnixNano()),
 	}
@@ -92,9 +96,13 @@ func (a *Agent) put(layer agentv1.Layer, apiVersion, kind, ns, name string, body
 		// Bodies are built from plain maps and strings in this package; a failure is a programmer error.
 		b = []byte(`{"error":"unmarshalable"}`)
 	}
-	k := &agentv1.ResourceKey{Layer: layer, ApiVersion: apiVersion, Kind: kind, Namespace: ns, Name: name}
-	sum := sha256.Sum256(b)
-	a.store(&agentv1.Resource{Key: k, ResourceVersion: fmt.Sprintf("%x", sum[:6]), Json: b})
+	a.store(resourceOf(&agentv1.ResourceKey{Layer: layer, ApiVersion: apiVersion, Kind: kind, Namespace: ns, Name: name}, b))
+}
+
+// resourceOf is a resource whose version is a hash of its body.
+func resourceOf(k *agentv1.ResourceKey, body []byte) *agentv1.Resource {
+	sum := sha256.Sum256(body)
+	return &agentv1.Resource{Key: k, ResourceVersion: fmt.Sprintf("%x", sum[:6]), Json: body}
 }
 
 // store adds or replaces a resource (shared with other agents while seeding).
@@ -169,6 +177,10 @@ func (a *Agent) stateHash() []byte {
 	var h protocol.StateHash
 	if a.base != nil {
 		h = a.base.hash
+	}
+	for k := range a.removed {
+		old := a.base.find(k)
+		h.Remove(old.GetKey(), old.GetResourceVersion())
 	}
 	for k, r := range a.resources {
 		if old := a.base.find(k); old != nil {
@@ -250,42 +262,26 @@ func (a *Agent) Tick() *agentv1.Frame {
 	c["restartCount"] = restarts + 1
 	k := r.GetKey()
 	a.put(k.GetLayer(), k.GetApiVersion(), k.GetKind(), k.GetNamespace(), k.GetName(), body)
-	return a.delta(agentv1.Change_OP_UPSERT, a.resources[keyString(k)])
+	return a.deltaOf([]*agentv1.Change{{Op: agentv1.Change_OP_UPSERT, Resource: a.resources[keyString(k)]}})
 }
 
-// Drift applies an arbitrary change to one resource (for drift scenarios, #37)
-// and returns the resulting StateDelta frame. mutate receives the decoded JSON body.
+// Drift edits one resource and returns the resulting StateDelta frame,
+// without journaling it: load tests' changes, which are never reverted.
+// Drift scenarios use Inject and Revert. mutate receives the decoded body.
 func (a *Agent) Drift(layer agentv1.Layer, kind, namespace, name string, mutate func(map[string]any)) (*agentv1.Frame, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	var found *agentv1.Resource
-	a.each(func(_ string, r *agentv1.Resource) {
-		if k := r.GetKey(); found == nil && k.GetLayer() == layer && k.GetKind() == kind && k.GetNamespace() == namespace && k.GetName() == name {
-			found = r
-		}
-	})
-	if r := found; r != nil {
-		k := r.GetKey()
-		var body map[string]any
-		if err := json.Unmarshal(r.GetJson(), &body); err != nil {
-			return nil, fmt.Errorf("decoding %s: %w", name, err)
-		}
-		mutate(body)
-		a.put(k.GetLayer(), k.GetApiVersion(), k.GetKind(), k.GetNamespace(), k.GetName(), body)
-		return a.delta(agentv1.Change_OP_UPSERT, a.resources[keyString(k)]), nil
+	if r := a.lookup(kind, namespace, name); r == nil || r.GetKey().GetLayer() != layer {
+		return nil, fmt.Errorf("resource %v/%s %s/%s not found", layer, kind, namespace, name)
 	}
-	return nil, fmt.Errorf("resource %v/%s %s/%s not found", layer, kind, namespace, name)
-}
-
-func (a *Agent) delta(op agentv1.Change_Op, r *agentv1.Resource) *agentv1.Frame {
-	base := a.gen
-	a.gen++
-	return a.frame(func(f *agentv1.Frame) {
-		f.Body = &agentv1.Frame_Delta{Delta: &agentv1.StateDelta{
-			BaseGeneration: base, Generation: a.gen,
-			Changes: []*agentv1.Change{{Op: op, Resource: r}},
-		}}
-	})
+	k, next, err := a.prepare(Change{Kind: kind, Namespace: namespace, Name: name, Edit: func(body map[string]any) error {
+		mutate(body)
+		return nil
+	}})
+	if err != nil {
+		return nil, err
+	}
+	return a.deltaOf([]*agentv1.Change{a.set(k, next)}), nil
 }
 
 // SiteLabels are the labels of the agent's site.

@@ -2,6 +2,7 @@ package sim
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -114,13 +115,19 @@ type Runner struct {
 	mu     sync.Mutex // guards ticks for metrics
 	rng    *rand.Rand
 	nAgent map[string]int
+	apply  chan applyReq
+}
+
+type applyReq struct {
+	f    func() ([]*agentv1.Frame, error)
+	done chan error
 }
 
 // NewRunner builds all agents for fleet.
 func NewRunner(fleet *Fleet, sink Sink, opts Options) *Runner {
 	opts.defaults()
 	r := &Runner{
-		fleet: fleet, sink: sink, opts: opts, start: time.Now(), nAgent: map[string]int{},
+		fleet: fleet, sink: sink, opts: opts, start: time.Now(), nAgent: map[string]int{}, apply: make(chan applyReq),
 		rng: rand.New(rand.NewPCG(opts.Seed, 0x73696d)), //nolint:gosec // deterministic simulation, not security
 	}
 	for _, s := range fleet.Sites {
@@ -186,12 +193,43 @@ func (r *Runner) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case req := <-r.apply:
+			req.done <- r.send(ctx, req.f)
 		case <-t.C:
 			if err := r.Step(ctx); err != nil {
 				return err
 			}
 		}
 	}
+}
+
+// Apply runs f on Run's goroutine, between steps, sends the frames it
+// returns and waits for both. Changes made in f (Agent.Inject, Revert)
+// are then serialised with churn, so each agent's deltas leave in
+// generation order. It blocks until Run takes it or ctx ends.
+func (r *Runner) Apply(ctx context.Context, f func() ([]*agentv1.Frame, error)) error {
+	req := applyReq{f: f, done: make(chan error, 1)}
+	select {
+	case r.apply <- req:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-req.done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (r *Runner) send(ctx context.Context, f func() ([]*agentv1.Frame, error)) error {
+	frames, err := f()
+	for _, fr := range frames {
+		if serr := r.sink.Send(ctx, fr); serr != nil {
+			return errors.Join(err, serr)
+		}
+	}
+	return err
 }
 
 // WriteMetrics writes simulator metrics in Prometheus text format. When sink is
