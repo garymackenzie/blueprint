@@ -48,6 +48,8 @@ func run(args []string) int {
 	clean := fs.Bool("clean", envOr("BP_SIM_CLEAN", "") == "true", "no demo drift: every site starts in sync with examples/desired/dev-fleet (#37) [BP_SIM_CLEAN]")
 	scenarios := fs.Bool("scenarios", envOr("BP_SIM_SCENARIOS", "") == "true",
 		"lab only: serve the seeded drift scenarios' unauthenticated control endpoints (/scenarios) on --http-addr (#37) [BP_SIM_SCENARIOS]")
+	allowRemote := fs.Bool("scenarios-allow-remote", envOr("BP_SIM_SCENARIOS_ALLOW_REMOTE", "") == "true",
+		"with --scenarios, allow an --http-addr that isn't loopback, such as the default :9091 in a container whose port is published on 127.0.0.1 only [BP_SIM_SCENARIOS_ALLOW_REMOTE]")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -106,7 +108,15 @@ func run(args []string) int {
 			fmt.Fprintln(os.Stderr, "bp-sim:", cerr)
 			return 1
 		}
-		extra = scenario.NewControl(catalog, fl, runner.Agents(), runner.Apply).Register
+		if !scenario.LoopbackAddr(*addr) && !*allowRemote {
+			fmt.Fprintf(os.Stderr, "bp-sim: --scenarios on %q, which isn't loopback: listen on 127.0.0.1, or add --scenarios-allow-remote\n", *addr)
+			return 2
+		}
+		ctl := scenario.NewControl(catalog, fl, runner.Agents(), runner.Apply)
+		if host, _, herr := net.SplitHostPort(*addr); herr == nil && host != "" {
+			ctl.AllowHost(host)
+		}
+		extra = ctl.Register
 		log.Warn("scenario control endpoints enabled: anyone who reaches --http-addr can inject drift; lab use only", "addr", *addr)
 	}
 	if err := serve(ctx, *addr, runner, ts, extra, log); err != nil {

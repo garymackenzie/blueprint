@@ -50,6 +50,7 @@ func TestControl(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		req.Header.Set(Header, "1")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -63,7 +64,12 @@ func TestControl(t *testing.T) {
 	}
 	list := func() Listing {
 		t.Helper()
-		resp, err := http.Get(srv.URL + "/scenarios") //nolint:noctx // test
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/scenarios", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(Header, "1")
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,5 +120,74 @@ func TestControl(t *testing.T) {
 	applyErr = errors.New("simulator stopped")
 	if code, body := do(http.MethodPost, "/scenarios/os-wrong-sysctl/inject?site=site-0001"); code != http.StatusInternalServerError {
 		t.Errorf("apply failing: %d %v", code, body)
+	}
+}
+
+func TestControlGuard(t *testing.T) {
+	t.Parallel()
+	c, err := load(t, map[string]string{"os-wrong-sysctl.yaml": sysctlYAML})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl := sim.NewFleetWith("dev", 1, 1, sim.FleetOptions{Clean: true})
+	applied := 0
+	ctl := NewControl(c, fl, fl.Sites[0].Agents(), func(_ context.Context, f func() ([]*agentv1.Frame, error)) error {
+		applied++
+		_, ferr := f()
+		return ferr
+	})
+	ctl.AllowHost("10.1.2.3")
+	mux := http.NewServeMux()
+	ctl.Register(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	for _, tt := range []struct {
+		name, method, path, host string
+		header                   bool
+		want                     int
+	}{
+		{"no header, inject", http.MethodPost, "/scenarios/os-wrong-sysctl/inject?site=site-0001", "", false, http.StatusForbidden},
+		{"no header, list", http.MethodGet, "/scenarios", "", false, http.StatusForbidden},
+		{"rebound host, list", http.MethodGet, "/scenarios", "attacker.example:9091", true, http.StatusForbidden},
+		{"rebound host, inject", http.MethodPost, "/scenarios/os-wrong-sysctl/inject?site=site-0001", "attacker.example", true, http.StatusForbidden},
+		{"preflight", http.MethodOptions, "/scenarios/os-wrong-sysctl/inject?site=site-0001", "", false, http.StatusMethodNotAllowed},
+		{"localhost", http.MethodGet, "/scenarios", "localhost:9091", true, http.StatusOK},
+		{"ipv6 loopback", http.MethodGet, "/scenarios", "[::1]:9091", true, http.StatusOK},
+		{"allowed host", http.MethodGet, "/scenarios", "10.1.2.3:9091", true, http.StatusOK},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), tt.method, srv.URL+tt.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tt.host != "" {
+			req.Host = tt.host
+		}
+		if tt.header {
+			req.Header.Set(Header, "1")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tt.want || resp.Header.Get("Access-Control-Allow-Origin") != "" {
+			t.Errorf("%s: HTTP %d, want %d (CORS %q)", tt.name, resp.StatusCode, tt.want, resp.Header.Get("Access-Control-Allow-Origin"))
+		}
+	}
+	if applied != 0 {
+		t.Errorf("refused requests applied %d changes", applied)
+	}
+}
+
+func TestLoopbackAddr(t *testing.T) {
+	t.Parallel()
+	for addr, want := range map[string]bool{
+		"127.0.0.1:9091": true, "localhost:9091": true, "[::1]:9091": true, "127.0.0.2:1": true,
+		":9091": false, "0.0.0.0:9091": false, "[::]:9091": false, "10.0.0.5:9091": false, "sim:9091": false, "nonsense": false,
+	} {
+		if got := LoopbackAddr(addr); got != want {
+			t.Errorf("LoopbackAddr(%q) = %v, want %v", addr, got, want)
+		}
 	}
 }
