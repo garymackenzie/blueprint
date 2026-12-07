@@ -17,7 +17,6 @@ import (
 
 	"github.com/garymackenzie/blueprint/internal/hub/drift"
 	"github.com/garymackenzie/blueprint/internal/hub/render"
-	"github.com/garymackenzie/blueprint/pkg/desired"
 )
 
 // ErrBadDrift means a report passed to DriftReports.Put can't be stored:
@@ -122,13 +121,10 @@ var layerColumn = map[drift.State]string{
 // List returns fleet's current reports, most drift first (then by site
 // and cluster), at most limit, after the cursor a previous page returned
 // (empty: the first page). The returned cursor is empty on the last page.
-// With a filter, only targets with items in that state (any problem, with
-// a layer but no state) in that layer (any, with no layer) are listed.
+// Only targets the filter matches are listed (driftFilter).
 func (d *DriftReports) List(ctx context.Context, fleet string, f drift.Filter, after string, limit int) ([]drift.Summary, string, error) {
-	var (
-		afterDrifted          *int
-		afterSite, afterClust string
-	)
+	args := []any{fleet}
+	page := ""
 	if after != "" {
 		raw, err := base64.RawURLEncoding.DecodeString(after)
 		parts := strings.Split(string(raw), "\x00")
@@ -139,33 +135,20 @@ func (d *DriftReports) List(ctx context.Context, fleet string, f drift.Filter, a
 		if err != nil || len(parts) != 3 || convErr != nil {
 			return nil, "", ErrBadCursor
 		}
-		afterDrifted, afterSite, afterClust = &n, parts[1], parts[2]
+		args = append(args, n, parts[1], parts[2])
+		page = "\n  AND (r.drifted < $2 OR (r.drifted = $2 AND (r.site_id, r.cluster_id) > ($3::text, $4::text)))"
 	}
-	var layer *int32
-	if f.Layer != desired.LayerUnspecified {
-		l := int32(f.Layer)
-		layer = &l
+	where, err := driftFilter(f, &args)
+	if err != nil {
+		return nil, "", err
 	}
-	columns := []string{}
-	if f.State != "" {
-		col, ok := layerColumn[f.State]
-		if !ok {
-			return nil, "", fmt.Errorf("%w: unknown state %q", ErrBadDrift, f.State)
-		}
-		columns = []string{col}
-	} else if layer != nil {
-		columns = []string{"drifted", "missing", "unexpected", "unknown"}
-	}
+	args = append(args, limit+1)
 	rows, err := d.Pool.Query(ctx, `
 SELECT site_id, cluster_id, status, digest, layers, drifted, unknown, failed_invariants, stale, computed_at, changed_at
 FROM drift_reports r
-WHERE fleet_id = $1
-  AND ($2::int IS NULL OR drifted < $2 OR (drifted = $2 AND (site_id, cluster_id) > ($3::text, $4::text)))
-  AND (cardinality($6::text[]) = 0 OR EXISTS (
-        SELECT 1 FROM jsonb_array_elements(r.layers) l, unnest($6::text[]) c
-        WHERE ($5::int IS NULL OR (l->>'layer')::int = $5) AND COALESCE((l->>c)::int, 0) > 0))
+WHERE r.fleet_id = $1`+page+where+`
 ORDER BY drifted DESC, site_id, cluster_id
-LIMIT $7`, fleet, afterDrifted, afterSite, afterClust, layer, columns, limit+1)
+LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		return nil, "", fmt.Errorf("listing drift reports of %s: %w", fleet, err)
 	}

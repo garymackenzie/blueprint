@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/garymackenzie/blueprint/internal/hub/drift"
 	"github.com/garymackenzie/blueprint/internal/hub/rbac"
 	"github.com/garymackenzie/blueprint/internal/hub/render"
@@ -83,7 +85,7 @@ func TestDriftRoutes(t *testing.T) {
 			}
 		}},
 		{"list filtered, page 2", "viewer", "/api/v1/drift/retail?layer=workloads&state=missing&limit=5&after=next1", 200, func(t *testing.T, f fakeDrift, _ []byte) {
-			if *f.filter != (drift.Filter{Layer: desired.LayerWorkloads, State: drift.Missing}) || *f.after != "next1" || *f.limit != 5 {
+			if !cmp.Equal(*f.filter, drift.Filter{Layer: desired.LayerWorkloads, State: drift.Missing}) || *f.after != "next1" || *f.limit != 5 {
 				t.Errorf("asked %+v after %q limit %d", *f.filter, *f.after, *f.limit)
 			}
 		}},
