@@ -269,6 +269,22 @@ func (a driftAPI) HistoryReport(ctx context.Context, id render.TargetID, digest 
 	return a.reports.HistoryReport(ctx, id, digest)
 }
 
+func (a driftAPI) Heatmap(ctx context.Context, fleet string, f drift.Filter, by drift.HeatmapBy, label string) (drift.Heatmap, error) {
+	return a.reports.Heatmap(ctx, fleet, f, by, label)
+}
+
+func (a driftAPI) Facets(ctx context.Context, fleet string, f drift.Filter) (drift.Facets, error) {
+	return a.reports.Facets(ctx, fleet, f)
+}
+
+func (a driftAPI) FleetTotals(ctx context.Context, fleets []string) ([]drift.FleetTotals, error) {
+	return a.reports.FleetTotals(ctx, fleets)
+}
+
+func (a driftAPI) Freshness(ctx context.Context, fleet string) (int, time.Time, error) {
+	return a.reports.Freshness(ctx, fleet)
+}
+
 // logDriftPublisher stands in for NATS on a single hub: report changes are
 // only logged.
 type logDriftPublisher struct{ log *slog.Logger }

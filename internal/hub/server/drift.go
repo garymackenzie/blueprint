@@ -28,6 +28,16 @@ type DriftReader interface {
 	History(ctx context.Context, id render.TargetID, before time.Time, limit int) ([]drift.HistoryEntry, error)
 	// HistoryReport returns a target's past report with digest.
 	HistoryReport(ctx context.Context, id render.TargetID, digest string) (drift.Stored, error)
+	// Heatmap counts fleet's drift by row and layer (ADR-0027).
+	Heatmap(ctx context.Context, fleet string, f drift.Filter, by drift.HeatmapBy, label string) (drift.Heatmap, error)
+	// Facets lists the groups and site labels fleet's drift can be
+	// filtered by.
+	Facets(ctx context.Context, fleet string, f drift.Filter) (drift.Facets, error)
+	// FleetTotals counts the targets of each of fleets (all if empty).
+	FleetTotals(ctx context.Context, fleets []string) ([]drift.FleetTotals, error)
+	// Freshness returns fleet's report count and newest change; if
+	// neither moved, its drift didn't change.
+	Freshness(ctx context.Context, fleet string) (int, time.Time, error)
 }
 
 // DriftList is a page of a fleet's reports.
@@ -59,8 +69,11 @@ func registerDriftRoutes(o Options, route func(string, http.Handler)) {
 	if o.Drift == nil {
 		return
 	}
-	h := driftHandlers{o: o, targets: renderedHandlers{o: o}}
+	h := driftHandlers{o: o, targets: renderedHandlers{o: o}, cache: newDriftCache(o.now)}
+	route("GET /api/v1/drift", requireRole(o, rbac.Viewer, http.HandlerFunc(h.fleets)))
 	route("GET /api/v1/drift/{fleet}", requireRole(o, rbac.Viewer, http.HandlerFunc(h.list)))
+	route("GET /api/v1/drift/{fleet}/heatmap", requireRole(o, rbac.Viewer, http.HandlerFunc(h.heatmap)))
+	route("GET /api/v1/drift/{fleet}/facets", requireRole(o, rbac.Viewer, http.HandlerFunc(h.facets)))
 	route("GET /api/v1/drift/{fleet}/sites/{site}", requireRole(o, rbac.Viewer, http.HandlerFunc(h.report)))
 	route("GET /api/v1/drift/{fleet}/sites/{site}/history", requireRole(o, rbac.Viewer, http.HandlerFunc(h.history)))
 	route("GET /api/v1/drift/{fleet}/sites/{site}/history/{digest}", requireRole(o, rbac.Viewer, http.HandlerFunc(h.past)))
@@ -69,29 +82,16 @@ func registerDriftRoutes(o Options, route func(string, http.Handler)) {
 type driftHandlers struct {
 	o       Options
 	targets renderedHandlers // target parsing and scope, as for renders
+	cache   *driftCache      // heatmaps and facets
 }
 
-// filter reads ?layer= and ?state=.
+// filter reads the shared drift filter (parseFilter), answering 400 if
+// it is malformed.
 func filter(w http.ResponseWriter, r *http.Request) (drift.Filter, bool) {
-	var f drift.Filter
-	q := r.URL.Query()
-	if l := q.Get("layer"); l != "" {
-		var ok bool
-		if f.Layer, ok = layerNames[l]; !ok {
-			badRequest(w, "want ?layer= firmware, os, kubernetes, cni-csi, operators or workloads")
-			return f, false
-		}
-	}
-	if s := q.Get("state"); s != "" {
-		for _, st := range drift.States() {
-			if string(st) == s {
-				f.State = st
-			}
-		}
-		if f.State == "" {
-			badRequest(w, "want ?state= in-sync, drifted, missing, unexpected or unknown")
-			return f, false
-		}
+	f, msg := parseFilter(r.URL.Query())
+	if msg != "" {
+		badRequest(w, msg)
+		return f, false
 	}
 	return f, true
 }
@@ -115,18 +115,17 @@ func (h driftHandlers) fail(w http.ResponseWriter, r *http.Request, what string,
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no drift report"})
 		return
 	}
+	if errors.Is(err, drift.ErrFingerprints) {
+		badRequest(w, err.Error())
+		return
+	}
 	h.o.Logger.ErrorContext(r.Context(), what, "err", err)
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 }
 
 func (h driftHandlers) list(w http.ResponseWriter, r *http.Request) {
-	fleet := r.PathValue("fleet")
-	if !identityLabelRE.MatchString(fleet) {
-		badRequest(w, "want a fleet name, a DNS label")
-		return
-	}
-	if !scopeOf(r).Sees(fleet) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+	fleet, ok := fleetPath(w, r)
+	if !ok {
 		return
 	}
 	f, ok := filter(w, r)
