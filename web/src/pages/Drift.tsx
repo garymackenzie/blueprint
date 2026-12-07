@@ -2,6 +2,7 @@ import { AlertTriangle, CircleHelp, Clock, Layers, ShieldAlert } from "lucide-re
 import { Link, Navigate, useParams, useSearchParams } from "react-router";
 import { type CellPick, DriftHeatmap } from "../components/DriftHeatmap";
 import { DriftFilters, type ParamEdit } from "../components/DriftFilters";
+import { DriftRows } from "../components/DriftRows";
 import { Empty, ErrorBox, Skeleton, StatCard } from "../components/Ui";
 import { type FleetTotals, readFilter, useDriftFleets, useFacets, useHeatmap } from "../lib/drift";
 
@@ -107,7 +108,10 @@ export function DriftFleetPage() {
           <Empty title="No targets match">Try fewer filters, or check that this fleet has a desired state.</Empty>
         </div>
       ) : (
-        <DriftHeatmap heatmap={heatmap.data} onPick={pick} />
+        <>
+          <DriftHeatmap heatmap={heatmap.data} onPick={pick} />
+          <DriftRows fleet={fleet} filter={filter} total={heatmap.data.targets} />
+        </>
       )}
     </div>
   );
