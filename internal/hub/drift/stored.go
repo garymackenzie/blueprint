@@ -1,6 +1,7 @@
 package drift
 
 import (
+	"errors"
 	"time"
 
 	"github.com/garymackenzie/blueprint/internal/hub/invariants"
@@ -68,11 +69,34 @@ type Summary struct {
 	ChangedAt        time.Time `json:"changedAt"`
 }
 
-// Filter narrows a list of reports, or a report's entries, to a layer
-// and a state; zero values match everything.
+// Filter narrows a list of reports, or a report's entries; zero values
+// match everything. Layer and State apply to both; the rest only to lists
+// of reports (ADR-0027).
 type Filter struct {
 	Layer desired.Layer
 	State State
+	// Groups: targets whose current render includes any of these
+	// desired-state groups.
+	Groups []string
+	// Labels: targets whose site has all of these labels.
+	Labels map[string]string
+	// Status, if set: only reports with this status.
+	Status ReportStatus
+	// Stale, if set: only reports that are (or aren't) stale.
+	Stale *bool
+	// Fingerprint is reserved for #34; until then a store refuses it with
+	// ErrFingerprints.
+	Fingerprint string
+}
+
+// ErrFingerprints means a filter asked for a fingerprint, which arrives
+// with #34.
+var ErrFingerprints = errors.New("fingerprints arrive with #34")
+
+// NarrowsEntries reports whether f narrows a report's entries (a layer or
+// a state).
+func (f Filter) NarrowsEntries() bool {
+	return f.Layer != desired.LayerUnspecified || f.State != ""
 }
 
 // States lists the item states.

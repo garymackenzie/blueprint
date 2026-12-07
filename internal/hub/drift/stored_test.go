@@ -40,17 +40,24 @@ func TestInvalidEncodesEmptyLists(t *testing.T) {
 func TestFilterMatches(t *testing.T) {
 	t.Parallel()
 	e := Entry{Layer: desired.LayerOS, State: Drifted}
-	for f, want := range map[Filter]bool{
-		{}:                                       true,
-		{Layer: desired.LayerOS}:                 true,
-		{State: Drifted}:                         true,
-		{Layer: desired.LayerOS, State: Drifted}: true,
-		{Layer: desired.LayerFirmware}:           false,
-		{State: Unknown}:                         false,
-		{Layer: desired.LayerOS, State: Missing}: false,
+	for _, tc := range []struct {
+		f    Filter
+		want bool
+	}{
+		{Filter{}, true},
+		{Filter{Layer: desired.LayerOS}, true},
+		{Filter{State: Drifted}, true},
+		{Filter{Layer: desired.LayerOS, State: Drifted}, true},
+		{Filter{Layer: desired.LayerFirmware}, false},
+		{Filter{State: Unknown}, false},
+		{Filter{Layer: desired.LayerOS, State: Missing}, false},
+		{Filter{Groups: []string{"asia"}}, true}, // lists only
 	} {
-		if got := f.Matches(e); got != want {
-			t.Errorf("%+v.Matches = %v", f, got)
+		if got := tc.f.Matches(e); got != tc.want {
+			t.Errorf("%+v.Matches = %v", tc.f, got)
+		}
+		if got := tc.f.NarrowsEntries(); got != (tc.f.Layer != 0 || tc.f.State != "") {
+			t.Errorf("%+v.NarrowsEntries = %v", tc.f, got)
 		}
 	}
 	if len(States()) != 5 {

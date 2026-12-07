@@ -165,7 +165,7 @@ func (h driftHandlers) report(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, "reading a drift report", err)
 		return
 	}
-	if f != (drift.Filter{}) && st.Report != nil {
+	if f.NarrowsEntries() && st.Report != nil {
 		entries := []drift.Entry{}
 		for _, e := range st.Report.Entries {
 			if f.Matches(e) {
