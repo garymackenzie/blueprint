@@ -102,6 +102,8 @@ type Options struct {
 	// DesiredGit is the opt-in Git sync of desired state (ADR-0023). Nil
 	// disables its routes.
 	DesiredGit DesiredGit
+	// Drift serves drift reports (ADR-0026). Nil disables the routes.
+	Drift DriftReader
 }
 
 type principalKey struct{}
@@ -161,6 +163,7 @@ func New(o Options) http.Handler {
 	registerDesiredRoutes(o, route)
 	registerRelayTrustRoutes(o, route)
 	registerRenderedRoutes(o, route)
+	registerDriftRoutes(o, route)
 	if o.UI != nil {
 		route("GET /", o.UI)
 	}

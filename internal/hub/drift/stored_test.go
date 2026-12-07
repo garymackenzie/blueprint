@@ -36,3 +36,24 @@ func TestInvalidEncodesEmptyLists(t *testing.T) {
 		t.Errorf("Invalid encodes as\n%s\nwant\n%s", raw, want)
 	}
 }
+
+func TestFilterMatches(t *testing.T) {
+	t.Parallel()
+	e := Entry{Layer: desired.LayerOS, State: Drifted}
+	for f, want := range map[Filter]bool{
+		{}:                                       true,
+		{Layer: desired.LayerOS}:                 true,
+		{State: Drifted}:                         true,
+		{Layer: desired.LayerOS, State: Drifted}: true,
+		{Layer: desired.LayerFirmware}:           false,
+		{State: Unknown}:                         false,
+		{Layer: desired.LayerOS, State: Missing}: false,
+	} {
+		if got := f.Matches(e); got != want {
+			t.Errorf("%+v.Matches = %v", f, got)
+		}
+	}
+	if len(States()) != 5 {
+		t.Errorf("States() = %v", States())
+	}
+}

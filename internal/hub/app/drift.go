@@ -18,6 +18,7 @@ import (
 	"github.com/garymackenzie/blueprint/internal/hub/invariants"
 	"github.com/garymackenzie/blueprint/internal/hub/natsbus"
 	"github.com/garymackenzie/blueprint/internal/hub/render"
+	"github.com/garymackenzie/blueprint/internal/hub/server"
 	"github.com/garymackenzie/blueprint/internal/hub/store"
 )
 
@@ -243,6 +244,29 @@ func (d *driftEngine) loop(ctx context.Context) {
 			d.housekeeping(ctx)
 		}
 	}
+}
+
+// driftAPI serves stored drift reports to the API.
+type driftAPI struct{ reports *store.DriftReports }
+
+func (a driftAPI) List(ctx context.Context, fleet string, f drift.Filter, after string, limit int) ([]drift.Summary, string, error) {
+	out, next, err := a.reports.List(ctx, fleet, f, after, limit)
+	if errors.Is(err, store.ErrBadCursor) {
+		return nil, "", server.ErrBadCursor
+	}
+	return out, next, err
+}
+
+func (a driftAPI) Get(ctx context.Context, id render.TargetID) (drift.Stored, error) {
+	return a.reports.Get(ctx, id)
+}
+
+func (a driftAPI) History(ctx context.Context, id render.TargetID, before time.Time, limit int) ([]drift.HistoryEntry, error) {
+	return a.reports.History(ctx, id, before, limit)
+}
+
+func (a driftAPI) HistoryReport(ctx context.Context, id render.TargetID, digest string) (drift.Stored, error) {
+	return a.reports.HistoryReport(ctx, id, digest)
 }
 
 // logDriftPublisher stands in for NATS on a single hub: report changes are

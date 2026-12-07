@@ -134,6 +134,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 		Tokens:    tokens,
 		Inventory: inventoryReader{Inventory: &store.Inventory{Pool: pool}, labelsChanged: renderSt.labelsChanged},
 		Rendered:  renderSt.api,
+		Drift:     driftAPI{reports: &store.DriftReports{Pool: pool}},
 		Sessions:  sessions,
 		UI:        webui.Handler(),
 	}

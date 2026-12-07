@@ -248,6 +248,78 @@ func TestDriftReportsDueAndSweepLock(t *testing.T) {
 	unlock2()
 }
 
+func TestDriftReportsList(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d, _ := migratedDrift(t)
+	add := func(site string, layers ...drift.LayerSummary) {
+		t.Helper()
+		r := drift.Invalid(render.TargetID{Fleet: "retail", Site: site}, 1, renderedSum)
+		r.Layers = layers
+		if _, err := d.Put(ctx, storedAt(r, inputA, driftT0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("a", drift.LayerSummary{Layer: desired.LayerOS, InSync: 5})
+	add("b", drift.LayerSummary{Layer: desired.LayerOS, Drifted: 2}, drift.LayerSummary{Layer: desired.LayerWorkloads, Unknown: 1})
+	add("c", drift.LayerSummary{Layer: desired.LayerWorkloads, Missing: 1})
+	add("d", drift.LayerSummary{Layer: desired.LayerFirmware, Unexpected: 3})
+	other := drift.Invalid(render.TargetID{Fleet: "lab", Site: "z"}, 1, renderedSum)
+	if _, err := d.Put(ctx, storedAt(other, inputA, driftT0)); err != nil {
+		t.Fatal(err)
+	}
+
+	sites := func(f drift.Filter, limit int) []string {
+		t.Helper()
+		var out []string
+		after := ""
+		for page := 0; page < 10; page++ {
+			got, next, err := d.List(ctx, "retail", f, after, limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range got {
+				out = append(out, s.Target.Site)
+			}
+			if next == "" {
+				return out
+			}
+			after = next
+		}
+		t.Fatal("too many pages")
+		return nil
+	}
+	for name, tt := range map[string]struct {
+		f    drift.Filter
+		want []string
+	}{
+		"all, most drift first": {drift.Filter{}, []string{"d", "b", "c", "a"}},
+		"drifted":               {drift.Filter{State: drift.Drifted}, []string{"b"}},
+		"workloads":             {drift.Filter{Layer: desired.LayerWorkloads}, []string{"b", "c"}},
+		"unknown workloads":     {drift.Filter{Layer: desired.LayerWorkloads, State: drift.Unknown}, []string{"b"}},
+		"in sync":               {drift.Filter{State: drift.InSync}, []string{"a"}},
+		"missing firmware":      {drift.Filter{Layer: desired.LayerFirmware, State: drift.Missing}, nil},
+	} {
+		for _, limit := range []int{1, 100} {
+			if diff := cmp.Diff(tt.want, sites(tt.f, limit)); diff != "" {
+				t.Errorf("%s, pages of %d (-want +got):\n%s", name, limit, diff)
+			}
+		}
+	}
+	got, _, err := d.List(ctx, "retail", drift.Filter{}, "", 1)
+	if err != nil || got[0].Drifted != 3 || got[0].Digest == "" || len(got[0].Layers) != 1 || !got[0].ComputedAt.Equal(driftT0) {
+		t.Errorf("summary = %+v, %v", got, err)
+	}
+	for _, bad := range []string{"!!", "eA"} {
+		if _, _, err := d.List(ctx, "retail", drift.Filter{}, bad, 1); !errors.Is(err, ErrBadCursor) {
+			t.Errorf("cursor %q: %v", bad, err)
+		}
+	}
+	if _, _, err := d.List(ctx, "retail", drift.Filter{State: "weird"}, "", 1); !errors.Is(err, ErrBadDrift) {
+		t.Errorf("unknown state: %v", err)
+	}
+}
+
 func TestDriftHistoryPartitions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
