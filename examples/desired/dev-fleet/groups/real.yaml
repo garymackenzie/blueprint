@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../../../schemas/desired/v1alpha1.schema.json
+# Real k3d sites of the dev fleet (labelled source=real by dev-fleet.sh).
+# They run k3s with flannel and no Longhorn, so only workloads and
+# invariants are checked. scripts/dev-fleet.sh applies the objects below
+# (deploy/dev-fleet/scenario-baseline.yaml) for the real-site scenarios; the
+# Deployment has no replicas, so nothing is ever pulled.
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Group
+metadata: {fleet: dev, name: real}
+selector:
+  matchLabels: {source: real}
+priority: 10
+workloads:
+  namespaces:
+    scenario: {exclusive: true}
+  manifests:
+    pinned:
+      manifest:
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata: {name: pinned, namespace: scenario}
+        spec:
+          replicas: 0
+          template:
+            spec:
+              containers:
+                - {name: app, image: "registry.example.com/scenario/app@sha256:1111111111111111111111111111111111111111111111111111111111111111"}

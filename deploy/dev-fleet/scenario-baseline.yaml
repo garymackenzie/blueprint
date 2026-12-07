@@ -1,0 +1,25 @@
+# Objects the real k3d sites of the dev fleet hold for the seeded drift
+# scenarios (#37): what examples/desired/dev-fleet/groups/real.yaml
+# describes. scripts/dev-fleet.sh applies it. The Deployment has no
+# replicas, so its image is never pulled.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: scenario
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pinned
+  namespace: scenario
+spec:
+  replicas: 0
+  selector:
+    matchLabels: {app: pinned}
+  template:
+    metadata:
+      labels: {app: pinned}
+    spec:
+      containers:
+        - name: app
+          image: registry.example.com/scenario/app@sha256:1111111111111111111111111111111111111111111111111111111111111111

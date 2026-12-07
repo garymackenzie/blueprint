@@ -1,0 +1,35 @@
+apiVersion: scenarios.blueprint.dev/v1alpha1
+kind: DriftScenario
+id: ext-argo-managed
+title: A resource Argo CD manages was changed
+layer: workloads
+notes: >
+  Detection only for now: the change is reported as drift in the right
+  layer. #35 adds ownership external and fixable false to the expected
+  entry (and the agent reporting managedFields), with a real Argo CD in
+  k3d; the strict loader refuses those keys until then.
+sites: {profile: {source: sim, hardware: Dell}}
+inject:
+  sim:
+    - agent: cluster
+      edit:
+        kind: Deployment
+        namespace: retail
+        name: inventory
+        set:
+          "metadata.labels[app.kubernetes.io/instance]": retail-apps
+          "metadata.annotations[argocd.argoproj.io/tracking-id]": "retail-apps:apps/Deployment:retail/inventory"
+          "spec.template.spec.containers[name=inventory].image": registry.example.com/retail/inventory:hotfix
+expect:
+  entries:
+    - layer: workloads
+      state: drifted
+      agent: cluster
+      kind: Deployment
+      namespace: retail
+      name: inventory
+      path: spec.template.spec.containers[name=inventory].image
+      expected: registry.example.com/retail/inventory@sha256:acff798efb4e4408146202aca4dc8004e29678f98a15f9ad10d74c9e106d66e9
+      actual: registry.example.com/retail/inventory:hotfix
+      from: workloads.manifests.inventory.manifest.spec.template.spec.containers
+  invariants: []

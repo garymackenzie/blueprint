@@ -1,0 +1,31 @@
+apiVersion: scenarios.blueprint.dev/v1alpha1
+kind: DriftScenario
+id: longhorn-replica-count
+title: Longhorn keeps two replicas on a three-node site
+layer: operators
+notes: >
+  Expected in the operators layer for now: the cluster agent doesn't report
+  Longhorn settings, so the baseline checks the StorageClass manifest. When
+  #193 lands the replica count moves to csi.longhorn settings and this
+  scenario to the cni-csi layer (ADR-0028). #194 adds a variant with a
+  one-replica Volume that fails longhorn-min-replicas.
+sites: {profile: {source: sim, nodes: "3"}, minNodes: 3}
+inject:
+  sim:
+    - agent: cluster
+      edit:
+        kind: StorageClass
+        name: longhorn
+        set: {parameters.numberOfReplicas: "2"}
+expect:
+  entries:
+    - layer: operators
+      state: drifted
+      agent: cluster
+      kind: StorageClass
+      name: longhorn
+      path: parameters.numberOfReplicas
+      expected: "3"
+      actual: "2"
+      from: operators.manifests.longhorn-storageclass.manifest.parameters.numberOfReplicas
+  invariants: []

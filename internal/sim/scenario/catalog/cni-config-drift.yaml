@@ -1,0 +1,28 @@
+apiVersion: scenarios.blueprint.dev/v1alpha1
+kind: DriftScenario
+id: cni-config-drift
+title: A Cilium setting was changed (routing mode)
+layer: cni-csi
+notes: Simulated sites only; k3d runs flannel inside k3s, which the renderer skips.
+sites: {profile: {source: sim, k8s: k3s}}
+inject:
+  sim:
+    - agent: cluster
+      edit:
+        kind: ConfigMap
+        namespace: kube-system
+        name: cilium-config
+        set: {data.routing-mode: native}
+expect:
+  entries:
+    - layer: cni-csi
+      state: drifted
+      agent: cluster
+      kind: ConfigMap
+      namespace: kube-system
+      name: cilium-config
+      path: data.routing-mode
+      expected: tunnel
+      actual: native
+      from: cni.config.routing-mode
+  invariants: []

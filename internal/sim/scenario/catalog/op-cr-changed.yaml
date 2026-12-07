@@ -1,0 +1,27 @@
+apiVersion: scenarios.blueprint.dev/v1alpha1
+kind: DriftScenario
+id: op-cr-changed
+title: An operator's custom resource was changed (helm-controller HelmChart version)
+layer: operators
+sites: {profile: {source: sim, hardware: Dell}}
+inject:
+  sim:
+    - agent: cluster
+      edit:
+        kind: HelmChart
+        namespace: kube-system
+        name: cert-manager
+        set: {spec.version: v1.18.0}
+expect:
+  entries:
+    - layer: operators
+      state: drifted
+      agent: cluster
+      kind: HelmChart
+      namespace: kube-system
+      name: cert-manager
+      path: spec.version
+      expected: v1.19.1
+      actual: v1.18.0
+      from: operators.charts.cert-manager.version
+  invariants: []

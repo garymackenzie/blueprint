@@ -227,9 +227,25 @@ func TestBuiltin(t *testing.T) {
 	if len(c.Scenarios) == 0 || len(c.Clean.Unknowns) == 0 {
 		t.Fatalf("catalogue %+v", c)
 	}
+	layersSeen := map[Layer]bool{}
 	for _, s := range c.Scenarios {
+		layersSeen[s.Layer] = true
 		if s.Count() < 2 {
 			t.Errorf("%s runs on %d sites: two same-profile sites are compared", s.ID, s.Count())
+		}
+	}
+	for l := range layers {
+		if !layersSeen[l] {
+			t.Errorf("no scenario in the %s layer", l)
+		}
+	}
+	// #37's acceptance criteria and PLAN §7 name these faults.
+	for _, id := range []string{
+		"fw-bios-setting", "fw-below-baseline", "os-missing-package", "os-wrong-sysctl", "k8s-version-skew", "cni-config-drift",
+		"op-cr-changed", "wl-wrong-image-digest", "longhorn-replica-count", "inv-privileged-pod", "wl-annotation-injection", "ext-argo-managed",
+	} {
+		if _, ok := c.Get(id); !ok {
+			t.Errorf("no %s scenario", id)
 		}
 	}
 }

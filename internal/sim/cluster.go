@@ -29,6 +29,10 @@ func (a *Agent) seedCluster(s *Site) {
 		if len(owner) == 2 {
 			meta["ownerReferences"] = []any{map[string]any{"apiVersion": "apps/v1", "kind": owner[0], "name": owner[1], "controller": true}}
 		}
+		if ann, ok := obj["annotations"]; ok { // carried in obj for brevity
+			meta["annotations"] = ann
+			delete(obj, "annotations")
+		}
 		obj["metadata"] = meta
 		if r, err := kinds[kind].Report(obj); err == nil { // fails only without a name
 			sum.Upsert(r)
@@ -83,8 +87,9 @@ func (a *Agent) seedCluster(s *Site) {
 		// Every site runs the same build: digests are fleet-wide.
 		image := "registry.example.com/retail/" + app + "@sha256:" + hex.EncodeToString(digest("image", app))
 		labels := map[string]any{"app": app}
-		report("Deployment", "retail", app, labels, workload(app, image, 2,
-			map[string]any{"replicas": 2, "readyReplicas": 2, "availableReplicas": 2}))
+		dep := workload(app, image, 2, map[string]any{"replicas": 2, "readyReplicas": 2, "availableReplicas": 2})
+		dep["annotations"] = map[string]any{"retail.example.com/release-notes": "Spring release: faster receipts"}
+		report("Deployment", "retail", app, labels, dep)
 		for i := range 2 {
 			report("Pod", "retail", fmt.Sprintf("%s-%d", app, i), labels, map[string]any{
 				"spec": map[string]any{"nodeName": s.NodeNames[i%nodes], "containers": []any{map[string]any{"name": app, "image": image}}},

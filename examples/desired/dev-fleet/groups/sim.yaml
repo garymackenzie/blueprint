@@ -27,7 +27,10 @@ workloads:
       manifest:
         apiVersion: apps/v1
         kind: Deployment
-        metadata: {name: pos, namespace: retail}
+        metadata:
+          name: pos
+          namespace: retail
+          annotations: {retail.example.com/release-notes: "Spring release: faster receipts"}
         spec:
           replicas: 2
           template:
