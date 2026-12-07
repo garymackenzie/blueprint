@@ -1,7 +1,7 @@
 // Drift (ADR-0026, ADR-0027): types matching internal/hub/drift and the
 // hooks over /api/v1/drift. Everything in a report that came from an agent
 // is cluster data: the UI renders it as text only.
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api, LIVE_MS } from "./api";
 
 export type DriftState = "in-sync" | "drifted" | "missing" | "unexpected" | "unknown";
@@ -24,6 +24,20 @@ export interface LayerSummary {
   unchecked: number;
   invariantsFailed: number;
   worstSeverity?: Severity;
+}
+
+/** One target's report, as lists show it. */
+export interface DriftSummary {
+  target: TargetID;
+  status: ReportStatus;
+  digest: string;
+  layers: LayerSummary[];
+  drifted: number;
+  unknown: number;
+  failedInvariants: number;
+  stale: boolean;
+  computedAt: string;
+  changedAt: string;
 }
 
 export interface HeatCellData {
@@ -149,4 +163,26 @@ export function useFacets(fleet: string, f: DriftFilter) {
     queryFn: () => api<Facets>(`${fleetPath(fleet)}/facets${filterQuery(base)}`),
     refetchInterval: LIVE_MS * 12,
   });
+}
+
+/** Rows per page of the target list, and how many the page loads at most. */
+export const LIST_PAGE = 200;
+export const LIST_MOST = 5000;
+
+/** The fleet's targets, most drift first, a page at a time. */
+export function useDriftList(fleet: string, f: DriftFilter) {
+  return useInfiniteQuery({
+    queryKey: ["drift-list", fleet, f],
+    queryFn: ({ pageParam }) =>
+      api<{ targets: DriftSummary[]; next?: string }>(`${fleetPath(fleet)}${filterQuery(f, { limit: String(LIST_PAGE), after: pageParam })}`),
+    initialPageParam: "",
+    getNextPageParam: (last) => last.next || undefined,
+    refetchInterval: LIVE_MS * 3,
+  });
+}
+
+/** The page of one target's report. */
+export function targetPath(t: TargetID): string {
+  const base = `/drift/${encodeURIComponent(t.fleet)}/${encodeURIComponent(t.site)}`;
+  return t.cluster ? `${base}?cluster=${encodeURIComponent(t.cluster)}` : base;
 }

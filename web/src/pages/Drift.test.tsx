@@ -23,7 +23,7 @@ function stubHub(fleets = [totals]) {
     "fetch",
     vi.fn(async (url: string) => {
       urls.push(url);
-      const body = url.includes("/heatmap") ? heatmap : url.includes("/facets") ? facets : { fleets };
+      const body = url.includes("/heatmap") ? heatmap : url.includes("/facets") ? facets : url === "/api/v1/drift" ? { fleets } : { targets: [] };
       return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
     }),
   );
