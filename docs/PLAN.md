@@ -122,7 +122,7 @@ Both parts are built from **one Go codebase** into a single static binary with t
 - **Drift Engine:** compares the rendered desired state with the observed state, layer by layer, and produces a `DriftReport` of `{layer, resource, path, expected, actual}` entries plus any failed invariants. Each item is in sync, drifted, missing, unexpected or unknown; missing data is never drift and never in sync. Checks run on a shared JetStream work queue whenever an agent's state or a target's checklist changes, at most once per 10 s per target, and each report is stored with a history entry whenever it changes ([ADR-0026](adr/0026-drift-reports-on-a-work-queue.md)). It also produces a normalised **drift fingerprint** so the same drift on different clusters can be grouped.
 - **UI and CLI:**
   - fleet map;
-  - drift heatmap by layer;
+  - drift heatmap by layer, by desired-state group or any site label, with a shared filter for the API, UI and `bp drift list`, and a page per target showing expected against found and the file that set it ([ADR-0027](adr/0027-fleet-drift-aggregation-and-filters.md));
   - plan review (diff, the model's rationale, disruption score, policy verdict);
   - change requests;
   - desired-state history;

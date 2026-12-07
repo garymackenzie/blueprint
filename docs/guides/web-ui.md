@@ -79,6 +79,28 @@ Each card shows:
 
 The panel on the right shows the site on the map, with its clusters, nodes and agents online.
 
+Under the labels, **Drift** links to the site's drift reports: one per cluster, and one for the machines outside any cluster.
+
+## Drift
+
+**Drift** in the top bar shows how far a fleet is from its desired state. With access to one fleet it opens that fleet; otherwise pick one.
+
+- **The cards** count targets: drifted, with only drift Blueprint can't see ("unknown only"), failing an invariant, and stale. A target is a cluster, or a site's machines outside any cluster.
+- **The heatmap** has a row per desired-state group and a column per layer, firmware to workloads. Each cell is the number of targets in that row with drift in that layer; the colour is their share of the row, from green (none) through amber to red. A hatched `?` cell has no drift, only items Blueprint couldn't see. A dot in the corner means an invariant failed there, coloured by the worst severity. Hover a cell for the same in words.
+- **Rows** switches the heatmap to any site label (for example `region`), or one row for the whole fleet. A target in several groups is counted in each group's row. Rows past the 200 biggest are folded into "(other)".
+- **Click a cell** to filter to its group or label value and its layer. The filters (groups, labels, layer, state, stale, invalid) are in the page's address, so you can share a filtered view as a link.
+- **The list** under the heatmap shows the matching targets, most drift first, 200 at a time, up to 5,000. For more, narrow the filter or use [`bp drift list --all`](cli.md#drift).
+
+### One target
+
+Click a target to see its report:
+- banners say when an agent is stale (its part is from its last data), when the desired state doesn't render, or when the report lists only its first items;
+- the strip shows each layer's drift, and any failed invariants are listed;
+- each item shows what was expected against what was found, and the file and scope that set the value. **Why?** shows every file in the chain that set, overrode or removed it. If the desired state changed after the report, the page says so;
+- **History** lists earlier reports.
+
+Values found on the cluster are shown as plain text: Blueprint never runs or renders them as a web page.
+
 ## An agent
 
 Click an agent card to see everything it reports.
