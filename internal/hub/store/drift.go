@@ -361,7 +361,14 @@ func (d *DriftReports) LockSweep(ctx context.Context) (unlock func(), ok bool, e
 		return nil, false, nil
 	}
 	return func() {
-		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, key)
+		uctx := context.WithoutCancel(ctx)
+		var released bool
+		if err := conn.QueryRow(uctx, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, key).Scan(&released); err != nil || !released {
+			// The session may still hold the lock. Close the connection so
+			// Postgres frees it, rather than returning it to the pool where it
+			// would block every replica's sweep until it is recycled.
+			_ = conn.Conn().Close(uctx)
+		}
 		conn.Release()
 	}, true, nil
 }

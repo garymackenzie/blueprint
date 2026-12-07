@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/garymackenzie/blueprint/internal/hub/drift"
 	"github.com/garymackenzie/blueprint/internal/hub/invariants"
@@ -20,6 +21,12 @@ type DriftInputs struct {
 	Observed *Observed
 	// StaleAfter: an agent not seen for longer is stale (three heartbeats).
 	StaleAfter time.Duration
+	// Locks holds TryWithTarget's lock transactions; nil uses Observed.Pool.
+	// It must be a pool of its own, with a connection for every worker that
+	// may hold a lock at once: fn reads through the main pool while the lock
+	// is held, so sharing one pool deadlocks once the workers hold every
+	// connection, and starves the API before that.
+	Locks *pgxpool.Pool
 }
 
 // Probe reads id's render without its body and its agents' versions, and
@@ -127,7 +134,11 @@ func (d *DriftInputs) agents(ctx context.Context, tx pgx.Tx, id render.TargetID)
 // advisory lock, so two replicas never compare one target at once. It
 // reports false, without running fn, if another holds it.
 func (d *DriftInputs) TryWithTarget(ctx context.Context, id render.TargetID, fn func(ctx context.Context) error) (bool, error) {
-	tx, err := d.Observed.Pool.Begin(ctx)
+	locks := d.Locks
+	if locks == nil {
+		locks = d.Observed.Pool
+	}
+	tx, err := locks.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("taking the drift lock of %v: %w", id, err)
 	}

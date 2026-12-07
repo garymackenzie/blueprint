@@ -70,8 +70,12 @@ func TestDriftEngine(t *testing.T) {
 			putGoldenRender(ctx, t, pool, id)
 
 			observed := &store.Observed{Pool: pool}
-			eng := newDrift(config.Drift{Workers: 2, MinInterval: 200 * time.Millisecond, HistoryMonths: 3},
+			eng, err := newDrift(ctx, config.Drift{Workers: 2, MinInterval: 200 * time.Millisecond, HistoryMonths: 3},
 				pool, observed, time.Minute, bus, prometheus.NewRegistry(), log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(eng.close)
 			done := make(chan error, 1)
 			go func() { done <- eng.run(ctx) }()
 

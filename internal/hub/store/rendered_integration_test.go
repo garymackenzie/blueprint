@@ -166,6 +166,7 @@ func TestRenderedPutRejectsBadResults(t *testing.T) {
 		"another fleet": {other},
 		"twice":         {okResult("a", "", "{}"), okResult("a", "", "{}")},
 		"bad digest":    {badDigest},
+		"not JSON":      {okResult("a", "", "{")},
 	} {
 		if _, err := s.Put(ctx, "retail", 1, rs, false); !errors.Is(err, ErrBadRender) {
 			t.Errorf("%s: %v", name, err)
@@ -173,6 +174,72 @@ func TestRenderedPutRejectsBadResults(t *testing.T) {
 	}
 	if _, err := s.Get(ctx, render.TargetID{Fleet: "retail", Site: "a"}); !errors.Is(err, render.ErrNotFound) {
 		t.Errorf("a rejected put stored something: %v", err)
+	}
+}
+
+// scopesOf reads the scopes stored with a body.
+func scopesOf(t *testing.T, s *Rendered, digest string) []string {
+	t.Helper()
+	d, err := hex.DecodeString(digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	if err = s.Pool.QueryRow(context.Background(), `SELECT scopes FROM rendered_bodies WHERE digest = $1`, d).Scan(&out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Each body keeps its chain of scopes beside it, for the drift heatmap's
+// group filter (ADR-0027).
+func TestRenderedStoresScopes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := migratedRendered(t)
+	asia := okResult("a", "c1", `{"scopes":["Global","Group asia","Site a"],"items":[]}`)
+	none := okResult("b", "", `{"items":[]}`)
+	shared := okResult("c", "", string(asia.Body))
+	if _, err := s.Put(ctx, "retail", 1, []render.Result{asia, none, shared, invalidResult("bad", "locked")}, true); err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]string{"Global", "Group asia", "Site a"}, scopesOf(t, s, asia.Digest)); diff != "" {
+		t.Errorf("scopes (-want +got):\n%s", diff)
+	}
+	if got := scopesOf(t, s, none.Digest); len(got) != 0 {
+		t.Errorf("a body without scopes has %q", got)
+	}
+}
+
+// Migration 0016 fills in the scopes of bodies stored before it.
+func TestMigration0016BackfillsScopes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := testPool(t)
+	migs, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Migrate(ctx, pool, migs[:15]); err != nil {
+		t.Fatal(err)
+	}
+	old := okResult("a", "", `{"scopes":["Global","Group eu"],"items":[]}`)
+	bare := okResult("b", "", `{"items":[]}`)
+	for _, r := range []render.Result{old, bare} {
+		d, _ := hex.DecodeString(r.Digest)
+		if _, err = pool.Exec(ctx, `INSERT INTO rendered_bodies (digest, body) VALUES ($1, $2)`, d, []byte(r.Body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = Migrate(ctx, pool, migs); err != nil {
+		t.Fatal(err)
+	}
+	s := &Rendered{Pool: pool}
+	if diff := cmp.Diff([]string{"Global", "Group eu"}, scopesOf(t, s, old.Digest)); diff != "" {
+		t.Errorf("backfilled scopes (-want +got):\n%s", diff)
+	}
+	if got := scopesOf(t, s, bare.Digest); len(got) != 0 {
+		t.Errorf("a body without scopes got %q", got)
 	}
 }
 

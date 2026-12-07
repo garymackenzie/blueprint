@@ -55,7 +55,7 @@ Every setting is a flag (`bp-hub --flag`) or an environment variable. The ones y
 | `BP_NATS_CERT` / `BP_NATS_KEY` | | The hub's client certificate, for mutual TLS with NATS |
 | `BP_MAX_OFFLINE` | `2160h` (90 days) | How long an agent may be offline and still renew its certificate. Raise it for ships |
 | `BP_HISTORY_MONTHS` | `3` | Months of change history to keep |
-| `BP_DRIFT_WORKERS` | `4` | Drift checks run at once per replica |
+| `BP_DRIFT_WORKERS` | `4` | Drift checks run at once per replica. Each worker holds a target lock on a connection of its own, so a replica opens up to this many + 1 Postgres connections beyond its main pool |
 | `BP_DRIFT_MIN_INTERVAL` | `10s` | Least time between two drift checks of one target. A change sooner is checked when it's up, never dropped |
 | `BP_DRIFT_HISTORY_MONTHS` | `3` | Months of drift report history to keep (1 to 120). Helm: `drift.historyMonths` |
 | `BP_AUTO_APPROVE` | `false` | Approve every machine automatically. **Labs only** |
