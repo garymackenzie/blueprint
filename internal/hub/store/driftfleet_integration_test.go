@@ -137,3 +137,85 @@ func TestDriftListFilters(t *testing.T) {
 		t.Errorf("fingerprint: %v", err)
 	}
 }
+
+// row is a heatmap row with only the given cells set, the rest clean.
+func row(key string, targets int, set map[desired.Layer]drift.HeatCell) drift.HeatRow {
+	r := drift.HeatRow{Key: key, Targets: targets}
+	for l := desired.LayerFirmware; l <= desired.LayerWorkloads; l++ {
+		c := set[l]
+		c.Layer, c.Clean = l, targets-c.Drifted-c.UnknownOnly
+		r.Cells = append(r.Cells, c)
+	}
+	return r
+}
+
+func TestDriftHeatmap(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d := driftFleet(t)
+	os2 := map[desired.Layer]drift.HeatCell{desired.LayerOS: {Drifted: 1, Items: 2}}
+	tokyo := map[desired.Layer]drift.HeatCell{desired.LayerWorkloads: {Drifted: 1, Items: 1, InvariantsFailed: 1, WorstSeverity: invariants.SeverityHigh}}
+	noGroup := row(drift.NoGroupKey, 1, map[desired.Layer]drift.HeatCell{desired.LayerOS: {Drifted: 1, Items: 1}})
+	noGroup.None = true
+	eu := row("eu", 3, map[desired.Layer]drift.HeatCell{desired.LayerOS: {Drifted: 1, Items: 2}, desired.LayerFirmware: {UnknownOnly: 1}})
+	k3s := row("k3s", 2, map[desired.Layer]drift.HeatCell{
+		desired.LayerOS:        {Drifted: 1, Items: 2},
+		desired.LayerWorkloads: {Drifted: 1, Items: 1, InvariantsFailed: 1, WorstSeverity: invariants.SeverityHigh},
+	})
+
+	tests := []struct {
+		name  string
+		f     drift.Filter
+		by    drift.HeatmapBy
+		label string
+		want  drift.Heatmap
+	}{
+		{"by group: the invalid target is left out", drift.Filter{}, drift.ByGroup, "", drift.Heatmap{
+			By: drift.ByGroup, Targets: 6, Invalid: 1,
+			Rows: []drift.HeatRow{eu, k3s, row("asia", 1, tokyo), noGroup},
+		}},
+		{"by group, filtered to k3s", drift.Filter{Groups: []string{"k3s"}}, drift.ByGroup, "", drift.Heatmap{
+			By: drift.ByGroup, Targets: 2,
+			Rows: []drift.HeatRow{k3s, row("asia", 1, tokyo), row("eu", 1, os2)},
+		}},
+		{"by region", drift.Filter{}, drift.ByLabel, "region", drift.Heatmap{
+			By: drift.ByLabel, Label: "region", Targets: 6, Invalid: 1,
+			Rows: []drift.HeatRow{
+				row("eu", 4, map[desired.Layer]drift.HeatCell{desired.LayerOS: {Drifted: 1, Items: 2}, desired.LayerFirmware: {UnknownOnly: 1}}),
+				row("asia", 1, tokyo),
+				func() drift.HeatRow {
+					r := row(drift.NoLabelKey, 1, map[desired.Layer]drift.HeatCell{desired.LayerOS: {Drifted: 1, Items: 1}})
+					r.None = true
+					return r
+				}(),
+			},
+		}},
+		{"whole fleet, stale only", drift.Filter{Stale: new(true)}, drift.ByNone, "", drift.Heatmap{
+			By: drift.ByNone, Targets: 1, Rows: []drift.HeatRow{row("retail", 1, tokyo)},
+		}},
+		{"nothing matches", drift.Filter{Groups: []string{"mars"}}, drift.ByGroup, "", drift.Heatmap{
+			By: drift.ByGroup, Rows: []drift.HeatRow{},
+		}},
+	}
+	for _, tt := range tests {
+		got, err := d.Heatmap(ctx, "retail", tt.f, tt.by, tt.label)
+		if err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		if diff := cmp.Diff(tt.want, got); diff != "" {
+			t.Errorf("%s (-want +got):\n%s", tt.name, diff)
+		}
+	}
+	for name, call := range map[string]func() error{
+		"label without key": func() error { _, err := d.Heatmap(ctx, "retail", drift.Filter{}, drift.ByLabel, ""); return err },
+		"unknown rows":      func() error { _, err := d.Heatmap(ctx, "retail", drift.Filter{}, "colour", ""); return err },
+		"fingerprint": func() error {
+			_, err := d.Heatmap(ctx, "retail", drift.Filter{Fingerprint: "x"}, drift.ByGroup, "")
+			return err
+		},
+	} {
+		if err := call(); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
