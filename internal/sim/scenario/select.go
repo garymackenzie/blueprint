@@ -18,14 +18,14 @@ type Target struct {
 	Nodes                []string
 }
 
-// AgentID is the fleet/site/cluster[/node] key of role ("cluster",
-// "node-N", or "" for none).
+// AgentID is the hub's agent ID of role ("cluster", "node-N", or "" for
+// none): fleet/site/cluster/node, with an empty node for the cluster agent.
 func (t Target) AgentID(role string) string {
 	switch role {
 	case "":
 		return ""
 	case "cluster":
-		return t.Fleet + "/" + t.Site + "/" + t.Cluster
+		return t.Fleet + "/" + t.Site + "/" + t.Cluster + "/"
 	}
 	return t.Fleet + "/" + t.Site + "/" + t.Cluster + "/" + role
 }

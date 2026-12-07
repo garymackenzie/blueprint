@@ -58,6 +58,7 @@ func TestCheck(t *testing.T) {
 		{"invariant should fail", rep(nil), hpe, &Expect{Invariants: []string{"no-privileged-pods"}}, []string{"failing invariants [], want [no-privileged-pods]"}},
 		{"unknown invariant missing", rep([]string{piUnknown}), pi, nil, []string{"unknown invariants [], want [secure-boot-enabled]"}},
 		{"truncated", report(t, `{"truncated":3}`), hpe, nil, []string{"3 entries truncated"}},
+		{"stale", report(t, `{"stale":true}`), hpe, nil, []string{"stale"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -77,9 +78,9 @@ func TestCheck(t *testing.T) {
 
 func TestSignature(t *testing.T) {
 	t.Parallel()
-	a := report(t, `{"entries":[`+sysctl+`,`+piUnknown+`,{"layer":6,"state":"unexpected","resource":{"agent":"dev/s1/edge-1","kind":"Deployment","namespace":"retail","name":"debug"}}],`+
+	a := report(t, `{"entries":[`+sysctl+`,`+piUnknown+`,{"layer":6,"state":"unexpected","resource":{"agent":"dev/s1/edge-1/","kind":"Deployment","namespace":"retail","name":"debug"}}],`+
 		`"invariants":[{"rule":"no-privileged-pods","status":"fail"},{"rule":"x","status":"pass"}]}`)
-	b := report(t, strings.ReplaceAll(`{"entries":[{"layer":6,"state":"unexpected","resource":{"agent":"dev/s1/edge-1","kind":"Deployment","namespace":"retail","name":"debug"}},`+sysctl+`],`+
+	b := report(t, strings.ReplaceAll(`{"entries":[{"layer":6,"state":"unexpected","resource":{"agent":"dev/s1/edge-1/","kind":"Deployment","namespace":"retail","name":"debug"}},`+sysctl+`],`+
 		`"invariants":[{"rule":"no-privileged-pods","status":"fail"}]}`, "dev/s1/", "dev/s2/"))
 	sa, sb := Signature(a, target("s1", nil)), Signature(b, target("s2", nil))
 	if diff := cmp.Diff(sa, sb); diff != "" {
@@ -93,7 +94,7 @@ func TestSignature(t *testing.T) {
 func TestTargetAgentID(t *testing.T) {
 	t.Parallel()
 	tg := target("s1", nil)
-	if tg.AgentID("cluster") != "dev/s1/edge-1" || tg.AgentID("node-2") != "dev/s1/edge-1/node-2" || tg.AgentID("") != "" || tg.String() != "dev/s1/edge-1" {
+	if tg.AgentID("cluster") != "dev/s1/edge-1/" || tg.AgentID("node-2") != "dev/s1/edge-1/node-2" || tg.AgentID("") != "" || tg.String() != "dev/s1/edge-1" {
 		t.Fatal(tg.AgentID("cluster"), tg.AgentID("node-2"))
 	}
 }
