@@ -91,6 +91,32 @@ os     Package      SLES-release                                 1m ago
 
 You give the node by fleet, site and node name. `bp` finds its cluster from the site. To see a resource's full details, use the [web UI](web-ui.md#details-and-secrets).
 
+### Drift
+
+```console
+$ bp drift list retail --group asia --limit 3
+TARGET             STATUS  DRIFTED  UNKNOWN  INVARIANTS FAILED  F/O/K/C/P/W  STALE  CHANGED
+site-0004/edge-1   ok      7        0        1                  -/2/-/-/5/-         3m ago
+site-0017          ok      2        4        0                  2/?/-/-/-/-         1h ago
+site-0102/edge-1   ok      1        0        0                  -/-/-/-/-/1  stale  2d ago
+more: use --all or narrow the filter
+```
+
+Each row is a target: a cluster (`site/cluster`), or a site's machines outside any cluster (`site`). `F/O/K/C/P/W` is the drift in each layer, firmware to workloads: a count, `?` when the layer only has items Blueprint can't see, or `-`.
+
+| Option | Effect |
+|---|---|
+| `--group asia` | Targets in this desired-state group; repeat for any of several |
+| `--label region=eu` | Targets whose site has this label; repeat for all of several |
+| `--layer os`, `--state drifted` | Only targets with items in that layer and state |
+| `--stale` | Only targets with an agent not heard from recently |
+| `--invalid` | Only targets whose desired state doesn't render |
+| `--limit 200` | Rows to show (default 50, at most 1000) |
+| `--all` | Every row, up to 20,000 |
+| `-o json` | JSON instead of a table |
+
+`bp drift show retail/site-0004/edge-1` shows one target's report: what was expected, what was found, and which desired-state file set it. `bp drift history` lists its past reports.
+
 ## Ask an agent
 
 Agents answer questions over their own connection to the hub ([ADR-0016](../adr/0016-mcp-tools-over-the-tunnel.md)). Name the agent as `FLEET/SITE/CLUSTER` for a cluster agent, or `FLEET/SITE/CLUSTER/NODE` for a node agent (`-` when it isn't in a cluster).

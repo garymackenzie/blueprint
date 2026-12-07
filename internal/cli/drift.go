@@ -18,12 +18,14 @@ import (
 // driftCmd runs a `bp drift` subcommand.
 func driftCmd(e env, sub string, args []string) error {
 	switch sub {
+	case "list":
+		return driftList(e, args)
 	case "show":
 		return driftShow(e, args)
 	case "history":
 		return driftHistory(e, args)
 	}
-	return fmt.Errorf("%w: bp drift show|history FLEET/SITE[/CLUSTER]", ErrUsage)
+	return fmt.Errorf("%w: bp drift list FLEET, or bp drift show|history FLEET/SITE[/CLUSTER]", ErrUsage)
 }
 
 // driftTarget parses FLEET/SITE[/CLUSTER] into the API path and query.
