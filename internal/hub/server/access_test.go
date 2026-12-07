@@ -118,8 +118,13 @@ func TestTokenAuth(t *testing.T) {
 	if rec := do(t, h, http.MethodGet, "/api/v1/whoami", bearer("dev")); !strings.Contains(rec.Body.String(), `"role":"admin"`) || !strings.Contains(rec.Body.String(), `"fleets":[]`) {
 		t.Errorf("dev token whoami: %s", rec.Body.String())
 	}
+	// Change the secret's last two characters; about 1 in 1,024 secrets already end in "AA".
+	wrong := viewer[:len(viewer)-2] + "AA"
+	if wrong == viewer {
+		wrong = viewer[:len(viewer)-2] + "BA"
+	}
 	for name, tok := range map[string]string{
-		"revoked": revoked, "expired": expired, "wrong secret": viewer[:len(viewer)-2] + "AA",
+		"revoked": revoked, "expired": expired, "wrong secret": wrong,
 		"unknown": "bpt_0123456789abcdef." + strings.Repeat("A", 43), "malformed": "bpt_nope", "other": "something",
 	} {
 		if rec := do(t, h, http.MethodGet, "/api/v1/whoami", bearer(tok)); rec.Code != http.StatusUnauthorized {
