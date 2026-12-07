@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -28,46 +27,8 @@ import (
 // §6, P9: drift visible within a minute).
 const detectWithin = 60 * time.Second
 
-// api is the hub's REST API as the dev token sees it.
-type api struct {
-	base string
-}
-
-func (a api) do(ctx context.Context, method, path string, body, out any) (int, error) {
-	var rd io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return 0, err
-		}
-		rd = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, a.base+path, rd)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+hubtest.DevToken)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return resp.StatusCode, err
-	}
-	if resp.StatusCode >= 300 || out == nil {
-		if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
-			return resp.StatusCode, fmt.Errorf("%s %s: HTTP %d: %s", method, path, resp.StatusCode, data)
-		}
-		return resp.StatusCode, nil
-	}
-	return resp.StatusCode, json.Unmarshal(data, out)
-}
-
 // pushBaseline stores the dev fleet's baseline as fleet's first revision.
-func (a api) pushBaseline(ctx context.Context, t *testing.T, fleet string) {
+func pushBaseline(ctx context.Context, t *testing.T, hubURL, fleet string) {
 	t.Helper()
 	files, err := Baseline(BaselineDir)
 	if err != nil {
@@ -77,87 +38,33 @@ func (a api) pushBaseline(ctx context.Context, t *testing.T, fleet string) {
 		Path    string `json:"path"`
 		Content string `json:"content"`
 	}
-	req := struct {
+	body := struct {
 		Parent  int    `json:"parent"`
 		Message string `json:"message"`
 		Files   []file `json:"files"`
 	}{Message: "the dev fleet's baseline"}
 	for _, f := range files {
 		content := strings.ReplaceAll(string(f.Data), "{fleet: "+Fleet, "{fleet: "+fleet)
-		req.Files = append(req.Files, file{Path: f.Path, Content: content})
+		body.Files = append(body.Files, file{Path: f.Path, Content: content})
 	}
-	if code, err := a.do(ctx, http.MethodPost, "/api/v1/desired/"+fleet+"/revisions", req, nil); err != nil || code != http.StatusCreated {
-		t.Fatalf("pushing the baseline: HTTP %d, %v", code, err)
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-// stored is a target's current report as the API serves it.
-type stored struct {
-	Report *scenario.Report `json:"report"`
-	Status string           `json:"status"`
-	Digest string           `json:"digest"`
-}
-
-func targetPath(tg scenario.Target) string {
-	return "/api/v1/drift/" + tg.Fleet + "/sites/" + tg.Site
-}
-
-// report reads tg's current report; nil if it has none yet.
-func (a api) report(ctx context.Context, tg scenario.Target) (*stored, error) {
-	var st stored
-	code, err := a.do(ctx, http.MethodGet, targetPath(tg)+"?cluster="+url.QueryEscape(tg.Cluster), nil, &st)
-	if err != nil || code == http.StatusNotFound || st.Report == nil {
-		return nil, err
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hubURL+"/api/v1/desired/"+fleet+"/revisions", bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return &st, nil
-}
-
-// history is the digests of tg's past reports, newest first.
-func (a api) history(ctx context.Context, tg scenario.Target) ([]string, error) {
-	var h struct {
-		Entries []struct {
-			Digest string `json:"digest"`
-		} `json:"entries"`
+	req.Header.Set("Authorization", "Bearer "+hubtest.DevToken)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := a.do(ctx, http.MethodGet, targetPath(tg)+"/history?cluster="+url.QueryEscape(tg.Cluster), nil, &h); err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(h.Entries))
-	for _, e := range h.Entries {
-		out = append(out, e.Digest)
-	}
-	return out, nil
-}
-
-// await polls every target until check passes for all of them, or until
-// within; it returns the reports that passed and, per target, the last
-// problems of those that didn't.
-func (a api) await(ctx context.Context, targets []scenario.Target, within time.Duration, check func(scenario.Target, *stored) []string) (map[string]*stored, map[string][]string) {
-	passed, problems := map[string]*stored{}, map[string][]string{}
-	for deadline := time.Now().Add(within); ; {
-		for _, tg := range targets {
-			if passed[tg.Site] != nil {
-				continue
-			}
-			st, err := a.report(ctx, tg)
-			switch {
-			case err != nil:
-				problems[tg.Site] = []string{err.Error()}
-			case st == nil:
-				problems[tg.Site] = []string{"no report yet"}
-			default:
-				if p := check(tg, st); len(p) > 0 {
-					problems[tg.Site] = p
-				} else {
-					passed[tg.Site] = st
-					delete(problems, tg.Site)
-				}
-			}
-		}
-		if len(problems) == 0 || time.Now().After(deadline) || ctx.Err() != nil {
-			return passed, problems
-		}
-		hubtest.Sleep(ctx, 250*time.Millisecond)
+	msg, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("pushing the baseline: HTTP %d: %s", resp.StatusCode, msg)
 	}
 }
 
@@ -177,19 +84,19 @@ func fail(t *testing.T, what string, problems map[string][]string) {
 type hubSuite struct {
 	t       *testing.T
 	ctx     context.Context //nolint:containedctx // test-scoped
-	api     api
+	hub     *scenario.Hub
 	catalog *scenario.Catalog
 	sink    *sim.TunnelSink
 	drv     *hubtest.Driver
 	agents  map[string][]*sim.Agent // by site
 }
 
-// apply runs f on the driver (so churn and the scenario's changes leave in
-// order) and sends the frames it returns.
-func (s *hubSuite) apply(f func() ([]*agentv1.Frame, error)) {
-	s.t.Helper()
+// send runs f on the driver (so churn and the scenario's changes leave in
+// order) and sends the frames it returns: what sim.Runner.Apply does for
+// bp-sim.
+func (s *hubSuite) send(ctx context.Context, f func() ([]*agentv1.Frame, error)) error {
 	var err error
-	s.drv.Call(s.ctx, func(ctx context.Context) {
+	s.drv.Call(ctx, func(ctx context.Context) {
 		var frames []*agentv1.Frame
 		if frames, err = f(); err != nil {
 			return
@@ -200,7 +107,12 @@ func (s *hubSuite) apply(f func() ([]*agentv1.Frame, error)) {
 			}
 		}
 	})
-	if err != nil {
+	return err
+}
+
+func (s *hubSuite) apply(f func() ([]*agentv1.Frame, error)) {
+	s.t.Helper()
+	if err := s.send(s.ctx, f); err != nil {
 		s.t.Fatal(err)
 	}
 }
@@ -222,8 +134,11 @@ func TestScenariosThroughTheHub(t *testing.T) {
 	})
 	fleetName := "drift" + hubtest.RandHex(t)
 	fl := sim.NewFleetWith(fleetName, Sites, Seed, sim.FleetOptions{Clean: true})
-	s := &hubSuite{t: t, ctx: ctx, api: api{base: "http://" + hub.HTTPAddr}, catalog: catalog(t), sink: hub.Sink(), agents: map[string][]*sim.Agent{}}
-	s.api.pushBaseline(ctx, t, fleetName)
+	s := &hubSuite{
+		t: t, ctx: ctx, catalog: catalog(t), sink: hub.Sink(), agents: map[string][]*sim.Agent{},
+		hub: &scenario.Hub{URL: "http://" + hub.HTTPAddr, Token: hubtest.DevToken, Poll: 250 * time.Millisecond},
+	}
+	pushBaseline(ctx, t, s.hub.URL, fleetName)
 
 	s.sink.Parallel = 32
 	runner := sim.NewRunner(fl, s.sink, sim.Options{Tick: 250 * time.Millisecond, ChurnPerTick: 0.1, Seed: Seed})
@@ -268,7 +183,7 @@ func TestScenariosThroughTheHub(t *testing.T) {
 // cleanFleet waits for every site's clean report and returns its digest.
 func (s *hubSuite) cleanFleet(targets []scenario.Target) map[string]string {
 	began := time.Now()
-	passed, problems := s.api.await(s.ctx, targets, 90*time.Second, func(tg scenario.Target, st *stored) []string {
+	passed, problems := s.hub.Await(s.ctx, targets, 90*time.Second, func(tg scenario.Target, st *scenario.Stored) []string {
 		return scenario.Check(st.Report, tg, s.catalog.Clean, nil)
 	})
 	fail(s.t, "clean fleet", problems)
@@ -302,7 +217,7 @@ func (s *hubSuite) inject(targets []scenario.Target, picked map[string][]scenari
 		return all, nil
 	})
 	began := time.Now()
-	passed, problems := s.api.await(s.ctx, touched, detectWithin, func(tg scenario.Target, st *stored) []string {
+	passed, problems := s.hub.Await(s.ctx, touched, detectWithin, func(tg scenario.Target, st *scenario.Stored) []string {
 		return scenario.Check(st.Report, tg, s.catalog.Clean, &want[tg.Site].Expect)
 	})
 	for site, p := range problems {
@@ -332,7 +247,7 @@ func (s *hubSuite) inject(targets []scenario.Target, picked map[string][]scenari
 		if want[tg.Site] != nil {
 			continue
 		}
-		if st, err := s.api.report(s.ctx, tg); err != nil || st == nil || st.Digest != clean[tg.Site] {
+		if st, err := s.hub.Report(s.ctx, tg); err != nil || st == nil || st.Digest != clean[tg.Site] {
 			t.Errorf("untouched %s changed while the scenarios ran: %v", tg.Site, err)
 		}
 	}
@@ -362,7 +277,7 @@ func (s *hubSuite) revert(picked map[string][]scenario.Target, clean, injected m
 		}
 		return all, nil
 	})
-	_, problems := s.api.await(s.ctx, touched, detectWithin, func(tg scenario.Target, st *stored) []string {
+	_, problems := s.hub.Await(s.ctx, touched, detectWithin, func(tg scenario.Target, st *scenario.Stored) []string {
 		if st.Digest != clean[tg.Site] {
 			return append([]string{"reverted, but the report isn't the clean one"}, scenario.Check(st.Report, tg, s.catalog.Clean, nil)...)
 		}
@@ -370,7 +285,7 @@ func (s *hubSuite) revert(picked map[string][]scenario.Target, clean, injected m
 	})
 	fail(t, "revert", problems)
 	for _, tg := range touched {
-		h, err := s.api.history(s.ctx, tg)
+		h, err := s.hub.History(s.ctx, tg)
 		if err != nil {
 			t.Fatal(err)
 		}
