@@ -117,6 +117,13 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	desiredSvc := newDesired(pool, bus, triggers, log)
 	revisions := headRevisions{heads: desiredSvc, fleets: &store.DesiredRevisions{Pool: pool}}
 	renderSt := newDesiredState(pool, revisions, bus, triggers, log)
+	// Drift detection compares renders with the agents' observed state, so
+	// it runs where the gateway ingests that state (ADR-0026).
+	driftEng, err := wireDrift(ctx, cfg.Drift, pool, tunnel, renderSt, reg, log)
+	if err != nil {
+		return err
+	}
+	defer driftEng.close()
 
 	opts := server.Options{
 		Logger:    log,
@@ -165,6 +172,9 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger, ln net.List
 	g.Go(func() error { return renderSt.run(gctx) })
 	if tunnel != nil {
 		g.Go(func() error { return tunnel.run(gctx) })
+	}
+	if driftEng != nil {
+		g.Go(func() error { return driftEng.run(gctx) })
 	}
 	if gitSync != nil {
 		g.Go(func() error { return gitSync.Run(gctx) })
