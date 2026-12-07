@@ -16,7 +16,8 @@ import (
 )
 
 // ErrBadRender means results passed to Rendered.Put don't fit together:
-// another fleet, a target twice, or a malformed digest.
+// another fleet, a target twice, a malformed digest, or a body that isn't
+// JSON.
 var ErrBadRender = errors.New("bad render results")
 
 // Rendered stores rendered desired state (#31, ADR-0024): bodies once per
@@ -33,9 +34,9 @@ var _ render.Store = (*Rendered)(nil)
 func (s *Rendered) Put(ctx context.Context, fleet string, revision int64, results []render.Result, complete bool) ([]render.Result, error) {
 	var (
 		sites, clusters, statuses []string
-		digests, bodyDigests      [][]byte
-		bodies                    [][]byte
+		digests                   [][]byte
 		problems                  []*string
+		bodies                    = bodyBatch{seen: map[string]bool{}}
 	)
 	seen := map[render.TargetID]bool{}
 	byID := map[[2]string]render.Result{}
@@ -54,14 +55,14 @@ func (s *Rendered) Put(ctx context.Context, fleet string, revision int64, result
 		sites, clusters, statuses, digests = append(sites, r.ID.Site), append(clusters, r.ID.Cluster), append(statuses, string(r.Status)), append(digests, d)
 		var p *string
 		if r.Status == render.StatusInvalid {
-			raw, err := json.Marshal(r.Problems)
-			if err != nil {
-				return nil, fmt.Errorf("encoding problems: %w", err)
+			raw, merr := json.Marshal(r.Problems)
+			if merr != nil {
+				return nil, fmt.Errorf("encoding problems: %w", merr)
 			}
 			text := string(raw)
 			p = &text
-		} else {
-			bodyDigests, bodies = append(bodyDigests, d), append(bodies, r.Body)
+		} else if err = bodies.add(r, d); err != nil {
+			return nil, err
 		}
 		problems = append(problems, p)
 	}
@@ -72,9 +73,10 @@ func (s *Rendered) Put(ctx context.Context, fleet string, revision int64, result
 	}
 	defer func() { _ = tx.Rollback(ctx) }() // a no-op after Commit
 	if _, err = tx.Exec(ctx, `
-INSERT INTO rendered_bodies (digest, body)
-SELECT * FROM unnest($1::bytea[], $2::bytea[])
-ON CONFLICT (digest) DO NOTHING`, bodyDigests, bodies); err != nil {
+INSERT INTO rendered_bodies (digest, body, scopes)
+SELECT u.digest, u.body, ARRAY(SELECT jsonb_array_elements_text(u.scopes::jsonb))
+FROM unnest($1::bytea[], $2::bytea[], $3::text[]) AS u(digest, body, scopes)
+ON CONFLICT (digest) DO NOTHING`, bodies.digests, bodies.bodies, bodies.scopes); err != nil {
 		return nil, fmt.Errorf("storing rendered bodies: %w", err)
 	}
 	rows, err := tx.Query(ctx, `
@@ -124,6 +126,36 @@ WHERE t.fleet_id = $1
 		return nil, fmt.Errorf("committing renders: %w", err)
 	}
 	return changed, nil
+}
+
+// bodyBatch collects the distinct bodies of a Put: targets with the same
+// chain share one, so each is sent, and its scopes decoded, once.
+type bodyBatch struct {
+	seen            map[string]bool
+	digests, bodies [][]byte
+	scopes          []string // JSON arrays
+}
+
+func (b *bodyBatch) add(r render.Result, digest []byte) error {
+	if b.seen[r.Digest] {
+		return nil
+	}
+	b.seen[r.Digest] = true
+	var head struct {
+		Scopes []string `json:"scopes"`
+	}
+	if err := json.Unmarshal(r.Body, &head); err != nil {
+		return fmt.Errorf("%w: %v has a body that isn't JSON: %w", ErrBadRender, r.ID, err)
+	}
+	if head.Scopes == nil {
+		head.Scopes = []string{}
+	}
+	sc, err := json.Marshal(head.Scopes)
+	if err != nil {
+		return fmt.Errorf("encoding the scopes of %v: %w", r.ID, err)
+	}
+	b.digests, b.bodies, b.scopes = append(b.digests, digest), append(b.bodies, r.Body), append(b.scopes, string(sc))
+	return nil
 }
 
 // Get returns a target's stored render with its body, or render.ErrNotFound.
