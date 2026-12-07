@@ -31,6 +31,9 @@ export function Layout({ who, children }: { who: Whoami; children: ReactNode }) 
             <Link to="/" className="rounded-md px-3 py-1.5 text-slate-300 hover:bg-white/5 hover:text-white">
               Fleet
             </Link>
+            <Link to="/drift" className="rounded-md px-3 py-1.5 text-slate-300 hover:bg-white/5 hover:text-white">
+              Drift
+            </Link>
           </nav>
           <div className="ml-auto flex items-center gap-3">
             <div className="hidden text-right sm:block">
