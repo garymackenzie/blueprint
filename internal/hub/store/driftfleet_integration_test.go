@@ -219,3 +219,87 @@ func TestDriftHeatmap(t *testing.T) {
 		}
 	}
 }
+
+func TestDriftFacetsTotalsAndFreshness(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d := driftFleet(t)
+
+	facets, err := d.Facets(ctx, "retail", drift.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := drift.Facets{
+		Groups: []drift.GroupFacet{{Name: "eu", Targets: 3, Drifted: 1}, {Name: "k3s", Targets: 2, Drifted: 2}, {Name: "asia", Targets: 1, Drifted: 1}},
+		Labels: []drift.LabelFacet{
+			{Key: "region", Values: []drift.LabelValue{{Value: "eu", Targets: 4}, {Value: "asia", Targets: 1}}},
+			{Key: "type", Values: []drift.LabelValue{{Value: "hyper", Targets: 2}}},
+		},
+	}
+	if diff := cmp.Diff(want, facets); diff != "" {
+		t.Errorf("facets (-want +got):\n%s", diff)
+	}
+	facets, err = d.Facets(ctx, "retail", drift.Filter{Labels: map[string]string{"region": "asia"}})
+	if err != nil || len(facets.Groups) != 2 || len(facets.Labels) != 1 || facets.Truncated {
+		t.Errorf("facets of region=asia: %+v, %v", facets, err)
+	}
+	if _, err = d.Facets(ctx, "retail", drift.Filter{Fingerprint: "x"}); !errors.Is(err, drift.ErrFingerprints) {
+		t.Errorf("facets with a fingerprint: %v", err)
+	}
+
+	totals, err := d.FleetTotals(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTotals := []drift.FleetTotals{
+		{Fleet: "lab", Targets: 1, Drifted: 1},
+		{Fleet: "retail", Targets: 6, Drifted: 3, UnknownOnly: 1, FailedInvariants: 1, Stale: 1, Invalid: 1},
+	}
+	if diff := cmp.Diff(wantTotals, totals); diff != "" {
+		t.Errorf("totals (-want +got):\n%s", diff)
+	}
+	if totals, err = d.FleetTotals(ctx, []string{"lab", "nowhere"}); err != nil || !cmp.Equal(wantTotals[:1], totals) {
+		t.Errorf("totals of lab: %+v, %v", totals, err)
+	}
+	if totals, err = d.FleetTotals(ctx, []string{"nowhere"}); err != nil || totals == nil || len(totals) != 0 {
+		t.Errorf("totals of an empty fleet: %#v, %v", totals, err)
+	}
+
+	n, newest, err := d.Freshness(ctx, "retail")
+	if err != nil || n != 6 || !newest.Equal(driftT0) {
+		t.Errorf("freshness = %d, %v, %v", n, newest, err)
+	}
+	if n, newest, err = d.Freshness(ctx, "nowhere"); err != nil || n != 0 || !newest.IsZero() {
+		t.Errorf("freshness of nothing = %d, %v, %v", n, newest, err)
+	}
+}
+
+// Facets cut at their limits and say so.
+func TestDriftFacetsTruncate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d, _ := migratedDrift(t)
+	for _, q := range []string{
+		`INSERT INTO fleets (id) VALUES ('retail')`,
+		// 60 values of one key, and 25 keys.
+		`INSERT INTO sites (fleet_id, id, labels)
+		 SELECT 'retail', 's' || i, jsonb_build_object('store', 'v' || i, 'k' || (i % 25), 'x')
+		 FROM generate_series(1, 60) i`,
+		`INSERT INTO drift_reports (fleet_id, site_id, status, engine, revision, render_digest, input_digest, digest, body,
+		     layers, drifted, unknown, failed_invariants, stale, computed_at, changed_at)
+		 SELECT 'retail', 's' || i, 'ok', 1, 1, sha256(i::text::bytea), sha256(i::text::bytea), sha256(i::text::bytea), '{}',
+		     '[]', 0, 0, 0, false, now(), now()
+		 FROM generate_series(1, 60) i`,
+	} {
+		if _, err := d.Pool.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	f, err := d.Facets(ctx, "retail", drift.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.Truncated || len(f.Labels) != drift.MaxFacetKeys || f.Labels[0].Key != "store" || len(f.Labels[0].Values) != drift.MaxFacetValues {
+		t.Errorf("facets: truncated %v, %d keys, first %q with %d values", f.Truncated, len(f.Labels), f.Labels[0].Key, len(f.Labels[0].Values))
+	}
+}
