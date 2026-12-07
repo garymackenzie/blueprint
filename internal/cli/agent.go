@@ -179,7 +179,8 @@ func agentCall(e env, args []string) error {
 
 // terminalSafe shows control characters (other than tab) as \xNN or \uNNNN,
 // so untrusted text can't drive the terminal (escape sequences, OSC 52
-// clipboard writes).
+// clipboard writes) or visually reorder a line with Unicode bidirectional
+// controls.
 func terminalSafe(s string) string {
 	var b strings.Builder
 	for _, r := range s {
@@ -188,13 +189,26 @@ func terminalSafe(s string) string {
 			b.WriteRune(r)
 		case r < 0x20 || r == 0x7f:
 			fmt.Fprintf(&b, "\\x%02x", r)
-		case r >= 0x80 && r < 0xa0, r == 0x2028, r == 0x2029, r == 0x202e, r == 0x2066, r == 0x2067, r == 0x2068, r == 0x2069:
+		case r >= 0x80 && r < 0xa0, r == 0x2028, r == 0x2029, isBidiControl(r):
 			fmt.Fprintf(&b, "\\u%04x", r)
 		default:
 			b.WriteRune(r)
 		}
 	}
 	return b.String()
+}
+
+// isBidiControl reports whether r is a Unicode bidirectional formatting
+// character: ALM, LRM/RLM, the embeddings and overrides (LRE, RLE, PDF, LRO,
+// RLO) and the isolates (LRI, RLI, FSI, PDI).
+func isBidiControl(r rune) bool {
+	switch {
+	case r == 0x061c, r == 0x200e, r == 0x200f:
+		return true
+	case r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
+		return true
+	}
+	return false
 }
 
 // clip shortens s to at most n runes, marking the cut with "...".
