@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Local dev fleet (#17): the Compose stack (hub + Postgres + NATS), REAL k3d
 # clusters running the real cluster agent, and bp-sim simulating SITES more.
+# The fleet starts clean, ready for the seeded drift scenarios (#37):
+# `make drift-clean-check`, `make drift-scenarios`. (`make demo` keeps the
+# simulator's demo drift.)
 #
 #   scripts/dev-fleet.sh up     # REAL=2 SITES=18 by default (20 sites total)
 #   scripts/dev-fleet.sh down
@@ -36,12 +39,26 @@ site_token() {
   exit 1
 }
 
+# label_real_site marks a real site source=real, which the dev fleet's
+# baseline (examples/desired/dev-fleet) and the drift scenarios select on.
+label_real_site() {
+  for _ in $(seq 1 30); do
+    if curl -fsS -X PATCH -H 'Authorization: Bearer dev-token' -H 'Content-Type: application/json' \
+      -d '{"labels":{"source":"real"}}' "localhost:8080/api/v1/sites/dev/$1/labels" >/dev/null 2>&1; then
+      return
+    fi
+    sleep 2
+  done
+  echo "dev-fleet: could not label site $1" >&2
+  exit 1
+}
+
 need() { command -v "$1" >/dev/null 2>&1 || { echo "dev-fleet: '$1' not found${2:+ ($2)}" >&2; exit 1; }; }
 
 up() {
   need docker; need helm; need kubectl; need "${K3D}" "run make tools-k3d"
   echo "--- compose stack (hub, postgres, nats) + bp-sim with ${SITES} sites"
-  SIM_SITES="${SITES}" "${compose[@]}" up -d --build
+  SIM_SITES="${SITES}" SIM_CLEAN=true SIM_SCENARIOS=true "${compose[@]}" up -d --build
 
   echo "--- building agent image"
   docker build --build-arg BINARY=bp-agent -t bp-agent:dev .
@@ -70,6 +87,9 @@ up() {
       --set registration.token="${token}" \
       --set registration.allowInsecureHub=true \
       --wait --timeout 180s >/dev/null
+    label_real_site "real-$(printf '%04d' "${i}")"
+    # What the baseline's source=real group describes (the drift scenarios).
+    kubectl --context "k3d-${name}" apply -f deploy/dev-fleet/scenario-baseline.yaml >/dev/null
     echo "    ${name}: agent ready"
   done
   status
@@ -87,7 +107,7 @@ down() {
 status() {
   echo "--- dev fleet"
   echo "hub:       http://localhost:8080  (/readyz, /metrics; API token: dev-token)"
-  echo "simulator: http://localhost:9091/metrics"
+  echo "simulator: http://localhost:9091/metrics  (drift scenarios: /scenarios)"
   curl -fsS localhost:8080/readyz 2>/dev/null && echo || echo "hub not ready yet"
   curl -fsS localhost:9091/metrics 2>/dev/null | grep -E '^bp_sim_(sites|agents|tunnels_connected|tunnels_relayed)' || echo "simulator not ready yet"
   curl -fsS localhost:8080/metrics 2>/dev/null | grep -E '^bp_hub_(tunnels|relay_tunnels|relayed_tunnels) ' || true
