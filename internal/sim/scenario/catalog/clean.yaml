@@ -1,0 +1,19 @@
+# What a clean dev fleet reports against examples/desired/dev-fleet: no
+# drift, no failing invariant, and only these unknowns (ADR-0028 §5). A new
+# unknown fails the clean check, so a gap in what agents report can't hide.
+apiVersion: scenarios.blueprint.dev/v1alpha1
+kind: CleanFleet
+unknowns:
+  # Raspberry Pis have no BMC: no firmware inventory, so Secure Boot can't
+  # be checked either.
+  - sites: {hardware: Raspberry Pi}
+    entries:
+      - {layer: firmware, state: unknown, agent: each-node, reason: "the node reports no firmware inventory (no BMC, or not set up)"}
+    invariants: [secure-boot-enabled]
+  # Real k3d sites run only the cluster agent: every node line is unknown,
+  # one entry per layer.
+  - sites: {source: real}
+    entries:
+      - {layer: firmware, state: unknown, agent: "", reason: "no node agent reports for this target"}
+      - {layer: os, state: unknown, agent: "", reason: "no node agent reports for this target"}
+    invariants: [secure-boot-enabled]

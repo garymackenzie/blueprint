@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=../../../../schemas/desired/v1alpha1.schema.json
+# Simulated K3s sites (the Raspberry Pis among them).
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Group
+metadata: {fleet: dev, name: sim-k3s}
+selector:
+  matchLabels: {source: sim, k8s: k3s}
+priority: 20
+kubernetes:
+  distribution: k3s
+  version: v1.33.6

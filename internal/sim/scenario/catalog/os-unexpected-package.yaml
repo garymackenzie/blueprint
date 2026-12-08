@@ -1,0 +1,25 @@
+apiVersion: scenarios.blueprint.dev/v1alpha1
+kind: DriftScenario
+id: os-unexpected-package
+title: A forbidden package was installed (telnet, ensure absent)
+layer: os
+sites: {profile: {source: sim, hardware: Raspberry Pi}, minNodes: 1}
+inject:
+  sim:
+    - agent: node-1
+      add:
+        kind: Package
+        name: telnet
+        layer: os
+        apiVersion: node.blueprint.dev/v1alpha1
+        body: {name: telnet, versions: ["2.2-160000.1.2.aarch64"]}
+expect:
+  entries:
+    - layer: os
+      state: unexpected
+      agent: node-1
+      kind: Package
+      name: telnet
+      from: "os.packages.telnet"
+      reason: "desired state says it must not exist"
+  invariants: []

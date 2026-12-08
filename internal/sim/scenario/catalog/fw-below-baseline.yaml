@@ -1,0 +1,30 @@
+apiVersion: scenarios.blueprint.dev/v1alpha1
+kind: DriftScenario
+id: fw-below-baseline
+title: Firmware below baseline (an HPE node's System ROM one release behind)
+layer: firmware
+sites: {profile: {source: sim, hardware: HPE}, minNodes: 1}
+inject:
+  sim:
+    - agent: node-1
+      edit:
+        kind: FirmwareComponent
+        name: System ROM @ System Board
+        set: {version: "U54 v2.40 (11/20/2025)", previousVersion: ""}
+    - agent: node-1
+      edit:
+        kind: BIOSSettings
+        name: bios
+        set: {biosVersion: "U54 v2.40 (11/20/2025)"}
+expect:
+  entries:
+    - layer: firmware
+      state: drifted
+      agent: node-1
+      kind: FirmwareComponent
+      name: System ROM @ System Board
+      path: version
+      expected: "U54 v2.42 (03/12/2026)"
+      actual: "U54 v2.40 (11/20/2025)"
+      from: "firmware[HPE/ProLiant DL360 Gen11].components.system-rom.version"
+  invariants: []

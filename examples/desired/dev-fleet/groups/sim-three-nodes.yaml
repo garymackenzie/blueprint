@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=../../../../schemas/desired/v1alpha1.schema.json
+# Three-node simulated sites keep three Longhorn replicas.
+#
+# The cluster agent doesn't report Longhorn's own settings yet (#193), so
+# the replica count is checked on the StorageClass, a manifest, which puts
+# it in the operators layer. When #193 lands it moves to csi.longhorn
+# settings (the cni-csi layer), and so does the longhorn-replica-count
+# scenario.
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Group
+metadata: {fleet: dev, name: sim-three-nodes}
+selector:
+  matchLabels: {source: sim, nodes: "3"}
+priority: 30
+operators:
+  manifests:
+    longhorn-storageclass:
+      manifest:
+        apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata: {name: longhorn}
+        parameters: {numberOfReplicas: "3"}

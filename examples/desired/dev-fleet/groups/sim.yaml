@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=../../../../schemas/desired/v1alpha1.schema.json
+# Every simulated site: Cilium, Longhorn, cert-manager and the retail apps.
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Group
+metadata: {fleet: dev, name: sim}
+selector:
+  matchLabels: {source: sim}
+priority: 10
+cni:
+  type: cilium
+  version: 1.18.2
+  config: {kube-proxy-replacement: "true", routing-mode: tunnel}
+csi:
+  longhorn: {version: 1.12.0}
+operators:
+  charts:
+    cert-manager:
+      repo: https://charts.jetstack.io
+      chart: cert-manager
+      version: v1.19.1
+      namespace: cert-manager
+workloads:
+  namespaces:
+    retail: {exclusive: true} # anything in "retail" not listed here is drift
+  manifests:
+    pos:
+      manifest:
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata: {name: pos, namespace: retail}
+        spec:
+          replicas: 2
+          template:
+            spec:
+              containers:
+                - {name: pos, image: "registry.example.com/retail/pos@sha256:23599dadbee1986d68cb18063e20c6069927d162025d54a7cd07c854f0e659c4"}
+    inventory:
+      manifest:
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata: {name: inventory, namespace: retail}
+        spec:
+          replicas: 2
+          template:
+            spec:
+              containers:
+                - {name: inventory, image: "registry.example.com/retail/inventory@sha256:acff798efb4e4408146202aca4dc8004e29678f98a15f9ad10d74c9e106d66e9"}
+    telemetry:
+      manifest:
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata: {name: telemetry, namespace: retail}
+        spec:
+          replicas: 2
+          template:
+            spec:
+              containers:
+                - {name: telemetry, image: "registry.example.com/retail/telemetry@sha256:db730d6839ca80da3115b6c6cc9e57cf66412da1a9c17ea88f29f84253dbd2c2"}

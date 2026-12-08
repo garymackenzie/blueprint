@@ -1,0 +1,14 @@
+apiVersion: scenarios.blueprint.dev/v1alpha1
+kind: DriftScenario
+id: os-missing-package
+title: A required package was removed (chrony)
+layer: os
+sites: {profile: {source: sim, hardware: Dell}, minNodes: 1}
+inject:
+  sim:
+    - agent: node-1
+      remove: {kind: Package, name: chrony}
+expect:
+  entries:
+    - {layer: os, state: missing, agent: node-1, kind: Package, name: chrony, from: "os.packages.chrony"}
+  invariants: []

@@ -1,0 +1,25 @@
+apiVersion: scenarios.blueprint.dev/v1alpha1
+kind: DriftScenario
+id: fw-bios-setting
+title: A BIOS setting was changed (IOMMU turned off on an HPE node)
+layer: firmware
+sites: {profile: {source: sim, hardware: HPE}, minNodes: 1}
+inject:
+  sim:
+    - agent: node-1
+      edit:
+        kind: BIOSSettings
+        name: bios
+        set: {virtualization.iommu: false, attributes.IntelProcVtd: Disabled}
+expect:
+  entries:
+    - layer: firmware
+      state: drifted
+      agent: node-1
+      kind: BIOSSettings
+      name: bios
+      path: virtualization.iommu
+      expected: true
+      actual: false
+      from: "firmware[HPE/ProLiant DL360 Gen11].bios.virtualization.iommu"
+  invariants: []

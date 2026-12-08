@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=../../../schemas/desired/v1alpha1.schema.json
+# The baseline for fleet "dev", the fleet `make dev-fleet` runs: what every
+# simulated site (bp-sim --clean) and real k3d site reports when nothing has
+# drifted. The seeded drift suite (#37, ADR-0028) starts from it: a clean
+# fleet must report no drift against it, and each scenario in
+# internal/sim/scenario/catalog exactly its own.
+#
+# Real k3d sites run only the cluster agent, so the OS lines below are
+# unknown there (an expected, fixed list); what k3d clusters can't show
+# lives in the source=sim groups.
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Global
+metadata: {fleet: dev}
+labels:
+  blueprint.io/approval: usually
+firmware:
+  HPE/ProLiant DL360 Gen11:
+    components:
+      system-rom: {class: bios, match: "System ROM", version: "U54 v2.42 (03/12/2026)"}
+      ilo: {class: bmc, version: "1.68 Jun 05 2026"}
+    bios: {secureBoot: true, bootMode: Uefi, virtualization: {cpu: true, iommu: true}}
+  Dell/PowerEdge R660:
+    components:
+      bios: {class: bios, version: "2.4.4"}
+      idrac: {class: bmc, version: "7.10.70.00"}
+    bios: {secureBoot: true, bootMode: Uefi}
+os:
+  packages:
+    chrony: {}
+    openssh: {version: ">= 9.9p2"}
+    telnet: {ensure: absent}
+  sysctls:
+    net.ipv4.ip_forward: {value: "1"}
+    vm.swappiness: {value: "10"}
+  units:
+    chronyd.service: {enabled: true, active: true}
+    sshd.service: {enabled: true, active: true}
+invariants:
+  secure-boot-enabled: {}
+  kubernetes-version-skew: {}
+  no-privileged-pods: {params: {exceptNamespaces: [kube-system, longhorn-system]}}

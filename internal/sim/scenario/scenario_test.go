@@ -216,3 +216,20 @@ func TestInjectAndRevertSim(t *testing.T) {
 		t.Fatalf("missing agent: %v", err)
 	}
 }
+
+// The embedded catalogue loads, with a clean list.
+func TestBuiltin(t *testing.T) {
+	t.Parallel()
+	c, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Scenarios) == 0 || len(c.Clean.Unknowns) == 0 {
+		t.Fatalf("catalogue %+v", c)
+	}
+	for _, s := range c.Scenarios {
+		if s.Count() < 2 {
+			t.Errorf("%s runs on %d sites: two same-profile sites are compared", s.ID, s.Count())
+		}
+	}
+}

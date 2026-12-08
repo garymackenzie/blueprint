@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=../../../../schemas/desired/v1alpha1.schema.json
+# Simulated RKE2 sites.
+apiVersion: desired.blueprint.dev/v1alpha1
+kind: Group
+metadata: {fleet: dev, name: sim-rke2}
+selector:
+  matchLabels: {source: sim, k8s: rke2}
+priority: 20
+kubernetes:
+  distribution: rke2
+  version: v1.33.6
+  config: {cni: cilium}

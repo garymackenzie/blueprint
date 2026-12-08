@@ -1,0 +1,34 @@
+apiVersion: scenarios.blueprint.dev/v1alpha1
+kind: DriftScenario
+id: k8s-version-skew
+title: One node runs Kubernetes a minor version behind
+layer: kubernetes
+notes: >
+  Two agents report it: the node agent (its distribution) and the cluster
+  agent (the Node's kubelet). One minor version is within the
+  kubernetes-version-skew invariant's default, so only the drift shows.
+sites: {profile: {source: sim, k8s: rke2}, minNodes: 2}
+inject:
+  sim:
+    - agent: node-2
+      edit:
+        kind: KubernetesDistribution
+        name: rke2
+        set: {version: v1.32.9+rke2r1}
+    - agent: cluster
+      edit:
+        kind: Node
+        name: node-2
+        set: {status.nodeInfo.kubeletVersion: v1.32.9+rke2r1}
+expect:
+  entries:
+    - layer: kubernetes
+      state: drifted
+      agent: node-2
+      kind: KubernetesDistribution
+      name: rke2
+      path: version
+      expected: v1.33.6
+      actual: v1.32.9+rke2r1
+      from: kubernetes.version
+  invariants: []

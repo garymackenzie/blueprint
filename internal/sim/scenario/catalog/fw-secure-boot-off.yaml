@@ -1,0 +1,25 @@
+apiVersion: scenarios.blueprint.dev/v1alpha1
+kind: DriftScenario
+id: fw-secure-boot-off
+title: Secure Boot turned off on a node (a node-level invariant fails)
+layer: firmware
+sites: {profile: {source: sim, hardware: HPE}, minNodes: 1}
+inject:
+  sim:
+    - agent: node-1
+      edit:
+        kind: BIOSSettings
+        name: bios
+        set: {secureBoot.enabled: false, secureBoot.currentBoot: Disabled, attributes.SecureBootStatus: Disabled}
+expect:
+  entries:
+    - layer: firmware
+      state: drifted
+      agent: node-1
+      kind: BIOSSettings
+      name: bios
+      path: secureBoot.enabled
+      expected: true
+      actual: false
+      from: "firmware[HPE/ProLiant DL360 Gen11].bios.secureBoot"
+  invariants: [secure-boot-enabled]
