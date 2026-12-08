@@ -227,6 +227,16 @@ func (l *Lab) runWave(ctx context.Context, wave []placement) error {
 		errs = append(errs, l.revert(ctx, p))
 	}
 	_, problems = l.Hub.Await(ctx, targets, l.timeout(), func(t Target, st *Stored) []string {
+		if bySite[t.Site].real {
+			// A real cluster's report also counts the objects each
+			// invariant checked and carries live values, which change as
+			// its pods come and go, so its digest needn't come back: its
+			// entries and invariant verdicts must.
+			if p := Check(st.Report, t, l.Catalog.Clean, nil); len(p) > 0 {
+				return append([]string{"reverted, but the report isn't clean"}, p...)
+			}
+			return nil
+		}
 		if st.Digest != clean[t.Site].Digest {
 			return append([]string{"reverted, but the report isn't the clean one"}, Check(st.Report, t, l.Catalog.Clean, nil)...)
 		}

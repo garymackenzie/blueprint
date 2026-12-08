@@ -213,6 +213,11 @@ jobs:
           [ "${placed}" -ge 50 ]
       - name: Agent tools end to end (the hub calls MCP tools on the real k3d agent, #21)
         run: scripts/e2e-mcp.sh
+      - name: Seeded drift scenarios (clean fleet, real-site scenarios, one simulated per layer, #37)
+        run: |
+          make drift-clean-check
+          make drift-scenarios ACTION=run
+          make drift-clean-check
       - if: always()
         run: make dev-fleet-down
 

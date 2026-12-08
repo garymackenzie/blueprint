@@ -161,6 +161,14 @@ footprint-agent: ## Cluster agent footprint on 3-node K3s (k3d) with PODS=200 po
 footprint-agent-down: ## Delete the footprint test's k3d cluster
 	./scripts/footprint-agent.sh down
 
+.PHONY: drift-clean-check
+drift-clean-check: ## Dev fleet: push the baseline; every site reports only the expected unknowns (#37)
+	./scripts/drift-scenarios.sh clean-check
+
+.PHONY: drift-scenarios
+drift-scenarios: ## Dev fleet: seeded drift scenarios, ACTION=run|inject|revert|list [SCENARIO=ID] [SITE=S] (#37)
+	./scripts/drift-scenarios.sh $(or $(ACTION),run) $(SCENARIO) $(if $(SITE),--site $(SITE))
+
 .PHONY: dev-fleet-status
 dev-fleet-status: ## Show dev fleet endpoints and status
 	./scripts/dev-fleet.sh status
