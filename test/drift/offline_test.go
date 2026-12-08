@@ -54,7 +54,7 @@ func (o *offline) report(site string) (*scenario.Report, string) {
 		id := TargetOf(s).AgentID("cluster")
 		mode := invariants.ModeCluster
 		if n := a.Identity().GetNode(); n != "" {
-			id, mode = id+"/"+n, invariants.ModeNode
+			id, mode = TargetOf(s).AgentID(n), invariants.ModeNode
 		}
 		agents = append(agents, invariants.Agent{ID: id, Mode: mode, Synced: true})
 		_, _, chunks := a.SnapshotChunks(1 << 20)

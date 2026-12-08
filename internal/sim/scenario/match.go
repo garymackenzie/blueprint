@@ -19,6 +19,9 @@ type Report struct {
 		Site    string `json:"site"`
 		Cluster string `json:"cluster,omitempty"`
 	} `json:"target"`
+	// Stale: an agent compared hasn't been heard from recently, so part
+	// of the report is on its last report and will change when it is.
+	Stale      bool              `json:"stale,omitempty"`
 	Entries    []ReportEntry     `json:"entries"`
 	Truncated  int               `json:"truncated,omitempty"`
 	Invariants []ReportInvariant `json:"invariants"`
@@ -76,10 +79,14 @@ func (c *Clean) Expected(t Target, want *Expect) (entries []Entry, failing, unkn
 
 // Check compares t's report with what it must show (Clean.Expected): the
 // same entries, one for one, and the same failing and unknown invariants.
-// It returns what differs; nothing when the report matches exactly.
+// It returns what differs; nothing when the report matches exactly. A
+// stale report doesn't match: it isn't settled yet.
 func Check(rep *Report, t Target, clean *Clean, want *Expect) []string {
 	entries, failing, unknown := clean.Expected(t, want)
 	var problems []string
+	if rep.Stale {
+		problems = append(problems, "stale: an agent hasn't been heard from recently")
+	}
 	if rep.Truncated > 0 {
 		problems = append(problems, fmt.Sprintf("%d entries truncated", rep.Truncated))
 	}
@@ -181,17 +188,17 @@ func layerName(n desired.Layer) string {
 // It is the input #34's fingerprint hashes; until then the suite compares
 // signatures of same-profile sites.
 func Signature(rep *Report, t Target) []string {
-	prefix := t.AgentID("cluster")
+	cluster, prefix := t.AgentID("cluster"), t.String()+"/"
 	var out []string
 	for _, e := range rep.Entries {
 		if e.State == "unknown" {
 			continue
 		}
 		switch a := e.Resource.Agent; {
-		case a == prefix:
+		case a == cluster:
 			e.Resource.Agent = "cluster"
-		case strings.HasPrefix(a, prefix+"/"):
-			e.Resource.Agent = strings.TrimPrefix(a, prefix+"/")
+		case strings.HasPrefix(a, prefix):
+			e.Resource.Agent = strings.TrimPrefix(a, prefix)
 		}
 		out = append(out, describe(e))
 	}
