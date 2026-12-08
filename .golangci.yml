@@ -68,6 +68,14 @@ linters:
               desc: typed clientsets link every Kubernetes API; use the dynamic client (ADR-0011)
             - pkg: k8s.io/client-go/discovery
               desc: links every typed Kubernetes API; use one GET per group (ADR-0011)
+        # ADR-0028: the scenario catalogue is shared by bp-sim and P3's planner
+        # suite; it reads reports as JSON and imports no hub code.
+        scenario-no-hub:
+          files:
+            - "**/internal/sim/scenario/*.go"
+          deny:
+            - pkg: github.com/garymackenzie/blueprint/internal/hub
+              desc: the scenario package decodes reports itself and stays free of hub code (ADR-0028)
         # ADR-0003: deterministic packages never call a model.
         deterministic-core:
           files:
