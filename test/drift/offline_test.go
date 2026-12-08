@@ -48,10 +48,6 @@ func newOffline(t *testing.T) (*offline, *sim.Fleet) {
 func (o *offline) report(site string) (*scenario.Report, string) {
 	o.t.Helper()
 	s := o.sites[site]
-	res := o.renderer.Render(desired.Target{Site: s.Name, Cluster: s.Cluster, SiteLabels: s.Labels()})
-	if res.Status != render.StatusOK {
-		o.t.Fatalf("%s doesn't render: %+v", site, res.Problems)
-	}
 	var agents []invariants.Agent
 	var objects []invariants.Object
 	for _, a := range o.agents[site] {
@@ -71,11 +67,27 @@ func (o *offline) report(site string) (*scenario.Report, string) {
 			}
 		}
 	}
+	return o.compareDigest(TargetOf(s), agents, objects)
+}
+
+// compare renders tg and compares it with what agents report.
+func (o *offline) compare(tg scenario.Target, agents []invariants.Agent, objects []invariants.Object) *scenario.Report {
+	o.t.Helper()
+	rep, _ := o.compareDigest(tg, agents, objects)
+	return rep
+}
+
+func (o *offline) compareDigest(tg scenario.Target, agents []invariants.Agent, objects []invariants.Object) (*scenario.Report, string) {
+	o.t.Helper()
+	res := o.renderer.Render(desired.Target{Site: tg.Site, Cluster: tg.Cluster, SiteLabels: tg.Labels})
+	if res.Status != render.StatusOK {
+		o.t.Fatalf("%s doesn't render: %+v", tg, res.Problems)
+	}
 	rep, err := hubdrift.Compare(context.Background(), hubdrift.Input{
 		Target: res.ID, Render: render.Stored{Result: res, Revision: 1}, View: invariants.NewView(agents, objects),
 	})
 	if err != nil {
-		o.t.Fatalf("comparing %s: %v", site, err)
+		o.t.Fatalf("comparing %s: %v", tg, err)
 	}
 	raw, digest, err := rep.Encode()
 	if err != nil {

@@ -1,0 +1,44 @@
+apiVersion: scenarios.blueprint.dev/v1alpha1
+kind: DriftScenario
+id: wl-wrong-image-digest
+title: A Deployment is pinned to the wrong image digest
+layer: workloads
+sites: {profile: {source: sim, hardware: HPE}}
+inject:
+  sim:
+    - agent: cluster
+      edit:
+        kind: Deployment
+        namespace: retail
+        name: pos
+        set: {"spec.template.spec.containers[name=pos].image": "registry.example.com/retail/pos@sha256:0000000000000000000000000000000000000000000000000000000000000bad"}
+expect:
+  entries:
+    - layer: workloads
+      state: drifted
+      agent: cluster
+      kind: Deployment
+      namespace: retail
+      name: pos
+      path: spec.template.spec.containers[name=pos].image
+      expected: registry.example.com/retail/pos@sha256:23599dadbee1986d68cb18063e20c6069927d162025d54a7cd07c854f0e659c4
+      actual: registry.example.com/retail/pos@sha256:0000000000000000000000000000000000000000000000000000000000000bad
+      from: workloads.manifests.pos.manifest.spec.template.spec.containers
+  invariants: []
+real:
+  steps:
+    - run: [kubectl, -n, scenario, set, image, deployment/pinned, "app=registry.example.com/scenario/app@sha256:2222222222222222222222222222222222222222222222222222222222222222"]
+      revert: [kubectl, -n, scenario, set, image, deployment/pinned, "app=registry.example.com/scenario/app@sha256:1111111111111111111111111111111111111111111111111111111111111111"]
+  expect:
+    entries:
+      - layer: workloads
+        state: drifted
+        agent: cluster
+        kind: Deployment
+        namespace: scenario
+        name: pinned
+        path: spec.template.spec.containers[name=app].image
+        expected: registry.example.com/scenario/app@sha256:1111111111111111111111111111111111111111111111111111111111111111
+        actual: registry.example.com/scenario/app@sha256:2222222222222222222222222222222222222222222222222222222222222222
+        from: workloads.manifests.pinned.manifest.spec.template.spec.containers
+    invariants: []

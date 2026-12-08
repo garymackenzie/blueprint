@@ -1,0 +1,47 @@
+apiVersion: scenarios.blueprint.dev/v1alpha1
+kind: DriftScenario
+id: wl-unexpected-object
+title: Something was added to an exclusive namespace
+layer: workloads
+sites: {profile: {source: sim, k8s: k3s}}
+inject:
+  sim:
+    - agent: cluster
+      add:
+        kind: Deployment
+        namespace: retail
+        name: debug
+        layer: workloads
+        apiVersion: apps/v1
+        body:
+          metadata: {name: debug, namespace: retail, labels: {app: debug}}
+          spec:
+            replicas: 1
+            template:
+              metadata: {labels: {app: debug}}
+              spec: {containers: [{name: debug, image: "registry.example.com/tools/debug:1.0"}]}
+          status: {replicas: 1, readyReplicas: 1}
+expect:
+  entries:
+    - layer: workloads
+      state: unexpected
+      agent: cluster
+      kind: Deployment
+      namespace: retail
+      name: debug
+      reason: "in an exclusive namespace, and no desired entry describes it"
+  invariants: []
+real:
+  steps:
+    - run: [kubectl, -n, scenario, create, deployment, debug, --image=registry.example.com/tools/debug:1.0, --replicas=0]
+      revert: [kubectl, -n, scenario, delete, deployment, debug, --wait=true]
+  expect:
+    entries:
+      - layer: workloads
+        state: unexpected
+        agent: cluster
+        kind: Deployment
+        namespace: scenario
+        name: debug
+        reason: "in an exclusive namespace, and no desired entry describes it"
+    invariants: []
