@@ -204,15 +204,11 @@ func TestTunnelSinkErrors(t *testing.T) {
 	}
 }
 
-// registeredIdentity is the identity the lab hub assigns a simulated agent:
-// the token's fleet and site, plus the node name (node agents get no cluster)
-// or the cluster name.
+// registeredIdentity is the identity the hub assigns a simulated agent: its
+// own, nodes included, since TunnelSink lists them in the inventory with
+// their cluster.
 func registeredIdentity(a *Agent) *agentv1.Identity {
-	id := a.Identity()
-	if a.Mode() == agentv1.AgentMode_AGENT_MODE_CLUSTER {
-		return &agentv1.Identity{Fleet: id.GetFleet(), Site: id.GetSite(), Cluster: id.GetCluster()}
-	}
-	return &agentv1.Identity{Fleet: id.GetFleet(), Site: id.GetSite(), Node: id.GetNode()}
+	return a.Identity()
 }
 
 // TestSimulatedAgentsAnswerTools: the hub calls the simulated agents' MCP

@@ -13,14 +13,11 @@ import (
 	"github.com/garymackenzie/blueprint/internal/sim"
 )
 
-// HubAgentID is the hub's agent ID for a simulated identity: the lab hub
-// registers a node agent by fleet, site and node (no cluster), and a cluster
-// agent by fleet, site and cluster.
+// HubAgentID is the hub's agent ID for a simulated identity: the agent's
+// own, since TunnelSink lists simulated nodes in the hub's inventory with
+// their cluster.
 func HubAgentID(id *agentv1.Identity) string {
-	if id.GetNode() != "" {
-		return store.AgentKey(&agentv1.Identity{Fleet: id.GetFleet(), Site: id.GetSite(), Node: id.GetNode()})
-	}
-	return store.AgentKey(&agentv1.Identity{Fleet: id.GetFleet(), Site: id.GetSite(), Cluster: id.GetCluster()})
+	return store.AgentKey(id)
 }
 
 // Stored is what the hub holds for one agent.

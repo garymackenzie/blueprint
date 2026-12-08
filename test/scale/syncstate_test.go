@@ -12,8 +12,8 @@ func TestHubAgentID(t *testing.T) {
 	t.Parallel()
 	node := &agentv1.Identity{Fleet: "f", Site: "s", Cluster: "edge-1", Node: "node-1"}
 	cluster := &agentv1.Identity{Fleet: "f", Site: "s", Cluster: "edge-1"}
-	if got := HubAgentID(node); got != "f/s//node-1" {
-		t.Errorf("node agent %q: the lab hub registers nodes without a cluster", got)
+	if got := HubAgentID(node); got != "f/s/edge-1/node-1" {
+		t.Errorf("node agent %q: TunnelSink lists nodes in the inventory with their cluster", got)
 	}
 	if got := HubAgentID(cluster); got != "f/s/edge-1/" {
 		t.Errorf("cluster agent %q", got)
