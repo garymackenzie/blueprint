@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -178,6 +179,30 @@ func TestScenariosThroughTheHub(t *testing.T) {
 	picked := selectSites(t, s.catalog, fl)
 	injected := s.inject(targets, picked, clean)
 	s.revert(picked, clean, injected)
+	s.lab(fl, runner.Agents())
+}
+
+// lab runs what `bp-sim scenario clean-check` and `run` do on the dev
+// fleet against this hub, through the simulator's control endpoints.
+func (s *hubSuite) lab(fl *sim.Fleet, agents []*sim.Agent) {
+	mux := http.NewServeMux()
+	scenario.NewControl(s.catalog, fl, agents, s.send).Register(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	var out bytes.Buffer
+	lab := &scenario.Lab{Catalog: s.catalog, Hub: s.hub, Sim: &scenario.Sim{URL: srv.URL}, Timeout: detectWithin, Out: &out}
+	simulated, _ := s.catalog.DefaultSet()
+	ids := make([]string, 0, len(simulated))
+	for _, sc := range simulated {
+		ids = append(ids, sc.ID)
+	}
+	began := time.Now()
+	if err := lab.CleanCheck(s.ctx); err != nil {
+		s.t.Errorf("clean-check: %v\n%s", err, out.String())
+	} else if err := lab.Run(s.ctx, ids, false); err != nil {
+		s.t.Errorf("run %v: %v\n%s", ids, err, out.String())
+	}
+	s.t.Logf("bp-sim scenario clean-check and run %v took %v", ids, time.Since(began).Round(time.Millisecond))
 }
 
 // cleanFleet waits for every site's clean report and returns its digest.

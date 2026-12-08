@@ -1,6 +1,7 @@
 // Command bp-sim runs a fleet of simulated Blueprint agents for development and
 // load tests (#17). With a hub URL, every simulated agent registers with a lab
 // hub and keeps its own tunnel (#20); without one, frames are only counted.
+// `bp-sim scenario` runs the seeded drift scenarios against a dev fleet (#37).
 package main
 
 import (
@@ -30,6 +31,9 @@ func main() {
 }
 
 func run(args []string) int {
+	if len(args) > 0 && args[0] == "scenario" {
+		return scenarioCmd(args[1:], os.Stdout, os.Stderr)
+	}
 	fs := flag.NewFlagSet("bp-sim", flag.ContinueOnError)
 	fleet := fs.String("fleet", envOr("BP_FLEET", "dev"), "fleet name [BP_FLEET]")
 	sites := fs.Int("sites", 18, "number of simulated sites")
