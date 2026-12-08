@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -53,6 +54,9 @@ type world struct {
 	blind    string            // a scenario the hub never reports
 	dirty    string            // a site that is never clean
 	notReady bool              // the hub has no reports yet
+	churn    bool              // a real site's digest changes with every report, as a live cluster's counts do
+	stuck    bool              // revert steps on real sites leave the scenario in place
+	reports  int
 }
 
 func newWorld(t *testing.T) *world {
@@ -85,6 +89,9 @@ func newWorld(t *testing.T) *world {
 		tg, ok := targets[r.PathValue("site")]
 		w.mu.Lock()
 		notReady, dirty, blind, onReal := w.notReady, w.dirty, w.blind, w.onReal["k3d-"+tg.Cluster]
+		w.reports++
+		churn := w.churn && tg.Labels["source"] == "real"
+		reports := w.reports
 		w.mu.Unlock()
 		if !ok || notReady || r.Header.Get("Authorization") != "Bearer tok" || r.URL.Query().Get("cluster") != tg.Cluster {
 			http.NotFound(rw, r)
@@ -110,7 +117,11 @@ func newWorld(t *testing.T) *world {
 			rep.Invariants = append(rep.Invariants, ReportInvariant{Rule: "no-privileged-pods", Status: "fail"})
 			state = "dirty"
 		}
-		reply(rw, http.StatusOK, Stored{Report: rep, Status: "ok", Digest: tg.Site + "/" + state})
+		digest := tg.Site + "/" + state
+		if churn {
+			digest += "/" + strconv.Itoa(reports)
+		}
+		reply(rw, http.StatusOK, Stored{Report: rep, Status: "ok", Digest: digest})
 	})
 	w.hub = httptest.NewServer(hub)
 	t.Cleanup(w.hub.Close)
@@ -134,7 +145,7 @@ func (w *world) Run(_ context.Context, kubeContext string, args []string) error 
 			switch {
 			case slices.Equal(step.Run, args):
 				w.onReal[kubeContext] = s.ID
-			case slices.Equal(step.Revert, args):
+			case slices.Equal(step.Revert, args) && !w.stuck:
 				delete(w.onReal, kubeContext)
 			}
 		}
@@ -242,6 +253,22 @@ func TestLabInjectRevert(t *testing.T) {
 	}
 }
 
+// TestLabRealChurn: a real cluster's report digest changes on its own (the
+// objects each invariant checked come and go), so a real site counts as
+// back to clean when its entries and verdicts are, whatever its digest.
+func TestLabRealChurn(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.churn = true
+	var out bytes.Buffer
+	if err := w.lab(&out).Run(t.Context(), nil, false); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if len(w.onReal) != 0 || !strings.Contains(out.String(), "1 sites back to their clean reports") {
+		t.Errorf("left %v, output:\n%s", w.onReal, out.String())
+	}
+}
+
 func TestLabFailures(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -256,6 +283,7 @@ func TestLabFailures(t *testing.T) {
 		"inject not seen":    {func(w *world) { w.blind = "os-wrong-sysctl" }, func(l *Lab) error { return l.Inject(ctx, "os-wrong-sysctl", "") }, "FAIL not detected"},
 		"kubectl fails":      {func(w *world) { w.failRun = "set" }, func(l *Lab) error { return l.Inject(ctx, "wl-wrong-image-digest", "real-0001") }, ""},
 		"dirty before a run": {func(w *world) { w.dirty = "real-0001" }, func(l *Lab) error { return l.Run(ctx, nil, false) }, "clean before injecting"},
+		"real not reverted":  {func(w *world) { w.stuck, w.churn = true, true }, func(l *Lab) error { return l.Run(ctx, nil, false) }, "FAIL revert: real-0001"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
