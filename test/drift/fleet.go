@@ -71,5 +71,5 @@ func Baseline(dir string) ([]desired.SourceFile, error) {
 
 // TargetOf is a simulated site as the scenario runner sees it.
 func TargetOf(s *sim.Site) scenario.Target {
-	return scenario.Target{Fleet: s.Fleet, Site: s.Name, Cluster: s.Cluster, Labels: s.Labels(), Nodes: s.NodeNames}
+	return scenario.SiteTarget(s)
 }

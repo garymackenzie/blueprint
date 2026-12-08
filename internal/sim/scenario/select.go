@@ -13,9 +13,11 @@ import (
 // invariant 8), labels, and the names of its node agents (none on a real
 // k3d site).
 type Target struct {
-	Fleet, Site, Cluster string
-	Labels               map[string]string
-	Nodes                []string
+	Fleet   string            `json:"fleet"`
+	Site    string            `json:"site"`
+	Cluster string            `json:"cluster"`
+	Labels  map[string]string `json:"labels"`
+	Nodes   []string          `json:"nodes"`
 }
 
 // AgentID is the hub's agent ID of role ("cluster", "node-N", or "" for
